@@ -17,6 +17,7 @@ import com.tinyfish.jeekmusic.startup.Snapshot
 import com.tinyfish.jeekmusic.startup.StartupSnapshot
 import com.tinyfish.jeekmusic.data.db.TrackEntity
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -88,6 +89,7 @@ class PlayerConnection @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var controllerDeferred: Deferred<MediaController>? = null
     private var controller: MediaController? = null
+    private var connectedOnce = false
 
     private val _state = MutableStateFlow(PlayerUiState())
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
@@ -114,20 +116,43 @@ class PlayerConnection @Inject constructor(
 
     fun connect() {
         if (controllerDeferred != null) return
-        controllerDeferred = scope.async {
-            val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
-            MediaController.Builder(context, token)
-                .setListener(object : MediaController.Listener {
-                    override fun onExtrasChanged(controller: MediaController, extras: Bundle) = updateExtras(extras)
+        connectedOnce = true
+        val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
+        lateinit var deferred: Deferred<MediaController>
+        deferred = scope.async {
+            try {
+                MediaController.Builder(context, token)
+                    .setListener(object : MediaController.Listener {
+                        override fun onExtrasChanged(controller: MediaController, extras: Bundle) = updateExtras(extras)
 
-                    override fun onCustomCommand(controller: MediaController, command: SessionCommand, args: Bundle): ListenableFuture<SessionResult> {
-                        if (command.customAction == PlaybackCommands.EVENT_PLAYBACK_ERROR) {
-                            _errors.tryEmit(args.getString(PlaybackCommands.EXTRA_TITLE).orEmpty())
+                        override fun onDisconnected(controller: MediaController) = handleDisconnect(controller, deferred)
+
+                        override fun onCustomCommand(controller: MediaController, command: SessionCommand, args: Bundle): ListenableFuture<SessionResult> {
+                            if (command.customAction == PlaybackCommands.EVENT_PLAYBACK_ERROR) {
+                                _errors.tryEmit(args.getString(PlaybackCommands.EXTRA_TITLE).orEmpty())
+                            }
+                            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                         }
-                        return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
-                    }
-                })
-                .buildAsync().await().also(::attach)
+                    })
+                    .buildAsync().await().also(::attach)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (controllerDeferred === deferred) controllerDeferred = null
+                throw e
+            }
+        }
+        controllerDeferred = deferred
+    }
+
+    /** 回到前台时核对连接和睡眠定时状态，避免后台服务断开或休眠期间状态滞留。 */
+    fun onForeground() {
+        val current = controller
+        if (current != null && current.isConnected) {
+            updateExtras(current.sessionExtras)
+            current.sendCustomCommand(SessionCommand(PlaybackCommands.SLEEP_SYNC, Bundle.EMPTY), Bundle.EMPTY)
+        } else if (controllerDeferred == null && connectedOnce) {
+            connect()
         }
     }
 
@@ -257,7 +282,16 @@ class PlayerConnection @Inject constructor(
 
     private fun <T> withController(block: MediaController.() -> T) {
         connect()
-        scope.launch { controllerDeferred!!.await().block() }
+        scope.launch {
+            val active = runCatching { controllerDeferred?.await() }.getOrNull() ?: return@launch
+            if (active.isConnected) active.block()
+        }
+    }
+
+    private fun handleDisconnect(disconnected: MediaController, deferred: Deferred<MediaController>) {
+        if (controller === disconnected) controller = null
+        if (controllerDeferred === deferred) controllerDeferred = null
+        _state.value = _state.value.copy(isPlaying = false, sleepTimer = SleepTimerState())
     }
 
     private fun attach(controller: MediaController) {
@@ -274,14 +308,16 @@ class PlayerConnection @Inject constructor(
 
     private fun updateExtras(extras: Bundle) {
         _state.value = _state.value.copy(
-            sleepTimer = SleepTimerState(
-                endElapsedMs = extras.getLong(PlaybackCommands.EXTRA_SLEEP_END),
-                songsLeft = extras.getInt(PlaybackCommands.EXTRA_SLEEP_SONGS),
-                finishSong = extras.getBoolean(PlaybackCommands.EXTRA_SLEEP_FINISH_SONG),
-            ),
+            sleepTimer = sleepTimerFrom(extras),
             sourceTitle = extras.getString(PlaybackCommands.EXTRA_SOURCE_TITLE),
         )
     }
+
+    private fun sleepTimerFrom(extras: Bundle): SleepTimerState = SleepTimerState(
+        endElapsedMs = extras.getLong(PlaybackCommands.EXTRA_SLEEP_END),
+        songsLeft = extras.getInt(PlaybackCommands.EXTRA_SLEEP_SONGS),
+        finishSong = extras.getBoolean(PlaybackCommands.EXTRA_SLEEP_FINISH_SONG),
+    )
 
     private fun update(player: Player, rebuildQueue: Boolean) {
         val item = player.currentMediaItem
@@ -298,6 +334,7 @@ class PlayerConnection @Inject constructor(
             )
         }
         val previous = _state.value
+        val extras = (player as? MediaController)?.sessionExtras
         _state.value = PlayerUiState(
             nowPlaying = nowPlaying,
             isPlaying = player.isPlaying,
@@ -310,7 +347,7 @@ class PlayerConnection @Inject constructor(
             },
             queue = if (rebuildQueue) buildQueue(player) else previous.queue,
             currentIndex = player.currentMediaItemIndex,
-            sleepTimer = previous.sleepTimer,
+            sleepTimer = extras?.let(::sleepTimerFrom) ?: previous.sleepTimer,
             sourceTitle = previous.sourceTitle,
         )
         if (nowPlaying?.trackId != previous.nowPlaying?.trackId) {

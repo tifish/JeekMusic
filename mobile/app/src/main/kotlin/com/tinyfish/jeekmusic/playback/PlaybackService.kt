@@ -1,7 +1,13 @@
 package com.tinyfish.jeekmusic.playback
 
+import android.app.AlarmManager
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -60,6 +66,7 @@ class PlaybackService : MediaLibraryService() {
     @Inject lateinit var playbackLog: PlaybackLog
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var session: MediaLibrarySession? = null
     private var navigationController: ListenableFuture<MediaController>? = null
     private lateinit var sleepTimer: SleepTimer
@@ -67,6 +74,12 @@ class PlaybackService : MediaLibraryService() {
     private lateinit var diagnostics: PlaybackDiagnostics
     private lateinit var queue: QueueController
     private var sleepStatus = SleepTimer.Status()
+    private val foregroundObserver = object : DefaultLifecycleObserver {
+        override fun onStart(owner: LifecycleOwner) {
+            sleepTimer.checkNow()
+            publishExtras()
+        }
+    }
 
     /** 上一次出错的歌和时间：同一首歌短时间内再出错才跳到下一首（需求 P-14）。 */
     private var lastErrorIndex = -1
@@ -90,8 +103,18 @@ class PlaybackService : MediaLibraryService() {
         val session = MediaLibrarySession.Builder(this, sessionPlayer, LibraryCallback()).build()
         this.session = session
 
-        sleepTimer = SleepTimer(player, scope) { status ->
+        sleepTimer = SleepTimer(player, scope, wakeupScheduler = sleepWakeupScheduler()) { status ->
+            val previous = sleepStatus
             sleepStatus = status
+            if (status != previous) {
+                playbackLog.add(
+                    when {
+                        status.endElapsedMs > 0 -> "sleep timer: until ${status.endElapsedMs}ms (finishSong=${status.finishSong})"
+                        status.songsLeft > 0 -> "sleep timer: ${status.songsLeft} song(s) left (finishSong=${status.finishSong})"
+                        else -> "sleep timer: off"
+                    },
+                )
+            }
             publishExtras()
         }
         queue = QueueController(player, scope, sources::tracks, sources::title,
@@ -99,6 +122,7 @@ class PlaybackService : MediaLibraryService() {
             publishExtras()
             scope.launch { persistence.saveContext(context) }
         }
+        ProcessLifecycleOwner.get().lifecycle.addObserver(foregroundObserver)
         offload = OffloadController(this, player, playbackLog).also { it.start() }
         // 这台设备的 offload 不可靠：马上改用普通播放，并把"低功耗播放"设为关闭（需求 P-14）
         diagnostics = PlaybackDiagnostics(player, playbackLog, scope, audioTrackProbe) {
@@ -167,6 +191,7 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         savePositionBlocking()
+        ProcessLifecycleOwner.get().lifecycle.removeObserver(foregroundObserver)
         sleepTimer.release()
         offload.stop()
         diagnostics.stop()
@@ -195,6 +220,19 @@ class PlaybackService : MediaLibraryService() {
 
     private fun RestoredQueue.mediaItems(): List<MediaItem> = tracks.mapIndexed { i, track -> MediaItemMapper.toMediaItem(track, manual = i in manual) }
 
+    /** 按 elapsedRealtime 预约系统唤醒，避免熄屏 / offload 休眠期间睡眠定时延迟或漏触发。 */
+    private fun sleepWakeupScheduler(): WakeupScheduler {
+        val alarmManager = getSystemService(AlarmManager::class.java)
+        return WakeupScheduler { triggerAtElapsedMs, onTrigger ->
+            if (alarmManager == null) return@WakeupScheduler {}
+            val listener = AlarmManager.OnAlarmListener { onTrigger() }
+            runCatching {
+                alarmManager.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtElapsedMs, "jeek_sleep_timer", listener, mainHandler)
+            }
+            return@WakeupScheduler { runCatching { alarmManager.cancel(listener) } }
+        }
+    }
+
     /** 睡眠定时状态和队列来自的列表名称，界面通过会话的 extras 读取。 */
     private fun publishExtras() {
         val status = sleepStatus
@@ -202,7 +240,7 @@ class PlaybackService : MediaLibraryService() {
             putLong(PlaybackCommands.EXTRA_SLEEP_END, status.endElapsedMs)
             putInt(PlaybackCommands.EXTRA_SLEEP_SONGS, status.songsLeft)
             putBoolean(PlaybackCommands.EXTRA_SLEEP_FINISH_SONG, status.finishSong)
-            queue.context?.let { putString(PlaybackCommands.EXTRA_SOURCE_TITLE, it.title) }
+            if (::queue.isInitialized) queue.context?.let { putString(PlaybackCommands.EXTRA_SOURCE_TITLE, it.title) }
         }
     }
 
@@ -365,6 +403,7 @@ class PlaybackService : MediaLibraryService() {
                         .add(SessionCommand(PlaybackCommands.SLEEP_SONGS, Bundle.EMPTY))
                         .add(SessionCommand(PlaybackCommands.SLEEP_CANCEL, Bundle.EMPTY))
                         .add(SessionCommand(PlaybackCommands.SLEEP_FINISH_SONG, Bundle.EMPTY))
+                        .add(SessionCommand(PlaybackCommands.SLEEP_SYNC, Bundle.EMPTY))
                         .add(SessionCommand(PlaybackCommands.PLAY_SOURCE, Bundle.EMPTY))
                         .add(SessionCommand(PlaybackCommands.FOLLOW_SOURCE, Bundle.EMPTY))
                         .add(SessionCommand(PlaybackCommands.PLAY_NEXT, Bundle.EMPTY))
@@ -390,6 +429,10 @@ class PlaybackService : MediaLibraryService() {
                 PlaybackCommands.SLEEP_SONGS -> sleepTimer.startSongs(args.getInt(PlaybackCommands.EXTRA_COUNT))
                 PlaybackCommands.SLEEP_CANCEL -> sleepTimer.cancel()
                 PlaybackCommands.SLEEP_FINISH_SONG -> sleepTimer.setFinishSong(args.getBoolean(PlaybackCommands.EXTRA_FINISH_SONG))
+                PlaybackCommands.SLEEP_SYNC -> {
+                    sleepTimer.checkNow()
+                    publishExtras()
+                }
                 PlaybackCommands.TOGGLE_SHUFFLE -> session.player.shuffleModeEnabled = !session.player.shuffleModeEnabled
                 PlaybackCommands.FOLLOW_SOURCE -> {
                     val source = QueueSource.decode(args.getString(PlaybackCommands.EXTRA_SOURCE))
@@ -473,6 +516,7 @@ object PlaybackCommands {
     const val SLEEP_SONGS = "jeek.sleep.songs"
     const val SLEEP_CANCEL = "jeek.sleep.cancel"
     const val SLEEP_FINISH_SONG = "jeek.sleep.finish_song"
+    const val SLEEP_SYNC = "jeek.sleep.sync"
     const val TOGGLE_SHUFFLE = "jeek.shuffle.toggle"
     const val PLAY_SOURCE = "jeek.queue.play_source"
     const val FOLLOW_SOURCE = "jeek.queue.follow_source"

@@ -116,22 +116,97 @@ class SleepTimerTest {
         assertEquals(SleepTimer.Status(), h.status)
         assertEquals(0, h.pauses)
         assertEquals(1f, h.volume, 0f)
+        assertTrue(h.wakeupCancelled)
+    }
+
+    @Test
+    fun finishSongWhenPausedAtDeadlineCancelsInsteadOfStayingLit() = runTest {
+        val h = Harness(this)
+        h.playWhenReady = false
+        h.timer.startMinutes(1, true)
+        advanceTimeBy(60_000)
+        runCurrent()
+        assertEquals(SleepTimer.Status(), h.status)
+        assertFalse(h.status.active)
+        assertEquals(1, h.pauses)
+    }
+
+    @Test
+    fun queueEndedCancelsTimeBasedTimer() = runTest {
+        val h = Harness(this)
+        h.timer.startMinutes(15, true)
+        assertTrue(h.status.active)
+        h.playbackState = Player.STATE_ENDED
+        h.listener.onPlaybackStateChanged(Player.STATE_ENDED)
+        assertEquals(SleepTimer.Status(), h.status)
+        assertFalse(h.status.active)
+        assertTrue(h.wakeupCancelled)
+    }
+
+    @Test
+    fun checkNowAndWakeupExpireTimeTimerAfterDeepSleepDrift() = runTest {
+        val h = Harness(this)
+        h.timer.startMinutes(1, false)
+        assertEquals(30_001L, h.lastWakeupAt)
+        // 模拟熄屏 / offload 期间 elapsedRealtime 越过截止时间，而协程 delay 仍因 uptime 暂停未醒来
+        h.clockOffsetMs = 65_000L
+        h.triggerWakeup()
+        assertEquals(1, h.pauses)
+        assertEquals(SleepTimer.Status(), h.status)
+        assertFalse(h.status.active)
+    }
+
+    @Test
+    fun autoTransitionAfterDeepSleepDeadlineStopsWithoutExtraSong() = runTest {
+        val h = Harness(this)
+        h.timer.startMinutes(1, true)
+        h.clockOffsetMs = 70_000L
+        h.listener.onMediaItemTransition(null, Player.MEDIA_ITEM_TRANSITION_REASON_AUTO)
+        assertEquals(1, h.pauses)
+        assertEquals(SleepTimer.Status(), h.status)
+        assertFalse(h.status.active)
     }
 
     private class Harness(scope: TestScope) {
         var status = SleepTimer.Status()
         var volume = 1f
         var pauses = 0
+        var playWhenReady = true
+        var playbackState = Player.STATE_READY
+        var clockOffsetMs = 0L
+        var lastWakeupAt = 0L
+        var wakeupCancelled = false
+        private var wakeupCallback: (() -> Unit)? = null
         lateinit var listener: Player.Listener
         private val player = Proxy.newProxyInstance(Player::class.java.classLoader, arrayOf(Player::class.java)) { _, method, args ->
             when (method.name) {
                 "addListener" -> { listener = args!![0] as Player.Listener; null }
                 "removeListener" -> null
                 "setVolume" -> { volume = args!![0] as Float; null }
-                "pause" -> { pauses++; null }
+                "pause" -> { pauses++; playWhenReady = false; null }
+                "getPlayWhenReady" -> playWhenReady
+                "getPlaybackState" -> playbackState
                 else -> error("Unexpected player call: ${method.name}")
             }
         } as Player
-        val timer = SleepTimer(player, scope.backgroundScope, nowMs = { scope.testScheduler.currentTime + 1 }) { status = it }
+        private val wakeupScheduler = WakeupScheduler { triggerAt, onTrigger ->
+            lastWakeupAt = triggerAt
+            wakeupCancelled = false
+            wakeupCallback = onTrigger
+            return@WakeupScheduler {
+                wakeupCancelled = true
+                if (wakeupCallback === onTrigger) wakeupCallback = null
+            }
+        }
+        val timer = SleepTimer(
+            player = player,
+            scope = scope.backgroundScope,
+            nowMs = { scope.testScheduler.currentTime + 1 + clockOffsetMs },
+            wakeupScheduler = wakeupScheduler,
+        ) { status = it }
+
+        fun triggerWakeup() {
+            wakeupCallback?.invoke()
+        }
     }
 }

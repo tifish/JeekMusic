@@ -241,7 +241,7 @@ class MainViewModel @Inject constructor(
 
     private var startupDone = false
 
-    fun onForeground() { sync.onForeground(); preferences.onForeground(viewModelScope) }
+    fun onForeground() { player.onForeground(); sync.onForeground(); preferences.onForeground(viewModelScope) }
     fun onBackground() = preferences.onBackground()
 
     /**

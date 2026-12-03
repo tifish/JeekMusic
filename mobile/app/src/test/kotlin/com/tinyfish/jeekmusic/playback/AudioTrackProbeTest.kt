@@ -128,4 +128,48 @@ class AudioTrackProbeTest {
         assertTrue(Media3AudioLogBridge.shouldRecord("CustomTag", "Spurious audio timestamp (system clock mismatch): 1"))
         assertFalse(Media3AudioLogBridge.shouldRecord("ExoPlayerImpl", "normal warning"))
     }
+
+    @Test
+    fun detectsReal32BitWraparoundMismatchFromDeviceLog() {
+        val realDeviceLine =
+            "Spurious audio timestamp (frame position mismatch): 6570, 23932298295, 23932298045, 97391716694, 731520"
+        val parsed = Media3AudioLogBridge.parseFramePositionMismatch(realDeviceLine)!!
+        assertEquals(6570L, parsed.timestampPositionFrames)
+        assertEquals(97_391_716_694L, parsed.playbackPositionUs)
+        assertEquals(731_520L, parsed.writtenFrames)
+        assertTrue(Media3AudioLogBridge.isWraparoundMismatch(realDeviceLine, 44_100))
+
+        // 普通的 6 秒时间戳偏差不应误判为 32 位回绕
+        val ordinaryMismatch =
+            "Spurious audio timestamp (frame position mismatch): 441000, 10000000, 10000000, 16000000, 882000"
+        assertFalse(Media3AudioLogBridge.isWraparoundMismatch(ordinaryMismatch, 44_100))
+    }
+
+    @Test
+    fun media3LogBridgeNotifiesWraparoundCallbackEvenWhenLogThrottled() {
+        val wraparoundHits = mutableListOf<String>()
+        var nowMs = 1_000L
+        val noopDelegate = object : Media3Log.Logger {
+            override fun d(tag: String, message: String, throwable: Throwable?) = Unit
+            override fun i(tag: String, message: String, throwable: Throwable?) = Unit
+            override fun w(tag: String, message: String, throwable: Throwable?) = Unit
+            override fun e(tag: String, message: String, throwable: Throwable?) = Unit
+        }
+        val bridge = Media3AudioLogBridge(
+            delegate = noopDelegate,
+            snapshotProvider = { "dev=BT_A2DP" },
+            sampleRateProvider = { 44_100 },
+            onRecord = {},
+            onWraparoundDetected = { wraparoundHits += it },
+            clockMs = { nowMs },
+            throttleMs = 5_000L,
+        )
+
+        bridge.w("AudioTrackAudioOutput", "Spurious audio timestamp (frame position mismatch): 441000, 10000000, 10000000, 16000000, 882000", null)
+        assertTrue(wraparoundHits.isEmpty())
+
+        nowMs = 1_100L
+        bridge.w("AudioTrackAudioOutput", "Spurious audio timestamp (frame position mismatch): 6570, 23932298295, 23932298045, 97391548662, 731520", null)
+        assertEquals(1, wraparoundHits.size)
+    }
 }

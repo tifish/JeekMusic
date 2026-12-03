@@ -12,15 +12,15 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import java.lang.ref.WeakReference
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
  * 观测底层 [AudioTrack] 的真实状态（docs/design.md §7.2），只读不干预播放。
  *
  * 通过 [DefaultAudioSink.Builder.setAudioTrackProvider] 拿到 Media3 创建的 [AudioTrack] 弱引用，
- * 在 offload 异常（进度超前、提前换歌、播放中意外缓冲、Media3 时间戳告警）时，把音频路由、
- * `getPlaybackHeadPosition()` 与 `getTimestamp()` 原始读数写入 `playback-log.txt`，
- * 用来区分“Media3 误杀准确的 getTimestamp”与“HAL/DSP 本身报飞进度”。
+ * 既用于在 offload 异常时把音频路由、`getPlaybackHeadPosition()` 与 `getTimestamp()` 原始读数写入
+ * `playback-log.txt`，也供 [PlaybackDiagnostics] 及时发现 offload 停流或播放头归零。
  */
 @OptIn(UnstableApi::class)
 @Suppress("DEPRECATION") // AudioTrackAudioOutputProvider 为 final 且 DefaultAudioSink 会做 instanceof 检查，AudioTrackProvider 是唯一能拿到已构建 AudioTrack 又不破坏该检查的入口
@@ -30,10 +30,22 @@ class AudioTrackProbe(
 ) : DefaultAudioSink.AudioTrackProvider {
 
     private data class TrackedTrack(
+        val id: Long,
         val ref: WeakReference<AudioTrack>,
         val config: AudioSink.AudioTrackConfig,
     )
 
+    internal data class TrackProgress(
+        val trackId: Long,
+        val offload: Boolean,
+        val playState: Int,
+        val headFrames: Long,
+        val hasTimestamp: Boolean,
+        val timestampFrames: Long,
+        val sampleRate: Int,
+    )
+
+    private val nextTrackId = AtomicLong(0L)
     private val active = AtomicReference<TrackedTrack?>()
 
     override fun getAudioTrack(
@@ -43,12 +55,45 @@ class AudioTrackProbe(
         context: Context?,
     ): AudioTrack {
         val track = delegate.getAudioTrack(audioTrackConfig, audioAttributes, audioSessionId, context)
-        active.set(TrackedTrack(WeakReference(track), audioTrackConfig))
+        active.set(TrackedTrack(nextTrackId.incrementAndGet(), WeakReference(track), audioTrackConfig))
         return track
     }
 
     override fun getAudioTrackChannelConfig(channelConfig: Int): Int =
         delegate.getAudioTrackChannelConfig(channelConfig)
+
+    fun activeTrackId(): Long = active.get()?.id ?: -1L
+
+    fun activeSampleRate(): Int {
+        val tracked = active.get() ?: return 0
+        val track = tracked.ref.get() ?: return tracked.config.sampleRate
+        return runCatching {
+            if (track.state == AudioTrack.STATE_UNINITIALIZED) tracked.config.sampleRate
+            else track.sampleRate.takeIf { it > 0 } ?: tracked.config.sampleRate
+        }.getOrDefault(tracked.config.sampleRate)
+    }
+
+    /** 轻量采样当前 [AudioTrack] 的播放头和时间戳帧位，供每秒巡检判断停流/归零。 */
+    internal fun sample(): TrackProgress? {
+        val tracked = active.get() ?: return null
+        val track = tracked.ref.get() ?: return null
+        return runCatching {
+            if (track.state == AudioTrack.STATE_UNINITIALIZED) return@runCatching null
+            val sampleRate = track.sampleRate.takeIf { it > 0 } ?: tracked.config.sampleRate
+            val headFrames = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+            val ts = AudioTimestamp()
+            val hasTs = track.getTimestamp(ts)
+            TrackProgress(
+                trackId = tracked.id,
+                offload = tracked.config.offload,
+                playState = track.playState,
+                headFrames = headFrames,
+                hasTimestamp = hasTs,
+                timestampFrames = if (hasTs) ts.framePosition else -1L,
+                sampleRate = sampleRate,
+            )
+        }.getOrNull()
+    }
 
     /** 当前 [AudioTrack] 的路由设备简称（如 `SPEAKER`、`BT_A2DP`）。 */
     fun routedDeviceSummary(): String {
@@ -163,17 +208,28 @@ class AudioTrackProbe(
 }
 
 /**
- * 镜像 Media3 音频输出层的告警（如 `Spurious audio timestamp (frame position mismatch)`）到 `playback-log.txt`。
- * 所有日志照常转发给默认 Logger，只在命中音频时间戳/延迟告警时节流追加一条带 [AudioTrackProbe] 快照的记录。
+ * 镜像 Media3 音频输出层的告警（如 `Spurious audio timestamp (frame position mismatch)`）到 `playback-log.txt`，
+ * 并在识别到 `AudioTrackPositionTracker` 32 位播放头回绕误判（`playbackPositionUs` 凭空跳增 $2^{32}$ 帧）时
+ * 立即触发 [onWraparoundDetected] 以便重建被污染的 `AudioTrack`。
  */
 @OptIn(UnstableApi::class)
 internal class Media3AudioLogBridge(
     private val delegate: Media3Log.Logger = Media3Log.Logger.DEFAULT,
     private val snapshotProvider: () -> String,
+    private val sampleRateProvider: () -> Int = { 0 },
     private val onRecord: (String) -> Unit,
+    private val onWraparoundDetected: ((String) -> Unit)? = null,
     private val clockMs: () -> Long = SystemClock::elapsedRealtime,
     private val throttleMs: Long = DEFAULT_THROTTLE_MS,
 ) : Media3Log.Logger {
+
+    internal data class FramePositionMismatch(
+        val timestampPositionFrames: Long,
+        val timestampSystemTimeUs: Long,
+        val systemTimeUs: Long,
+        val playbackPositionUs: Long,
+        val writtenFrames: Long,
+    )
 
     private val lastRecordedAt = HashMap<String, Long>()
 
@@ -204,13 +260,22 @@ internal class Media3AudioLogBridge(
                 false
             }
         }
-        if (!allowed) return
-        val errSuffix = throwable?.let { " (${it.javaClass.simpleName}: ${it.message})" }.orEmpty()
-        onRecord("media3 $tag: $message$errSuffix | ${snapshotProvider()}")
+        if (allowed) {
+            val errSuffix = throwable?.let { " (${it.javaClass.simpleName}: ${it.message})" }.orEmpty()
+            onRecord("media3 $tag: $message$errSuffix | ${snapshotProvider()}")
+        }
+        if (onWraparoundDetected != null && isWraparoundMismatch(message, sampleRateProvider())) {
+            onWraparoundDetected.invoke(message)
+        }
     }
 
     companion object {
         private const val DEFAULT_THROTTLE_MS = 5_000L
+        private const val FRAME_MISMATCH_PREFIX = "Spurious audio timestamp (frame position mismatch):"
+        /** 单条 AudioTrack 的播放位置不可能比已写入总帧数多出 1 小时以上；出现即 32 位回绕误判。 */
+        private const val WRAPAROUND_EXCESS_US = 3_600_000_000L
+        /** 即使采样率未知，2^32 帧在 192 kHz 下也超过 22,369 秒（约 6.2 小时）。 */
+        private const val WRAPAROUND_MIN_POSITION_US = 20_000_000_000L
 
         private val AUDIO_TAGS = setOf(
             "AudioTrackAudioOutput",
@@ -229,12 +294,42 @@ internal class Media3AudioLogBridge(
         internal fun throttleKey(tag: String, message: String): String =
             "$tag:${message.substringBefore(':')}"
 
-        fun install(probe: AudioTrackProbe, log: PlaybackLog): Media3AudioLogBridge =
+        internal fun parseFramePositionMismatch(message: String): FramePositionMismatch? {
+            val idx = message.indexOf(FRAME_MISMATCH_PREFIX)
+            if (idx < 0) return null
+            val parts = message.substring(idx + FRAME_MISMATCH_PREFIX.length)
+                .split(',')
+                .map { it.trim().toLongOrNull() ?: return null }
+            if (parts.size < 5) return null
+            return FramePositionMismatch(
+                timestampPositionFrames = parts[0],
+                timestampSystemTimeUs = parts[1],
+                systemTimeUs = parts[2],
+                playbackPositionUs = parts[3],
+                writtenFrames = parts[4],
+            )
+        }
+
+        internal fun isWraparoundMismatch(message: String, sampleRate: Int): Boolean {
+            val parsed = parseFramePositionMismatch(message) ?: return false
+            if (parsed.playbackPositionUs >= WRAPAROUND_MIN_POSITION_US) return true
+            if (sampleRate <= 0 || parsed.writtenFrames < 0) return false
+            val writtenUs = parsed.writtenFrames * 1_000_000L / sampleRate
+            return parsed.playbackPositionUs - writtenUs > WRAPAROUND_EXCESS_US
+        }
+
+        fun install(
+            probe: AudioTrackProbe,
+            log: PlaybackLog,
+            onWraparoundDetected: ((String) -> Unit)? = null,
+        ): Media3AudioLogBridge =
             synchronized(lock) {
                 val bridge = Media3AudioLogBridge(
                     delegate = Media3Log.Logger.DEFAULT,
                     snapshotProvider = probe::snapshot,
+                    sampleRateProvider = probe::activeSampleRate,
                     onRecord = log::add,
+                    onWraparoundDetected = onWraparoundDetected,
                 )
                 activeBridge = bridge
                 Media3Log.setLogger(bridge)

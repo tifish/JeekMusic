@@ -26,15 +26,32 @@ import com.tinyfish.jeekmusic.data.settings.LowPowerMode
  * **不在一首歌播放到一半时切换**：切换 offload 要重建音频输出，正在出声时会听到短暂的中断（需求 P-12）。
  * 需要切换时先记下来，等到本来就会断开或换歌的时候再切：暂停 / 停止、用户拖动进度或切歌、自动播放到下一首。
  */
-class OffloadController(private val context: Context, private val player: Player, private val log: PlaybackLog) {
+class OffloadController internal constructor(
+    private val context: Context?,
+    private val player: Player,
+    private val logEvent: (String) -> Unit,
+    initialScreenOn: Boolean,
+) {
+    constructor(context: Context, player: Player, log: PlaybackLog) : this(
+        context = context,
+        player = player,
+        logEvent = log::add,
+        initialScreenOn = context.getSystemService(PowerManager::class.java).isInteractive,
+    )
 
     var mode: LowPowerMode = LowPowerMode.BACKGROUND
         set(value) {
+            if (value == field) return
+            val previous = field
             field = value
+            // 此前因 offload 异常自动切为 OFF 时设了 disabledForSession；用户在设置里重新打开时恢复
+            if (previous == LowPowerMode.OFF && value != LowPowerMode.OFF) {
+                disabledForSession = false
+            }
             apply("mode")
         }
 
-    private var screenOn = context.getSystemService(PowerManager::class.java).isInteractive
+    private var screenOn = initialScreenOn
 
     /** 播放出错后暂时不用 offload，到下一首再恢复（[suspendUntilNextItem]）。 */
     private var suspendedUntilNextItem = false
@@ -92,7 +109,7 @@ class OffloadController(private val context: Context, private val player: Player
     }
 
     fun start() {
-        context.registerReceiver(screenReceiver, IntentFilter().apply {
+        context?.registerReceiver(screenReceiver, IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
         })
@@ -102,7 +119,7 @@ class OffloadController(private val context: Context, private val player: Player
     }
 
     fun stop() {
-        runCatching { context.unregisterReceiver(screenReceiver) }
+        runCatching { context?.unregisterReceiver(screenReceiver) }
         ProcessLifecycleOwner.get().lifecycle.removeObserver(lifecycleObserver)
         player.removeListener(playerListener)
     }
@@ -132,10 +149,10 @@ class OffloadController(private val context: Context, private val player: Player
             .build()
         if (player.trackSelectionParameters.audioOffloadPreferences == preferences) return
         if (player.isPlaying && !atBoundary) {
-            Log.i(TAG, "offload ${if (wanted) "on" else "off"} deferred ($reason)")
+            runCatching { Log.i(TAG, "offload ${if (wanted) "on" else "off"} deferred ($reason)") }
             return
         }
-        log.add("offload ${if (wanted) "requested" else "not requested"} ($reason, mode $mode, screen ${if (screenOn) "on" else "off"}, ${if (appForeground) "foreground" else "background"})")
+        logEvent("offload ${if (wanted) "requested" else "not requested"} ($reason, mode $mode, screen ${if (screenOn) "on" else "off"}, ${if (appForeground) "foreground" else "background"})")
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .setAudioOffloadPreferences(preferences)
             .build()

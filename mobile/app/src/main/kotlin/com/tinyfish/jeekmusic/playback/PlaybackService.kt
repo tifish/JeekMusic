@@ -81,7 +81,8 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onCreate() {
         super.onCreate()
-        val player = playerFactory.create()
+        val audioTrackProbe = AudioTrackProbe()
+        val player = playerFactory.create(audioTrackProbe)
         // 显式上一首/下一首共享跳转后播放的行为；自动曲尾、错误恢复和队列管理仍使用原播放器。
         val sessionPlayer = NextAlwaysPlayer(player,
             beforeNavigation = { queue.navigate(it) }, cancelNavigation = { queue.cancelNavigation() },
@@ -100,7 +101,7 @@ class PlaybackService : MediaLibraryService() {
         }
         offload = OffloadController(this, player, playbackLog).also { it.start() }
         // 这台设备的 offload 不可靠：马上改用普通播放，并把"低功耗播放"设为关闭（需求 P-14）
-        diagnostics = PlaybackDiagnostics(player, playbackLog, scope) {
+        diagnostics = PlaybackDiagnostics(player, playbackLog, scope, audioTrackProbe) {
             offload.disableForSession()
             scope.launch { settings.setLowPowerMode(LowPowerMode.OFF) }
         }.also { it.start() }

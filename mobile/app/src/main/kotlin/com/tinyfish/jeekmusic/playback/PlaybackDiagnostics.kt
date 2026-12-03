@@ -31,6 +31,7 @@ class PlaybackDiagnostics(
     private val player: ExoPlayer,
     private val log: PlaybackLog,
     private val scope: CoroutineScope,
+    private val audioTrackProbe: AudioTrackProbe? = null,
     private val onOffloadUnreliable: () -> Unit,
 ) : Player.Listener, AnalyticsListener {
 
@@ -46,30 +47,49 @@ class PlaybackDiagnostics(
     private var playingSince = -1L
     private var rewoundThisItem = false
     private var checkJob: Job? = null
+    private var media3LogBridge: Media3AudioLogBridge? = null
+    private var lastAudioTrackKey: String? = null
     private val window = Timeline.Window()
 
     fun start() {
         player.addListener(this)
         player.addAnalyticsListener(this)
+        media3LogBridge = audioTrackProbe?.let { Media3AudioLogBridge.install(it, log) }
         reanchor(player.currentPosition)
     }
 
     fun stop() {
         checkJob?.cancel()
+        Media3AudioLogBridge.uninstall(media3LogBridge)
+        media3LogBridge = null
         player.removeListener(this)
         player.removeAnalyticsListener(this)
     }
 
     override fun onAudioTrackInitialized(eventTime: AnalyticsListener.EventTime, audioTrackConfig: AudioSink.AudioTrackConfig) {
-        if (offloaded == audioTrackConfig.offload) return
+        val dev = audioTrackProbe?.routedDeviceSummary()
+        val key = "${audioTrackConfig.offload}:${audioTrackConfig.encoding}:${audioTrackConfig.sampleRate}:${audioTrackConfig.bufferSize}:${dev ?: ""}"
+        val changedOffload = offloaded != audioTrackConfig.offload
         offloaded = audioTrackConfig.offload
-        log.add("offload ${if (offloaded) "on" else "off"}: ${title()} (encoding ${audioTrackConfig.encoding}, ${audioTrackConfig.sampleRate} Hz)")
+        if (!changedOffload && (!offloaded || key == lastAudioTrackKey)) return
+        lastAudioTrackKey = key
+        val extra = buildString {
+            append(", buf ").append(audioTrackConfig.bufferSize).append('B')
+            if (dev != null) append(", dev ").append(dev)
+        }
+        log.add("offload ${if (offloaded) "on" else "off"}: ${title()} (encoding ${audioTrackConfig.encoding}, ${audioTrackConfig.sampleRate} Hz$extra)")
     }
 
     override fun onIsPlayingChanged(isPlaying: Boolean) {
+        val bufferingOffloadDetail = if (!isPlaying && offloaded && player.playbackState == Player.STATE_BUFFERING && player.playWhenReady) {
+            audioTrackProbe?.snapshot()?.let { " | $it" }.orEmpty()
+        } else {
+            ""
+        }
         log.add(
             "${if (isPlaying) "playing" else "stopped"} at ${player.currentPosition / 1000}s: ${title()}" +
-                if (isPlaying) "" else " (state ${player.playbackState}, playWhenReady ${player.playWhenReady}, suppressed ${player.playbackSuppressionReason})",
+                (if (isPlaying) "" else " (state ${player.playbackState}, playWhenReady ${player.playWhenReady}, suppressed ${player.playbackSuppressionReason})") +
+                bufferingOffloadDetail,
         )
         val now = SystemClock.elapsedRealtime()
         checkJob?.cancel()
@@ -121,7 +141,8 @@ class PlaybackDiagnostics(
         }
         if (ahead < AHEAD_MS) return
         val rewind = !rewoundThisItem
-        log.add("AHEAD: ${title()} pos ${position / 1000}s, heard ${heard / 1000}s (${ahead / 1000}s ahead), offload=$offloaded${if (rewind) ", rewind" else ""}")
+        val detail = audioTrackProbe?.snapshot()?.let { " | $it" }.orEmpty()
+        log.add("AHEAD: ${title()} pos ${position / 1000}s, heard ${heard / 1000}s (${ahead / 1000}s ahead), offload=$offloaded${if (rewind) ", rewind" else ""}$detail")
         if (offloaded) onOffloadUnreliable()
         if (rewind) {
             rewoundThisItem = true
@@ -141,7 +162,8 @@ class PlaybackDiagnostics(
         val name = old.mediaItem?.mediaMetadata?.title ?: "?"
         if (missing > AHEAD_MS) {
             // 播放器自己的进度（pos）也到了结尾：进度比实际出声跑得快；没到结尾：数据提前读完了
-            log.add("EARLY next: $name heard ${heard / 1000}s of ${durationMs / 1000}s (${missing / 1000}s short), pos ${old.positionMs / 1000}s, offload=$offloaded")
+            val detail = audioTrackProbe?.snapshot()?.let { " | $it" }.orEmpty()
+            log.add("EARLY next: $name heard ${heard / 1000}s of ${durationMs / 1000}s (${missing / 1000}s short), pos ${old.positionMs / 1000}s, offload=$offloaded$detail")
             if (offloaded) onOffloadUnreliable()
         } else {
             log.add("next: $name ended (${durationMs / 1000}s), offload=$offloaded")

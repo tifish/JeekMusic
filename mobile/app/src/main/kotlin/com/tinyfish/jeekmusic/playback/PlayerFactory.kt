@@ -7,6 +7,8 @@ import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 
@@ -19,9 +21,19 @@ class PlayerFactory @Inject constructor(
     @param:ApplicationContext private val context: Context,
 ) {
     @OptIn(UnstableApi::class)
-    fun create(): ExoPlayer {
-        val renderersFactory = DefaultRenderersFactory(context)
-            .setEnableAudioFloatOutput(true)
+    @Suppress("DEPRECATION") // 见 AudioTrackProbe 类注释
+    fun create(audioTrackProbe: AudioTrackProbe? = null): ExoPlayer {
+        val renderersFactory = object : DefaultRenderersFactory(context) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean,
+            ): AudioSink = DefaultAudioSink.Builder(context)
+                .setEnableFloatOutput(enableFloatOutput)
+                .setEnableAudioOutputPlaybackParameters(enableAudioTrackPlaybackParams)
+                .apply { if (audioTrackProbe != null) setAudioTrackProvider(audioTrackProbe) }
+                .build()
+        }.setEnableAudioFloatOutput(true)
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)

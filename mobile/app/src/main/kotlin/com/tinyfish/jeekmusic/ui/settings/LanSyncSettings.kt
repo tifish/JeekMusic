@@ -4,13 +4,18 @@ import android.net.Uri
 import android.Manifest
 import android.os.Build
 import android.os.Environment
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.net.wifi.WifiManager
 import android.provider.Settings
 import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.rememberScrollState
@@ -18,10 +23,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.ui.res.stringResource
@@ -36,6 +43,11 @@ import com.tinyfish.jeekmusic.data.sync.LanMappingBusyException
 import com.tinyfish.jeekmusic.data.sync.LanSyncService
 import com.tinyfish.jeekmusic.data.sync.LanInvitation
 import com.tinyfish.jeekmusic.data.sync.LanRemoteException
+import com.tinyfish.jeekmusic.data.sync.WifiCandidate
+import com.tinyfish.jeekmusic.data.sync.WifiCandidateSource
+import com.tinyfish.jeekmusic.data.sync.WifiSyncHelper
+import com.tinyfish.jeekmusic.data.sync.isWifiSsidExcluded
+import com.tinyfish.jeekmusic.data.sync.normalizeWifiSsid
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
@@ -52,7 +64,13 @@ fun LanSyncSettings(lan: LanSyncService) {
     val context = LocalContext.current
     val resources = LocalResources.current
     var mtimeAllowed by remember { mutableStateOf(Environment.isExternalStorageManager()) }
-    LifecycleResumeEffect(Unit) { mtimeAllowed = Environment.isExternalStorageManager(); onPauseOrDispose {} }
+    var wifiLocationGranted by remember { mutableStateOf(WifiSyncHelper.hasWifiSsidPermission(context)) }
+    var managingExcludedWifis by remember { mutableStateOf(false) }
+    LifecycleResumeEffect(Unit) {
+        mtimeAllowed = Environment.isExternalStorageManager()
+        wifiLocationGranted = WifiSyncHelper.hasWifiSsidPermission(context)
+        onPauseOrDispose {}
+    }
     val peers = remember(revision) { lan.store.peers() }
     val selectedPeer = remember(revision) { lan.store.selectedPeerId() }
     val mappings = remember(revision) { lan.store.mappings().filter { it.optString("peerId") == selectedPeer } }
@@ -186,19 +204,41 @@ fun LanSyncSettings(lan: LanSyncService) {
         SwitchRow(stringResource(R.string.sync_wifi_only), network.wifiOnly,
             lan.networkPolicy::setWifiOnly, summary = stringResource(R.string.sync_wifi_only_summary),
             modifier = Modifier.testTag("sync_wifi_only"))
+        val excludedSummary = when {
+            network.excludedWifis.isEmpty() -> stringResource(R.string.sync_excluded_wifis_empty)
+            network.excludedWifis.size <= 2 -> stringResource(R.string.sync_excluded_wifis_summary_few, network.excludedWifis.joinToString(", "))
+            else -> stringResource(R.string.sync_excluded_wifis_summary_many, network.excludedWifis.size, network.excludedWifis.take(2).joinToString(", "))
+        }
+        SettingItem(
+            title = stringResource(R.string.sync_excluded_wifis),
+            summary = excludedSummary,
+            modifier = Modifier.testTag("sync_excluded_wifis"),
+            onClick = { managingExcludedWifis = true },
+        )
+        if (network.excludedWifis.isNotEmpty() && !wifiLocationGranted) {
+            Text(
+                stringResource(R.string.sync_excluded_wifis_permission_warning),
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+        }
         SettingSummary(stringResource(if(schedule.cancelled) R.string.lan_auto_cancelled else R.string.lan_auto_help), Modifier.padding(horizontal = 16.dp, vertical = 8.dp).testTag("lan_auto_status"))
-        SettingSummary(stringResource(when {
-            network.waitingForWifi -> R.string.sync_wifi_waiting
-            status.running && !status.quiet -> R.string.settings_group_sync_running
-            !paired -> R.string.sync_pair_first
-            !enabledMappings -> R.string.sync_no_enabled_folders
-            schedule.cancelled -> R.string.sync_cancelled
-            schedule.state=="waiting_for_background" -> R.string.lan_background_waiting
-            schedule.backoffUntil > System.currentTimeMillis() -> R.string.sync_retry_waiting
-            schedule.watchFailed -> R.string.sync_watch_limited
-            schedule.foreground && schedule.watchDirectories > 0 -> R.string.sync_watching
-            else -> R.string.sync_waiting
-        }), Modifier.padding(horizontal = 16.dp, vertical = 8.dp).testTag("lan_schedule"))
+        val blockedWifi = network.blockedWifiSsid
+        val scheduleSummary = when {
+            !blockedWifi.isNullOrBlank() -> stringResource(R.string.sync_wifi_excluded_waiting, blockedWifi)
+            network.waitingForWifi -> stringResource(R.string.sync_wifi_waiting)
+            status.running && !status.quiet -> stringResource(R.string.settings_group_sync_running)
+            !paired -> stringResource(R.string.sync_pair_first)
+            !enabledMappings -> stringResource(R.string.sync_no_enabled_folders)
+            schedule.cancelled -> stringResource(R.string.sync_cancelled)
+            schedule.state=="waiting_for_background" -> stringResource(R.string.lan_background_waiting)
+            schedule.backoffUntil > System.currentTimeMillis() -> stringResource(R.string.sync_retry_waiting)
+            schedule.watchFailed -> stringResource(R.string.sync_watch_limited)
+            schedule.foreground && schedule.watchDirectories > 0 -> stringResource(R.string.sync_watching)
+            else -> stringResource(R.string.sync_waiting)
+        }
+        SettingSummary(scheduleSummary, Modifier.padding(horizontal = 16.dp, vertical = 8.dp).testTag("lan_schedule"))
         if (schedule.lastSuccess > 0) SettingSummary(stringResource(R.string.sync_last_success,
             java.text.DateFormat.getDateTimeInstance().format(java.util.Date(schedule.lastSuccess))), Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
         FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -271,8 +311,250 @@ fun LanSyncSettings(lan: LanSyncService) {
     forgetPeer?.let { peer -> AlertDialog(onDismissRequest={ forgetPeer=null },title={ Text(stringResource(R.string.sync_peer_forget)) },
         text={ Text(stringResource(R.string.sync_peer_forget_help)) },confirmButton={ TextButton(onClick={ lan.forgetPeer(peer.getString("peerId"));forgetPeer=null }) { Text(stringResource(R.string.confirm)) } },
         dismissButton={ TextButton(onClick={ forgetPeer=null }) { Text(stringResource(R.string.cancel)) } }) }
+    if (managingExcludedWifis) {
+        LanExcludedWifiDialog(
+            lan = lan,
+            excludedWifis = network.excludedWifis,
+            onDismiss = {
+                managingExcludedWifis = false
+                wifiLocationGranted = WifiSyncHelper.hasWifiSsidPermission(context)
+            },
+        )
+    }
     error?.let { message -> AlertDialog(onDismissRequest = { error = null }, title = { Text(stringResource(R.string.lan_issues)) }, text = { Text(message) },
         confirmButton = { TextButton(onClick = { error = null }) { Text(stringResource(R.string.confirm)) } }) }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LanExcludedWifiDialog(
+    lan: LanSyncService,
+    excludedWifis: List<String>,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    var manualInput by remember { mutableStateOf("") }
+    var hasFineLocation by remember { mutableStateOf(WifiSyncHelper.hasWifiSsidPermission(context)) }
+    var hasBgLocation by remember { mutableStateOf(WifiSyncHelper.hasBackgroundWifiPermission(context)) }
+    var locationEnabled by remember { mutableStateOf(WifiSyncHelper.isLocationServiceEnabled(context)) }
+    var candidates by remember { mutableStateOf<List<WifiCandidate>>(emptyList()) }
+
+    fun reloadCandidates(triggerScan: Boolean) {
+        hasFineLocation = WifiSyncHelper.hasWifiSsidPermission(context)
+        hasBgLocation = WifiSyncHelper.hasBackgroundWifiPermission(context)
+        locationEnabled = WifiSyncHelper.isLocationServiceEnabled(context)
+        candidates = lan.networkPolicy.availableWifiCandidates(triggerScan = triggerScan)
+    }
+
+    val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        hasFineLocation = granted || WifiSyncHelper.hasWifiSsidPermission(context)
+        reloadCandidates(triggerScan = true)
+    }
+
+    LifecycleResumeEffect(Unit) {
+        reloadCandidates(triggerScan = true)
+        onPauseOrDispose {}
+    }
+
+    DisposableEffect(context) {
+        reloadCandidates(triggerScan = true)
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                reloadCandidates(triggerScan = false)
+            }
+        }
+        val filter = IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                context.registerReceiver(receiver, filter)
+            }
+        }
+        onDispose { runCatching { context.unregisterReceiver(receiver) } }
+    }
+
+    AlertDialog(
+        modifier = Modifier.semantics { testTagsAsResourceId = true },
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.sync_excluded_wifis)) },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    stringResource(R.string.sync_excluded_wifis_help),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = manualInput,
+                        onValueChange = { manualInput = it },
+                        placeholder = { Text(stringResource(R.string.sync_excluded_wifis_input_hint)) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("sync_excluded_wifi_input"),
+                    )
+                    OutlinedButton(
+                        enabled = manualInput.isNotBlank(),
+                        onClick = {
+                            val normalized = normalizeWifiSsid(manualInput)
+                            if (normalized != null) {
+                                lan.networkPolicy.addExcludedWifi(normalized)
+                                manualInput = ""
+                            }
+                        },
+                        modifier = Modifier.testTag("sync_excluded_wifi_add"),
+                    ) { Text(stringResource(R.string.sync_excluded_wifis_add)) }
+                }
+
+                if (excludedWifis.isNotEmpty()) {
+                    Text(stringResource(R.string.sync_excluded_wifis_selected), style = MaterialTheme.typography.labelMedium)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        for (ssid in excludedWifis) {
+                            InputChip(
+                                selected = true,
+                                onClick = { lan.networkPolicy.removeExcludedWifi(ssid) },
+                                label = { Text("$ssid  ×", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                modifier = Modifier.testTag("sync_excluded_wifi_chip_$ssid"),
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        stringResource(R.string.sync_excluded_wifis_available),
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = {
+                            if (!hasFineLocation) {
+                                locationPermission.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+                            } else {
+                                reloadCandidates(triggerScan = true)
+                            }
+                        },
+                        modifier = Modifier.testTag("sync_excluded_wifi_refresh"),
+                    ) { Text(stringResource(R.string.sync_excluded_wifis_refresh)) }
+                }
+
+                if (!hasFineLocation) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                stringResource(R.string.sync_excluded_wifis_no_permission),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                            TextButton(
+                                onClick = { locationPermission.launch(Manifest.permission.ACCESS_FINE_LOCATION) },
+                                modifier = Modifier.testTag("sync_excluded_wifi_grant_location"),
+                            ) { Text(stringResource(R.string.sync_excluded_wifis_grant_permission)) }
+                        }
+                    }
+                } else if (!locationEnabled) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                stringResource(R.string.sync_excluded_wifis_location_off),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { WifiSyncHelper.openLocationSettings(context) }) {
+                                Text(stringResource(R.string.sync_excluded_wifis_open_location))
+                            }
+                        }
+                    }
+                } else if (excludedWifis.isNotEmpty() && !hasBgLocation && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            stringResource(R.string.sync_excluded_wifis_bg_permission_hint),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = { WifiSyncHelper.openAppPermissionSettings(context) }) {
+                            Text(stringResource(R.string.sync_excluded_wifis_open_settings))
+                        }
+                    }
+                }
+
+                if (candidates.isEmpty()) {
+                    Text(
+                        stringResource(R.string.sync_excluded_wifis_none_found),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    for (candidate in candidates) {
+                        val excluded = isWifiSsidExcluded(candidate.ssid, excludedWifis)
+                        val sourceLabel = stringResource(
+                            when (candidate.source) {
+                                WifiCandidateSource.CURRENT -> R.string.sync_wifi_source_current
+                                WifiCandidateSource.NEARBY -> R.string.sync_wifi_source_nearby
+                                WifiCandidateSource.SAVED -> R.string.sync_wifi_source_saved
+                                WifiCandidateSource.KNOWN -> R.string.sync_wifi_source_known
+                            },
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .toggleable(value = excluded, onValueChange = { lan.networkPolicy.toggleExcludedWifi(candidate.ssid) })
+                                .padding(vertical = 4.dp)
+                                .testTag("sync_wifi_candidate_${candidate.ssid}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(checked = excluded, onCheckedChange = null)
+                            Column(Modifier.weight(1f).padding(start = 8.dp)) {
+                                Text(candidate.ssid, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    sourceLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.testTag("sync_excluded_wifi_done")) {
+                Text(stringResource(R.string.sync_excluded_wifis_done))
+            }
+        },
+    )
 }
 
 @Composable

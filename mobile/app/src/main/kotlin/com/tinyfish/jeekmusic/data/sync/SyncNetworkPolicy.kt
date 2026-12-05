@@ -2,22 +2,30 @@ package com.tinyfish.jeekmusic.data.sync
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
-import android.net.LinkProperties
+import android.os.Build
 import com.tinyfish.jeekmusic.R
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
 import javax.inject.Inject
 import javax.inject.Singleton
 
-data class SyncNetworkState(val wifiOnly: Boolean, val wifiConnected: Boolean) {
-    val waitingForWifi get() = wifiOnly && !wifiConnected
+data class SyncNetworkState(
+    val wifiOnly: Boolean,
+    val wifiConnected: Boolean,
+    val excludedWifis: List<String> = emptyList(),
+    val currentWifiSsid: String? = null,
+    val blockedWifiSsid: String? = null,
+) {
+    val waitingForWifi get() = blockedWifiSsid != null || (wifiOnly && !wifiConnected)
 }
 
 internal class SyncWifiRequiredException(message: String) : IOException(message)
@@ -30,66 +38,209 @@ class SyncNetworkPolicy @Inject constructor(
 ) : java.io.Closeable {
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private val sockets = mutableMapOf<Socket, Network?>()
+    @Volatile private var latestCallbackWifiSsid: String? = null
     private val _state = MutableStateFlow(snapshot())
     val state = _state.asStateFlow()
     val wifiOnly get() = store.read().optBoolean("wifiOnly", true)
-    val waitingForWifi get() = wifiOnly && wifiNetwork() == null
-    internal val hasSyncNetwork get() = if(wifiOnly)wifiNetwork()!=null else connectivity.activeNetwork!=null
-
-    private val callback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) = refresh()
-        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = refresh()
-        override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) = refresh()
-        override fun onLost(network: Network) {
-            synchronized(sockets) { sockets.filterValues { it == network }.keys.toList().forEach { runCatching { it.close() } } }
-            refresh()
+    val excludedWifis: List<String> get() = readStringArray("excludedWifis")
+    val knownWifiSsids: List<String> get() = readStringArray("knownWifiSsids")
+    val waitingForWifi get() = snapshot().waitingForWifi
+    internal val hasSyncNetwork: Boolean
+        get() {
+            val snap = snapshot()
+            if (snap.blockedWifiSsid != null) return false
+            return if (snap.wifiOnly) snap.wifiConnected else connectivity.activeNetwork != null
         }
-    }
-    private val wifiCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) = refresh()
-        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = refresh()
-        override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) = refresh()
-        override fun onLost(network: Network) = callback.onLost(network)
-    }
+
+    private val callback = createNetworkCallback()
+    private val wifiCallback = createNetworkCallback()
+
     init {
         connectivity.registerDefaultNetworkCallback(callback)
-        connectivity.registerNetworkCallback(NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), wifiCallback)
+        connectivity.registerNetworkCallback(
+            NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(),
+            wifiCallback,
+        )
+    }
+
+    private fun createNetworkCallback(): ConnectivityManager.NetworkCallback {
+        fun handleCapabilities(capabilities: NetworkCapabilities) {
+            if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                WifiSyncHelper.extractSsidFromCapabilities(capabilities)?.let { ssid ->
+                    latestCallbackWifiSsid = ssid
+                    recordKnownWifiSsid(ssid)
+                }
+            } else if (wifiNetwork() == null) {
+                latestCallbackWifiSsid = null
+            }
+            refresh()
+        }
+
+        fun handleLost(network: Network) {
+            synchronized(sockets) { sockets.filterValues { it == network }.keys.toList().forEach { runCatching { it.close() } } }
+            if (wifiNetwork() == null) latestCallbackWifiSsid = null
+            refresh()
+        }
+
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            object : ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
+                override fun onAvailable(network: Network) = refresh()
+                override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = handleCapabilities(capabilities)
+                override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) = refresh()
+                override fun onLost(network: Network) = handleLost(network)
+            }
+        } else {
+            object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) = refresh()
+                override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = handleCapabilities(capabilities)
+                override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) = refresh()
+                override fun onLost(network: Network) = handleLost(network)
+            }
+        }
+    }
+
+    private fun readStringArray(key: String): List<String> {
+        val arr = store.read().optJSONArray(key) ?: return emptyList()
+        return normalizeWifiSsidList(List(arr.length()) { arr.optString(it) })
     }
 
     private fun isWifi(network: Network?) = network != null && connectivity.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
     private fun wifiNetwork(): Network? {
-        val active=connectivity.activeNetwork
-        if(isWifi(active))return active
+        val active = connectivity.activeNetwork
+        if (isWifi(active)) return active
         // Do not bypass an active VPN. A local-only Wi-Fi can otherwise be used even
         // when Android keeps cellular as its default internet network.
-        if(connectivity.getNetworkCapabilities(active)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==true)return null
-        return connectivity.allNetworks.firstOrNull { isWifi(it) && connectivity.getLinkProperties(it)?.linkAddresses?.isNotEmpty()==true }
+        if (connectivity.getNetworkCapabilities(active)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) return null
+        return connectivity.allNetworks.firstOrNull { isWifi(it) && connectivity.getLinkProperties(it)?.linkAddresses?.isNotEmpty() == true }
     }
-    private fun snapshot() = SyncNetworkState(wifiOnly, wifiNetwork()!=null)
+
+    fun currentWifiSsid(): String? {
+        if (wifiNetwork() == null) return null
+        val ssid = WifiSyncHelper.readCurrentWifiSsid(context, latestCallbackWifiSsid)
+        if (ssid != null) {
+            latestCallbackWifiSsid = ssid
+            recordKnownWifiSsid(ssid)
+        }
+        return ssid
+    }
+
+    private fun recordKnownWifiSsid(ssid: String) {
+        val cleaned = normalizeWifiSsid(ssid) ?: return
+        runCatching {
+            val existing = knownWifiSsids
+            if (existing.firstOrNull()?.equals(cleaned, ignoreCase = true) == true) return
+            val updated = (listOf(cleaned) + existing.filterNot { it.equals(cleaned, ignoreCase = true) }).take(MAX_KNOWN_WIFIS)
+            store.update { it.put("knownWifiSsids", JSONArray(updated)) }
+        }
+    }
+
+    private fun snapshot(): SyncNetworkState {
+        val wifiOnlyNow = wifiOnly
+        val wifiConnectedNow = wifiNetwork() != null
+        val excludedNow = excludedWifis
+        val currentSsid = if (wifiConnectedNow) WifiSyncHelper.readCurrentWifiSsid(context, latestCallbackWifiSsid) else null
+        if (currentSsid != null) {
+            latestCallbackWifiSsid = currentSsid
+        }
+        val blocked = findBlockedWifiSsid(wifiConnectedNow, currentSsid, excludedNow)
+        return SyncNetworkState(
+            wifiOnly = wifiOnlyNow,
+            wifiConnected = wifiConnectedNow,
+            excludedWifis = excludedNow,
+            currentWifiSsid = currentSsid,
+            blockedWifiSsid = blocked,
+        )
+    }
+
     private fun refresh() = synchronized(sockets) {
         val next = snapshot()
         _state.value = next
         if (next.waitingForWifi) sockets.keys.toList().forEach { runCatching { it.close() } }
     }
+
     fun setWifiOnly(value: Boolean) = synchronized(sockets) {
         store.update { it.put("wifiOnly", value) }
         // A connection opened on cellular before the switch must not continue afterwards.
         if (value) sockets.filterValues { !isWifi(it) }.keys.toList().forEach { runCatching { it.close() } }
         refresh()
     }
-    internal fun requireAllowed() {
-        if (waitingForWifi) throw SyncWifiRequiredException(context.getString(R.string.sync_wifi_waiting))
+
+    fun setExcludedWifis(ssids: List<String>) = synchronized(sockets) {
+        val cleaned = normalizeWifiSsidList(ssids)
+        store.update {
+            if (cleaned.isEmpty()) it.remove("excludedWifis") else it.put("excludedWifis", JSONArray(cleaned))
+        }
+        refresh()
     }
+
+    fun addExcludedWifi(ssid: String): Boolean = synchronized(sockets) {
+        val cleaned = normalizeWifiSsid(ssid) ?: return false
+        val current = excludedWifis
+        if (current.any { it.equals(cleaned, ignoreCase = true) }) return false
+        setExcludedWifis(current + cleaned)
+        true
+    }
+
+    fun removeExcludedWifi(ssid: String) {
+        synchronized(sockets) {
+            val cleaned = normalizeWifiSsid(ssid) ?: return
+            setExcludedWifis(excludedWifis.filterNot { it.equals(cleaned, ignoreCase = true) })
+        }
+    }
+
+    fun toggleExcludedWifi(ssid: String) {
+        synchronized(sockets) {
+            val cleaned = normalizeWifiSsid(ssid) ?: return
+            val current = excludedWifis
+            if (current.any { it.equals(cleaned, ignoreCase = true) }) {
+                setExcludedWifis(current.filterNot { it.equals(cleaned, ignoreCase = true) })
+            } else {
+                setExcludedWifis(current + cleaned)
+            }
+        }
+    }
+
+    fun availableWifiCandidates(triggerScan: Boolean = true): List<WifiCandidate> {
+        val current = currentWifiSsid()
+        return WifiSyncHelper.collectAvailableWifiCandidates(
+            context = context,
+            currentSsid = current,
+            knownSsids = knownWifiSsids,
+            triggerScan = triggerScan,
+        )
+    }
+
+    fun waitingMessage(): String {
+        val blocked = snapshot().blockedWifiSsid
+        return if (!blocked.isNullOrBlank()) {
+            context.getString(R.string.sync_wifi_excluded_waiting, blocked)
+        } else {
+            context.getString(R.string.sync_wifi_waiting)
+        }
+    }
+
+    internal fun requireAllowed() {
+        val snap = snapshot()
+        if (snap.waitingForWifi) {
+            val msg = if (!snap.blockedWifiSsid.isNullOrBlank()) {
+                context.getString(R.string.sync_wifi_excluded_waiting, snap.blockedWifiSsid)
+            } else {
+                context.getString(R.string.sync_wifi_waiting)
+            }
+            throw SyncWifiRequiredException(msg)
+        }
+    }
+
     internal fun connect(socket: Socket, host: String, port: Int) {
         val (network, restricted) = synchronized(sockets) {
             requireAllowed()
-            val restricted=wifiOnly
-            val network=if(restricted)wifiNetwork() else connectivity.activeNetwork
-            sockets[socket]=network
+            val restricted = wifiOnly
+            val network = if (restricted) wifiNetwork() else connectivity.activeNetwork
+            sockets[socket] = network
             network to restricted
         }
         try {
-            if (restricted && !isWifi(network)) throw SyncWifiRequiredException(context.getString(R.string.sync_wifi_waiting))
+            if (restricted && !isWifi(network)) throw SyncWifiRequiredException(waitingMessage())
             // Select DNS and TCP together even when cellular is allowed: an unbound socket
             // can otherwise retain the process's previous default during a network transition.
             val address = if (network != null) {
@@ -101,10 +252,16 @@ class SyncNetworkPolicy @Inject constructor(
             requireAllowed()
         } catch (e: Exception) { release(socket); throw e }
     }
+
     internal fun release(socket: Socket) { synchronized(sockets) { sockets.remove(socket) }; runCatching { socket.close() } }
+
     override fun close() {
         connectivity.unregisterNetworkCallback(callback)
         connectivity.unregisterNetworkCallback(wifiCallback)
         synchronized(sockets) { sockets.keys.toList().forEach(::release) }
+    }
+
+    companion object {
+        private const val MAX_KNOWN_WIFIS = 50
     }
 }

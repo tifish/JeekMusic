@@ -16,6 +16,10 @@
     <!-- 在线歌词、在线封面（默认关闭）和检查更新 -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <!-- 从 GitHub 自动更新：用 PackageInstaller 安装新版本（需求 U-6） -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Android 12+ 自更新可申请免确认；仍需未知来源授权并满足系统策略（普通权限） -->

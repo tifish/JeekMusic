@@ -286,7 +286,7 @@ class LanSyncService @Inject constructor(
     }
     private fun report() { _revision.update { it+1 } }
     init { fileDatabase.onIssuesChanged=::refreshConflicts;scope.launch(Dispatchers.IO) { refreshConflicts() } }
-    private fun problem(e: Exception): String = if(networkPolicy.waitingForWifi || e is SyncWifiRequiredException) context.getString(R.string.sync_wifi_waiting)
+    private fun problem(e: Exception): String = if(networkPolicy.waitingForWifi || e is SyncWifiRequiredException) networkPolicy.waitingMessage()
         else if(e is LanRemoteException && e.code=="unauthorized") context.getString(R.string.lan_pairing_revoked)
         else if(e is LanRemoteException && e.code=="upgrade_required") context.getString(R.string.lan_paired_upgrade)
         else if (e is java.net.SocketException || e is java.net.SocketTimeoutException || e is javax.net.ssl.SSLException || e is java.io.EOFException) context.getString(R.string.lan_network_error)
@@ -466,7 +466,7 @@ class LanSyncService @Inject constructor(
     fun refresh(peerId: String?) { scope.launch(Dispatchers.IO) { localFileIndex.requestRefresh();start(peerId) } }
     @Synchronized internal fun startScheduled(reason: String) {
         if (job?.isCompleted == false) return
-        if (networkPolicy.waitingForWifi) { _status.update { it.copy(running=false,text=context.getString(R.string.sync_wifi_waiting)) };return }
+        if (networkPolicy.waitingForWifi) { _status.update { it.copy(running=false,text=networkPolicy.waitingMessage()) };return }
         val stop=StopState();stopState=stop
         val requestedPeer=store.read().optString("manualPeerId")
         val includeUserData=(reason=="manual" || store.read().optBoolean("manualPending")) && (requestedPeer.isEmpty() || requestedPeer==store.primaryPeerId())

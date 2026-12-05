@@ -21,6 +21,7 @@ public sealed partial class LanSyncService : IDisposable
     readonly LanFirewall _firewall;
     readonly object _gate = new();
     readonly LanAdmission _admission = new();
+    readonly SemaphoreSlim _preAdmission = new(16);
     readonly SemaphoreSlim _largeFrames = new(2);
     readonly SemaphoreSlim _work = new(2);
     readonly SemaphoreSlim _planWork = new(1);
@@ -506,12 +507,43 @@ public sealed partial class LanSyncService : IDisposable
             {
                 var client = await listener.AcceptTcpClientAsync(cancel);
                 client.NoDelay = true;
-                var lease = _admission.Enter(((IPEndPoint)client.Client.RemoteEndPoint!).Address.ToString(), DateTime.UtcNow);
-                if (lease is null) { client.Dispose(); continue; }
-                _ = Task.Run(async () => { try { await Handle(client, lease, cancel); } finally { _admission.Exit(lease); } });
+                if (!_preAdmission.Wait(0)) { client.Dispose(); continue; }
+                _ = Task.Run(() => AcceptAndHandle(client, cancel));
             }
         }
         catch (Exception e) when (e is OperationCanceledException or SocketException or ObjectDisposedException) { }
+    }
+    async Task AcceptAndHandle(TcpClient client, CancellationToken cancel)
+    {
+        LanAdmission.Lease? lease = null;
+        var preHeld = true;
+        try
+        {
+            var rawIp = ((IPEndPoint)client.Client.RemoteEndPoint!).Address;
+            Stream transport;
+            IPAddress clientIp;
+            using (var proxyDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancel))
+            {
+                proxyDeadline.CancelAfter(TimeSpan.FromSeconds(2));
+                using var abort = proxyDeadline.Token.Register(client.Dispose);
+                (clientIp, _, transport) = await ProxyProtocolV2.UnwrapAsync(client.GetStream(), rawIp, proxyDeadline.Token);
+            }
+            lease = _admission.Enter(clientIp.ToString(), DateTime.UtcNow);
+            _preAdmission.Release();
+            preHeld = false;
+            if (lease is null) { client.Dispose(); return; }
+            await Handle(client, transport, lease, cancel);
+        }
+        catch (Exception e) when (e is IOException or OperationCanceledException or SocketException or ObjectDisposedException)
+        {
+            Interlocked.Increment(ref _protocolFailures);
+            client.Dispose();
+        }
+        finally
+        {
+            if (preHeld) _preAdmission.Release();
+            if (lease is not null) _admission.Exit(lease);
+        }
     }
     static JsonObject Error(string code) => new() { ["code"] = code, ["error"] = code switch
     {
@@ -520,11 +552,11 @@ public sealed partial class LanSyncService : IDisposable
         "busy" => "Resource budget reached. Retry after 30 seconds or select smaller folders.",
         _ => "Request refused. Check authorization, source availability and selection on the PC."
     }};
-    async Task Handle(TcpClient client, LanAdmission.Lease lease, CancellationToken stopping)
+    async Task Handle(TcpClient client, Stream transport, LanAdmission.Lease lease, CancellationToken stopping)
     {
         using (client)
         using (var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stopping))
-        using (var ssl = new SslStream(client.GetStream()))
+        using (var ssl = new SslStream(transport))
         {
             using var abort = lifetime.Token.Register(client.Dispose);
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
@@ -682,6 +714,7 @@ public sealed partial class LanSyncService : IDisposable
                 {
                     cancel.ThrowIfCancellationRequested(); Authenticate(a); Require(device, "manageLearning");
                     if (action == "cancel") { training.CancelOwned("lan:" + device); return training.LearningStatus(); }
+                    _app.GroupSync.RequireGroupAccess(device, "preference_training_start");
                     var r = _rates.GetValueOrDefault(device); var now = DateTime.UtcNow;
                     if ((now - r.Learn).TotalMinutes < 1) throw Busy();
                     r.Learn = now; _rates[device] = r;
@@ -705,9 +738,10 @@ public sealed partial class LanSyncService : IDisposable
         {
             lock (_gate)
             {
-                if (!_jobs.TryGetValue(a["job"]?.GetValue<string>() ?? "", out var job) || job.Device != device) throw new UnauthorizedAccessException();
-                if (op == "plan_cancel") return CancelTask(a["job"]!.GetValue<string>(), device);
-                if (!job.Task.IsCompleted) return new JsonObject { ["pending"] = true, ["job"] = a["job"]!.DeepClone() };
+                var jobId = a["job"]?.GetValue<string>() ?? "";
+                if (!_jobs.TryGetValue(jobId, out var job) || job.Device != device) throw new UnauthorizedAccessException();
+                if (op == "plan_cancel") return CancelTask(jobId, device);
+                if (!job.Task.IsCompleted) return new JsonObject { ["pending"] = true, ["job"] = jobId };
                 return job.Task.GetAwaiter().GetResult().DeepClone().AsObject();
             }
         }
@@ -722,7 +756,14 @@ public sealed partial class LanSyncService : IDisposable
         if (op == "plan")
         {
             if(a["fileProtocol"]?.GetValue<int>()!=3)return Error("upgrade_required");
-            var selected = (a["selection"] as JsonArray ?? throw new ArgumentException("Missing selection")).Select(n => n!.GetValue<string>()).ToArray();
+            var selectionArray = a["selection"] as JsonArray ?? throw new ArgumentException("Missing selection");
+            var selected = new string[selectionArray.Count];
+            for (var i = 0; i < selectionArray.Count; i++)
+            {
+                if (selectionArray[i] is not JsonValue sv || !sv.TryGetValue<string>(out var item))
+                    throw new ArgumentException("Invalid selection entry");
+                selected[i] = item;
+            }
             if (selected.Length is < 1 or > 1000) throw new ArgumentException("Invalid selection");
             foreach(var selection in selected) {
                 LanFiles.Relative(selection,true);

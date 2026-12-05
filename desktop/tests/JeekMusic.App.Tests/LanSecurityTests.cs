@@ -68,4 +68,77 @@ public sealed class LanSecurityTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => LanSyncService.ReadFrame(new MemoryStream(), cancelled.Token, 4096, true));
         await Assert.ThrowsAnyAsync<IOException>(() => LanSyncService.WriteFrame(new MemoryStream(), new JsonObject { ["data"] = new string('x', 8192) }, maximum: 4096));
     }
+
+    [Fact]
+    public async Task ProxyProtocolV2RestoresClientIpFromTrustedProxyAndPassesThroughDirectTls()
+    {
+        var tlsClientHello = new byte[] { 0x16, 0x03, 0x01, 0x00, 0x05, 0xAA, 0xBB };
+        var header = ProxyProtocolV2.BuildHeader(
+            System.Net.IPAddress.Parse("203.0.113.42"), 54321,
+            System.Net.IPAddress.Parse("192.168.1.7"), 39843);
+        var proxiedPayload = header.Concat(tlsClientHello).ToArray();
+
+        // Trusted LAN proxy (e.g., FRP on 192.168.1.5): real public IP restored and TLS bytes intact.
+        var (clientIp, isProxied, unwrapped) = await ProxyProtocolV2.UnwrapAsync(
+            new MemoryStream(proxiedPayload), System.Net.IPAddress.Parse("192.168.1.5"), CancellationToken.None);
+        Assert.True(isProxied);
+        Assert.Equal("203.0.113.42", clientIp.ToString());
+        var remaining = new byte[tlsClientHello.Length];
+        await unwrapped.ReadExactlyAsync(remaining);
+        Assert.Equal(tlsClientHello, remaining);
+
+        // Direct LAN TLS client (no PROXY header): passes through untouched with exact bytes.
+        var (lanIp, lanProxied, lanStream) = await ProxyProtocolV2.UnwrapAsync(
+            new MemoryStream(tlsClientHello), System.Net.IPAddress.Parse("192.168.1.50"), CancellationToken.None);
+        Assert.False(lanProxied);
+        Assert.Equal("192.168.1.50", lanIp.ToString());
+        var lanBytes = new byte[tlsClientHello.Length];
+        await lanStream.ReadExactlyAsync(lanBytes);
+        Assert.Equal(tlsClientHello, lanBytes);
+
+        // Untrusted public IP attempting to spoof PROXY v2 header: header is ignored.
+        var (spoofIp, spoofProxied, spoofStream) = await ProxyProtocolV2.UnwrapAsync(
+            new MemoryStream(proxiedPayload), System.Net.IPAddress.Parse("198.51.100.9"), CancellationToken.None);
+        Assert.False(spoofProxied);
+        Assert.Equal("198.51.100.9", spoofIp.ToString());
+        var first = new byte[1];
+        await spoofStream.ReadExactlyAsync(first);
+        Assert.Equal(0x0D, first[0]);
+    }
+
+    [Fact]
+    public void LanPeerStoreEncryptsTokenAtRestWithDpapiAndReadsLegacyPlaintext()
+    {
+        var dir = Directory.CreateTempSubdirectory("jeekmusic-peerstore");
+        try
+        {
+            var path = Path.Combine(dir.FullName, "sync-peers.json");
+            var store = new LanPeerStore(path);
+            const string rawToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+            store.Save("peer1", new JsonObject { ["host"] = "h.198059.xyz", ["port"] = 39843, ["token"] = rawToken });
+
+            var diskText = File.ReadAllText(path);
+            Assert.DoesNotContain(rawToken, diskText);
+            Assert.Contains("dpapi:", diskText);
+
+            var loaded = store.Connection("peer1");
+            Assert.Equal(rawToken, loaded["token"]?.GetValue<string>());
+
+            // Legacy plaintext token remains readable.
+            File.WriteAllText(path, new JsonObject { ["peers"] = new JsonObject { ["legacy"] = new JsonObject { ["token"] = rawToken } } }.ToJsonString());
+            Assert.Equal(rawToken, store.Connection("legacy")["token"]?.GetValue<string>());
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Fact]
+    public void FileRequiredFieldHelpersThrowArgumentExceptionOnMissingOrWrongType()
+    {
+        var empty = new JsonObject();
+        Assert.Throws<ArgumentException>(() => LanSyncService.RequireString(empty, "path"));
+        Assert.Throws<ArgumentException>(() => LanSyncService.RequireInt(empty, "offset"));
+        Assert.Throws<ArgumentException>(() => LanSyncService.RequireLong(empty, "size"));
+        Assert.Throws<ArgumentException>(() => LanSyncService.RequireArray(empty, "ids"));
+        Assert.Throws<ArgumentException>(() => LanSyncService.RequireStringArray(new JsonObject { ["selection"] = new JsonArray(JsonValue.Create(123)) }, "selection"));
+    }
 }

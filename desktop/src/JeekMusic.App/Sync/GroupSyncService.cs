@@ -77,7 +77,7 @@ public sealed partial class GroupSyncService
         if(operation=="state")throw new GroupSyncException("upgrade_required");
         if(!coordinator)throw new GroupSyncException("not_coordinator");
         if(paused && (operation?.StartsWith("group_",StringComparison.Ordinal)==true && operation!="group_info" || operation=="preference_delta"))throw new GroupSyncException("group_paused");
-        if(paused && operation is "file_open" or "file_delta_commit" or "file_begin" or "file_chunk" or "file_finish" or "file_delete" or "file_ack" or "file_reuse_audio")throw new GroupSyncException("group_paused");
+        if(paused && operation is "file_open" or "file_delta_commit" or "file_begin" or "file_chunk" or "file_finish" or "file_delete" or "file_ack" or "file_reuse_audio" or "preference_training_start")throw new GroupSyncException("group_paused");
         if(operation is "group_info" or "group_join" or "group_recover")return;
         if(!members.Contains(actor))throw new GroupSyncException("member_not_active");
     }

@@ -108,10 +108,10 @@ public sealed partial class LanSyncService
                     _fileStore??=new LanFileSyncStore(Path.Combine(AppPaths.DataDir,"lan-file-sync"));
                     var store=_fileStore;
                     string scope=a["scope"]?.GetValue<string>()??"";
-                    string rootId=op=="file_open"?a["rootId"]!.GetValue<string>():store.Root(scope,owner);
+                    string rootId=op=="file_open"?RequireString(a,"rootId"):store.Root(scope,owner);
                     var root=RootPath(rootId);
                     using var collectionHandle=_app.GroupSync.PinCollectionRoot(rootId,root);
-                    var mutationPath=op=="file_finish"?store.OperationPath(scope,a["operation"]!.GetValue<string>()):op=="file_delete"?a["path"]!.GetValue<string>():null;
+                    var mutationPath=op=="file_finish"?store.OperationPath(scope,RequireString(a,"operation")):op=="file_delete"?RequireString(a,"path"):null;
                     void MutationGuard(Action action) {
                         var path=Path.Combine(root,(mutationPath??throw new InvalidOperationException()).Replace('/',Path.DirectorySeparatorChar));
                         if(_app.Player.IsPathInUse(path))throw new LanFileDeferred("playing_file");
@@ -128,41 +128,41 @@ public sealed partial class LanSyncService
                     JsonObject result;
                     switch(op)
                     {
-                        case "file_open":result=store.Open(auth.Device,owner,rootId,a["mapping"]!.GetValue<string>(),a["selection"]!.AsArray().Select(n=>n!.GetValue<string>()).ToArray());break;
+                        case "file_open":result=store.Open(auth.Device,owner,rootId,RequireString(a,"mapping"),RequireStringArray(a,"selection"));break;
                         case "file_delta": {
                             (string Device,string Root,DateTime Expires,IReadOnlyList<JeekMusic.Core.Sync.LanFiles.Entry> Files,IReadOnlyList<string> Selection) plan;
-                            lock(_gate)if(!_plans.TryGetValue(a["plan"]!.GetValue<string>(),out plan) || plan.Device!=auth.Device || plan.Root!=rootId || plan.Expires<DateTime.UtcNow)throw new UnauthorizedAccessException();
+                            lock(_gate)if(!_plans.TryGetValue(RequireString(a,"plan"),out plan) || plan.Device!=auth.Device || plan.Root!=rootId || plan.Expires<DateTime.UtcNow)throw new UnauthorizedAccessException();
                             result=store.Delta(scope,a["cursor"]?.GetValue<string>()??"",plan.Files,plan.Selection,FileEditTimes.Snapshot(root),token);break;
                         }
-                        case "file_delta_rows":result=store.DeltaRows(scope,a["cursor"]!.GetValue<string>(),a["offset"]!.GetValue<int>());break;
-                        case "file_delta_commit":result=store.CommitDelta(scope,a["cursor"]!.GetValue<string>());break;
+                        case "file_delta_rows":result=store.DeltaRows(scope,RequireString(a,"cursor"),RequireInt(a,"offset"));break;
+                        case "file_delta_commit":result=store.CommitDelta(scope,RequireString(a,"cursor"));break;
                         case "file_revision":result=new() { ["revision"]=WatchRevision(rootId)+":"+store.ConflictRevision(scope),["pollSeconds"]=30,["fallbackSeconds"]=900 };break;
-                        case "file_conflict_status":result=store.ConflictStatus(scope,a["ids"]!.AsArray());break;
+                        case "file_conflict_status":result=store.ConflictStatus(scope,RequireArray(a,"ids"));break;
                         case "file_conflict":result=store.ReportConflict(scope,root,a);break;
-                        case "file_conflict_choose":result=store.ChooseConflict(scope,root,a["id"]!.GetValue<string>(),a["choice"]!.GetValue<string>());break;
+                        case "file_conflict_choose":result=store.ChooseConflict(scope,root,RequireString(a,"id"),RequireString(a,"choice"));break;
                         case "file_conflict_clear":result=store.ClearConvergedConflict(scope,root,a);break;
                         case "file_schedule":result=store.Schedule(scope,a);break;
-                        case "file_rows":result=store.Baselines(scope,a["offset"]?.GetValue<int>()??0,a["revision"]!.GetValue<string>());break;
-                        case "file_baseline":result=store.BaselineRow(scope,a["path"]!.GetValue<string>());break;
-                        case "file_probe":store.PathAllowed(scope,a["path"]!.GetValue<string>());result=await store.Probe(root,a["path"]!.GetValue<string>(),token,scope);break;
-                        case "file_verify":result=await store.Verify(scope,root,a["path"]!.GetValue<string>(),a,token);break;
+                        case "file_rows":result=store.Baselines(scope,a["offset"]?.GetValue<int>()??0,RequireString(a,"revision"));break;
+                        case "file_baseline":result=store.BaselineRow(scope,RequireString(a,"path"));break;
+                        case "file_probe": { var probePath=RequireString(a,"path");store.PathAllowed(scope,probePath);result=await store.Probe(root,probePath,token,scope);break; }
+                        case "file_verify":result=await store.Verify(scope,root,RequireString(a,"path"),a,token);break;
                         case "file_ack":if(!a.ContainsKey("remoteVersion"))throw new ArgumentException("Metadata acknowledgement required");result=await store.Ack(scope,root,a,token,Guard);break;
                         case "file_begin":if(!a.ContainsKey("expectedVersion"))throw new ArgumentException("Metadata precondition required");result=store.Begin(scope,a);break;
                         case "file_chunk":TransferBudget(auth.Device,Math.Min(262144,(a["data"]?.GetValue<string>().Length??0)*3/4));result=await store.Chunk(scope,a,token);break;
-                        case "file_audio_layout":result=await store.AudioLayout(scope,root,a["path"]!.GetValue<string>(),a,token);break;
+                        case "file_audio_layout":result=await store.AudioLayout(scope,root,RequireString(a,"path"),a,token);break;
                         case "file_reuse_audio":result=await store.ReuseAudio(scope,root,a,token);break;
-                        case "file_abort":result=store.Abort(scope,a["operation"]!.GetValue<string>());break;
+                        case "file_abort":result=store.Abort(scope,RequireString(a,"operation"));break;
                         case "file_read": {
-                            var path=a["path"]!.GetValue<string>();store.PathAllowed(scope,path);
-                            var offset=a["offset"]!.GetValue<long>();var size=a["size"]!.GetValue<long>();
+                            var path=RequireString(a,"path");store.PathAllowed(scope,path);
+                            var offset=RequireLong(a,"offset");var size=RequireLong(a,"size");
                             if(offset<0 || size<0 || size>store.MaximumFileBytes || offset>size)throw new ArgumentException("Invalid file range");
                             await using var input=JeekMusic.Core.Sync.LanFiles.OpenRead(root,path);if(input.Length!=size || JeekMusic.Core.Sync.FileMetadata.Token(JeekMusic.Core.Sync.FileMetadata.Observe(root,path))!=a["sourceVersion"]?.GetValue<string>())throw new LanFileDeferred("source_changed");
                             var count=a["count"]?.GetValue<int>()??262144;if(count is <1 or >262144)throw new ArgumentException("Invalid read count");
                             input.Position=offset;var bytes=new byte[(int)Math.Min(count,size-offset)];TransferBudget(auth.Device,bytes.Length);await input.ReadExactlyAsync(bytes,token);
                             Interlocked.Add(ref JeekMusic.Core.Sync.FileMetadata.TransferBytes,bytes.Length);result=new JsonObject { ["data"]=Convert.ToBase64String(bytes) };break;
                         }
-                        case "file_upload_status":result=store.UploadStatus(scope,a["operation"]!.GetValue<string>());break;
-                        case "file_finish":result=await store.Finish(scope,root,a["operation"]!.GetValue<string>(),token,MutationGuard);break;
+                        case "file_upload_status":result=store.UploadStatus(scope,RequireString(a,"operation"));break;
+                        case "file_finish":result=await store.Finish(scope,root,RequireString(a,"operation"),token,MutationGuard);break;
                         case "file_delete":if(!a.ContainsKey("expectedVersion"))throw new ArgumentException("Metadata precondition required");result=await store.Delete(scope,root,a,token,MutationGuard);break;
                         default:throw new ArgumentException();
                     }
@@ -184,5 +184,26 @@ public sealed partial class LanSyncService
             }
         }
         catch { lifetime?.Dispose();if(!handedOff)_fileWork.Release();throw; }
+    }
+
+    internal static string RequireString(JsonObject a, string key) =>
+        a[key] is JsonValue v && v.TryGetValue<string>(out var value) ? value : throw new ArgumentException($"Missing or invalid {key}");
+    internal static int RequireInt(JsonObject a, string key) =>
+        a[key] is JsonValue v && v.TryGetValue<int>(out var value) ? value : throw new ArgumentException($"Missing or invalid {key}");
+    internal static long RequireLong(JsonObject a, string key) =>
+        a[key] is JsonValue v && v.TryGetValue<long>(out var value) ? value : throw new ArgumentException($"Missing or invalid {key}");
+    internal static JsonArray RequireArray(JsonObject a, string key) =>
+        a[key] as JsonArray ?? throw new ArgumentException($"Missing or invalid {key}");
+    internal static string[] RequireStringArray(JsonObject a, string key)
+    {
+        var arr = RequireArray(a, key);
+        var items = new string[arr.Count];
+        for (var i = 0; i < arr.Count; i++)
+        {
+            if (arr[i] is not JsonValue v || !v.TryGetValue<string>(out var s))
+                throw new ArgumentException($"Invalid {key} entry");
+            items[i] = s;
+        }
+        return items;
     }
 }

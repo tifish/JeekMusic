@@ -1,16 +1,54 @@
+using System.Text;
 using System.Text.Json.Nodes;
 using JeekMusic.Infrastructure;
+using JeekMusic.Platform;
 
 namespace JeekMusic.Sync;
 
 /// <summary>Device-local credentials, outside all group payloads and MCP diagnostic projections.</summary>
 internal sealed class LanPeerStore
 {
+    private const string DpapiPrefix = "dpapi:";
+    private static readonly byte[] TokenEntropy = Encoding.UTF8.GetBytes("JeekMusic.LanPeerStore.Token.v1");
+
     readonly Lock gate=new();
-    readonly string path=Path.Combine(AppPaths.DataDir,"sync-peers.json");
+    readonly string path;
+
+    public LanPeerStore() : this(Path.Combine(AppPaths.DataDir,"sync-peers.json")) { }
+    internal LanPeerStore(string storePath) { path=storePath; }
+
+    static string ProtectToken(string token)
+    {
+        if(string.IsNullOrEmpty(token) || token.StartsWith(DpapiPrefix,StringComparison.Ordinal))return token;
+        return DpapiPrefix+Convert.ToBase64String(Win32.ProtectCurrentUser(Encoding.UTF8.GetBytes(token),TokenEntropy));
+    }
+
+    static string UnprotectToken(string stored)
+    {
+        if(!stored.StartsWith(DpapiPrefix,StringComparison.Ordinal))return stored;
+        var cipher=Convert.FromBase64String(stored[DpapiPrefix.Length..]);
+        return Encoding.UTF8.GetString(Win32.UnprotectCurrentUser(cipher,TokenEntropy));
+    }
+
+    static JsonObject ProtectPeerForDisk(JsonObject connection)
+    {
+        var copy=connection.DeepClone().AsObject();
+        if(copy["token"] is JsonValue v && v.TryGetValue<string>(out var token) && !string.IsNullOrEmpty(token))
+            copy["token"]=ProtectToken(token);
+        return copy;
+    }
+
+    static JsonObject UnprotectPeerFromDisk(JsonObject stored)
+    {
+        var copy=stored.DeepClone().AsObject();
+        if(copy["token"] is JsonValue v && v.TryGetValue<string>(out var token) && !string.IsNullOrEmpty(token))
+            copy["token"]=UnprotectToken(token);
+        return copy;
+    }
+
     void Write(JsonObject state)
     {
-        var temporary=path+".tmp";var bytes=System.Text.Encoding.UTF8.GetBytes(state.ToJsonString());
+        var temporary=path+".tmp";var bytes=Encoding.UTF8.GetBytes(state.ToJsonString());
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         using(var file=new FileStream(temporary,FileMode.Create,FileAccess.Write,FileShare.None,4096,FileOptions.WriteThrough)) { file.Write(bytes);file.Flush(true); }
         if(!File.ReadAllBytes(temporary).AsSpan().SequenceEqual(bytes))throw new IOException("PC settings verification failed");
@@ -21,7 +59,14 @@ internal sealed class LanPeerStore
         if(!File.Exists(path))return new() { ["peers"]=new JsonObject() };
         return JsonNode.Parse(File.ReadAllText(path))!.AsObject();
     }
-    public JsonObject Connection(string peerId) { lock(gate)return Read()["peers"]?[peerId]?.DeepClone().AsObject()??throw new ArgumentException("Unknown PC connection"); }
+    public JsonObject Connection(string peerId)
+    {
+        lock(gate)
+        {
+            var entry=Read()["peers"]?[peerId] as JsonObject ?? throw new ArgumentException("Unknown PC connection");
+            return UnprotectPeerFromDisk(entry);
+        }
+    }
     public JsonArray List()
     {
         lock(gate)
@@ -37,7 +82,7 @@ internal sealed class LanPeerStore
         {
             var state=Read();var peers=state["peers"]!.AsObject();
             if(!peers.ContainsKey(peerId) && peers.Count>=32)throw new ArgumentException("PC connection limit reached");
-            peers[peerId]=connection.DeepClone();Write(state);
+            peers[peerId]=ProtectPeerForDisk(connection);Write(state);
         }
     }
     public string SavePaired(JsonObject connection)
@@ -47,7 +92,7 @@ internal sealed class LanPeerStore
             var entries=Read()["peers"]!.AsObject();
             var existing=entries.FirstOrDefault(p=>p.Value?["pin"]?.ToString()==connection["pin"]?.ToString());
             var peer=existing.Key??Guid.NewGuid().ToString("N");
-            var merged=existing.Value?.DeepClone().AsObject()??new JsonObject();
+            var merged=existing.Value is JsonObject obj?UnprotectPeerFromDisk(obj):new JsonObject();
             foreach(var pair in connection)merged[pair.Key]=pair.Value?.DeepClone();
             Save(peer,merged);return peer;
         }

@@ -142,4 +142,78 @@ public static partial class Win32
 
     [LibraryImport("kernel32.dll")]
     public static partial uint GetCurrentProcessId();
+
+    // ── DPAPI 凭据保护（CurrentUser，AOT 安全） ──
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DATA_BLOB
+    {
+        public int cbData;
+        public nint pbData;
+    }
+
+    private const uint CRYPTPROTECT_UI_FORBIDDEN = 0x1;
+
+    [LibraryImport("crypt32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool CryptProtectData(
+        in DATA_BLOB pDataIn,
+        nint szDataDescr,
+        in DATA_BLOB pOptionalEntropy,
+        nint pvReserved,
+        nint pPromptStruct,
+        uint dwFlags,
+        out DATA_BLOB pDataOut);
+
+    [LibraryImport("crypt32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool CryptUnprotectData(
+        in DATA_BLOB pDataIn,
+        nint ppszDataDescr,
+        in DATA_BLOB pOptionalEntropy,
+        nint pvReserved,
+        nint pPromptStruct,
+        uint dwFlags,
+        out DATA_BLOB pDataOut);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    private static partial nint LocalFree(nint hMem);
+
+    public static unsafe byte[] ProtectCurrentUser(byte[] plaintext, byte[] entropy)
+    {
+        fixed (byte* pIn = plaintext)
+        fixed (byte* pEnt = entropy)
+        {
+            var dataIn = new DATA_BLOB { cbData = plaintext.Length, pbData = (nint)pIn };
+            var optEnt = new DATA_BLOB { cbData = entropy.Length, pbData = (nint)pEnt };
+            if (!CryptProtectData(in dataIn, 0, in optEnt, 0, 0, CRYPTPROTECT_UI_FORBIDDEN, out var dataOut))
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastPInvokeError());
+            try
+            {
+                var result = new byte[dataOut.cbData];
+                Marshal.Copy(dataOut.pbData, result, 0, dataOut.cbData);
+                return result;
+            }
+            finally { LocalFree(dataOut.pbData); }
+        }
+    }
+
+    public static unsafe byte[] UnprotectCurrentUser(byte[] ciphertext, byte[] entropy)
+    {
+        fixed (byte* pIn = ciphertext)
+        fixed (byte* pEnt = entropy)
+        {
+            var dataIn = new DATA_BLOB { cbData = ciphertext.Length, pbData = (nint)pIn };
+            var optEnt = new DATA_BLOB { cbData = entropy.Length, pbData = (nint)pEnt };
+            if (!CryptUnprotectData(in dataIn, 0, in optEnt, 0, 0, CRYPTPROTECT_UI_FORBIDDEN, out var dataOut))
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastPInvokeError());
+            try
+            {
+                var result = new byte[dataOut.cbData];
+                Marshal.Copy(dataOut.pbData, result, 0, dataOut.cbData);
+                return result;
+            }
+            finally { LocalFree(dataOut.pbData); }
+        }
+    }
 }

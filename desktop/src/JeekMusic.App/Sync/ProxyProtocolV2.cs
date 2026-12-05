@@ -5,9 +5,9 @@ using System.Net.Sockets;
 namespace JeekMusic.Sync;
 
 /// <summary>
-/// Optional HAProxy PROXY protocol v2 parser for trusted local/private TCP proxies (such as FRP).
-/// Direct TLS connections start with 0x16 (never 0x0D) and pass through untouched without extra latency.
-/// Untrusted public sources never have PROXY headers parsed, preventing client IP spoofing.
+/// Single-port HAProxy PROXY protocol v2 auto-detector.
+/// Connections beginning with a PROXY v2 header have the client IP parsed regardless of source IP;
+/// connections without a v2 header (such as direct TLS starting with 0x16) pass through untouched.
 /// </summary>
 internal static class ProxyProtocolV2
 {
@@ -17,29 +17,12 @@ internal static class ProxyProtocolV2
     internal static IPAddress Normalize(IPAddress address) =>
         address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
 
-    internal static bool IsTrustedProxy(IPAddress address)
-    {
-        address = Normalize(address);
-        if (IPAddress.IsLoopback(address)) return true;
-        if (address.AddressFamily == AddressFamily.InterNetworkV6)
-            return address.IsIPv6LinkLocal || address.IsIPv6UniqueLocal;
-        if (address.AddressFamily != AddressFamily.InterNetwork) return false;
-        Span<byte> b = stackalloc byte[4];
-        if (!address.TryWriteBytes(b, out _)) return false;
-        return b[0] == 10
-            || (b[0] == 172 && b[1] is >= 16 and <= 31)
-            || (b[0] == 192 && b[1] == 168)
-            || (b[0] == 169 && b[1] == 254);
-    }
-
     internal static async Task<(IPAddress ClientIp, bool IsProxied, Stream Stream)> UnwrapAsync(
         Stream stream,
         IPAddress rawRemote,
         CancellationToken cancel)
     {
         var normalized = Normalize(rawRemote);
-        if (!IsTrustedProxy(normalized))
-            return (normalized, false, stream);
 
         var first = new byte[1];
         var read = await stream.ReadAsync(first, cancel).ConfigureAwait(false);

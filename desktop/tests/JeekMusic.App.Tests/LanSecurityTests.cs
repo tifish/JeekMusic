@@ -70,7 +70,7 @@ public sealed class LanSecurityTests
     }
 
     [Fact]
-    public async Task ProxyProtocolV2RestoresClientIpFromTrustedProxyAndPassesThroughDirectTls()
+    public async Task ProxyProtocolV2AutoDetectsFromAnySourceAndPassesThroughDirectTls()
     {
         var tlsClientHello = new byte[] { 0x16, 0x03, 0x01, 0x00, 0x05, 0xAA, 0xBB };
         var header = ProxyProtocolV2.BuildHeader(
@@ -78,7 +78,7 @@ public sealed class LanSecurityTests
             System.Net.IPAddress.Parse("192.168.1.7"), 39843);
         var proxiedPayload = header.Concat(tlsClientHello).ToArray();
 
-        // Trusted LAN proxy (e.g., FRP on 192.168.1.5): real public IP restored and TLS bytes intact.
+        // LAN proxy (e.g., FRP on 192.168.1.5): real client IP restored and TLS bytes intact.
         var (clientIp, isProxied, unwrapped) = await ProxyProtocolV2.UnwrapAsync(
             new MemoryStream(proxiedPayload), System.Net.IPAddress.Parse("192.168.1.5"), CancellationToken.None);
         Assert.True(isProxied);
@@ -87,7 +87,16 @@ public sealed class LanSecurityTests
         await unwrapped.ReadExactlyAsync(remaining);
         Assert.Equal(tlsClientHello, remaining);
 
-        // Direct LAN TLS client (no PROXY header): passes through untouched with exact bytes.
+        // Public/non-RFC1918 proxy IP also has PROXY v2 header parsed (no source IP restriction).
+        var (pubClientIp, pubProxied, pubUnwrapped) = await ProxyProtocolV2.UnwrapAsync(
+            new MemoryStream(proxiedPayload), System.Net.IPAddress.Parse("198.51.100.9"), CancellationToken.None);
+        Assert.True(pubProxied);
+        Assert.Equal("203.0.113.42", pubClientIp.ToString());
+        var pubRemaining = new byte[tlsClientHello.Length];
+        await pubUnwrapped.ReadExactlyAsync(pubRemaining);
+        Assert.Equal(tlsClientHello, pubRemaining);
+
+        // Direct TLS client without PROXY header (LAN or public): passes through untouched with exact bytes.
         var (lanIp, lanProxied, lanStream) = await ProxyProtocolV2.UnwrapAsync(
             new MemoryStream(tlsClientHello), System.Net.IPAddress.Parse("192.168.1.50"), CancellationToken.None);
         Assert.False(lanProxied);
@@ -96,14 +105,13 @@ public sealed class LanSecurityTests
         await lanStream.ReadExactlyAsync(lanBytes);
         Assert.Equal(tlsClientHello, lanBytes);
 
-        // Untrusted public IP attempting to spoof PROXY v2 header: header is ignored.
-        var (spoofIp, spoofProxied, spoofStream) = await ProxyProtocolV2.UnwrapAsync(
-            new MemoryStream(proxiedPayload), System.Net.IPAddress.Parse("198.51.100.9"), CancellationToken.None);
-        Assert.False(spoofProxied);
-        Assert.Equal("198.51.100.9", spoofIp.ToString());
-        var first = new byte[1];
-        await spoofStream.ReadExactlyAsync(first);
-        Assert.Equal(0x0D, first[0]);
+        var (directPubIp, directPubProxied, directPubStream) = await ProxyProtocolV2.UnwrapAsync(
+            new MemoryStream(tlsClientHello), System.Net.IPAddress.Parse("198.51.100.9"), CancellationToken.None);
+        Assert.False(directPubProxied);
+        Assert.Equal("198.51.100.9", directPubIp.ToString());
+        var directPubBytes = new byte[tlsClientHello.Length];
+        await directPubStream.ReadExactlyAsync(directPubBytes);
+        Assert.Equal(tlsClientHello, directPubBytes);
     }
 
     [Fact]

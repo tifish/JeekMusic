@@ -62,6 +62,13 @@ internal sealed class LanManifestCache
     internal void FullScanStarted() { lock(gate) { misses++;fullScans++; } }
     internal void Changed(long folder,string path,bool directory,bool unavailable=false) {
         path=path.Replace('\\','/');
+        var leaf=path.Contains('/')?path[(path.LastIndexOf('/')+1)..]:path;
+        if(leaf.Equals(JeekTools.Sync.StIgnoreMatcher.IgnoreFileName,StringComparison.OrdinalIgnoreCase)
+            || leaf.Equals(JeekTools.Sync.StFolderMarker.MarkerName,StringComparison.OrdinalIgnoreCase))
+        {
+            Invalidate(folder);
+            return;
+        }
         if(path.Split('/').Any(p=>p.StartsWith('.')))return;
         lock(gate) {
             if(directory || path.Contains('~') || unavailable && !snapshots.Values.Any(s=>s.Folder==folder && s.Paths.ContainsKey(path))) { Invalidate(folder);return; }

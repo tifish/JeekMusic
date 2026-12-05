@@ -1,5 +1,6 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="../JeekTools.NET/Sync/JeekTools.Sync.csproj" />
     <Project Path="src/JeekMusic.Core/JeekMusic.Core.csproj" />
     <Project Path="src/JeekMusic.App/JeekMusic.App.csproj" />
   </Folder>

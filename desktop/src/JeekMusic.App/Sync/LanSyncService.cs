@@ -209,6 +209,7 @@ public sealed partial class LanSyncService : IDisposable
                 _stop = new CancellationTokenSource();
                 if (!IPAddress.IsLoopback(bind)) _config["firewallManaged"] = true;
                 _config["enabled"] = true; _config["port"] = Port; Save(); Problem = "";
+                StartLanDiscovery();
                 _ = Accept(_listener, _stop.Token);
                 _firewallPendingPort = 0;
                 if (IPAddress.IsLoopback(bind)) _ = _firewall.Set(bind.ToString(), Port);
@@ -229,6 +230,7 @@ public sealed partial class LanSyncService : IDisposable
     }
     public void Stop()
     {
+        StopLanDiscovery();
         lock (_gate) { _listenerRevision++; _starting = null; _reservation?.Dispose(); _reservation = null; _firewallPendingPort = 0; InvalidateAll(); _stop?.Cancel(); _listener?.Stop(); _listener = null; _invitation = null; _plans.Clear();_manifestCache.Clear(); _config["enabled"] = false; Save(); }
         _ = _firewall.Set(_config["bindAddress"]!.GetValue<string>(), 0);
         Notify();
@@ -352,7 +354,7 @@ public sealed partial class LanSyncService : IDisposable
         if (operation == "capabilities") return;
         if(operation?.StartsWith("file_",StringComparison.Ordinal)==true) {
             Require(device,"readMusic");
-            if(operation is "file_begin" or "file_chunk" or "file_finish" or "file_reuse_audio")Require(device,"writeFiles");
+            if(operation is "file_begin" or "file_chunk" or "file_finish" or "file_reuse_audio" or "file_rename")Require(device,"writeFiles");
             if(operation=="file_delete") { Require(device,"writeFiles");Require(device,"deleteFiles"); }
             return;
         }
@@ -417,7 +419,7 @@ public sealed partial class LanSyncService : IDisposable
         {
             ["starting"] = Starting,
             ["externalAddress"] = ExternalAddress, ["externalTransport"] = "tls-tcp", ["externalReachability"] = "not_verified",
-            ["userDataSyncReady"] = Merge is not null, ["firewall"] = _firewall.Status(), ["authorizationPolicy"] = LanPairingPolicy.Mode, ["enabled"] = Port != 0, ["port"] = Port, ["problem"] = Problem, ["protocol"] = 4, ["peerScheduleProtocol"] = 1, ["legacySmallFrames"] = true,["fileSync"]=FileDiagnostics(),["fileWatch"]=WatchDiagnostics(),["manifestCache"]=_manifestCache.Diagnostics(),
+            ["userDataSyncReady"] = Merge is not null, ["firewall"] = _firewall.Status(), ["authorizationPolicy"] = LanPairingPolicy.Mode, ["enabled"] = Port != 0, ["port"] = Port, ["problem"] = Problem, ["protocol"] = 4, ["peerScheduleProtocol"] = 1, ["legacySmallFrames"] = true,["fileSync"]=FileDiagnostics(),["fileWatch"]=WatchDiagnostics(),["manifestCache"]=_manifestCache.Diagnostics(),["stSync"]=StSyncDiagnostics(),
             ["bindAddress"] = _config["bindAddress"]?.GetValue<string>() ?? "0.0.0.0", ["configuredPort"] = _config["port"]?.GetValue<int>() ?? 39843,
             ["activeConnections"] = _admission.Active, ["unauthenticatedConnections"] = _admission.Pending,
             ["sourceBuckets"] = _admission.SourceCount, ["connectionRejected"] = _admission.Rejected,
@@ -659,7 +661,7 @@ public sealed partial class LanSyncService : IDisposable
         }
         cancel.ThrowIfCancellationRequested();
         var device = Authenticate(a).Device;
-        if (op == "capabilities") { lock (_gate) return new JsonObject { ["protocol"] = 4,["syncGroupProtocol"]=1,["userDataFormat"]=3,["groupActive"]=_app.GroupSync.Active,["peerScheduleProtocol"]=1,["fileProtocol"]=3,["contentHashing"]=false,["conflictProtocol"]=1,["conflictStatusProtocol"]=1,["syncNetworkPolicy"]=true,["syncPerformanceDiagnostics"]=true,["fileDeltaProtocol"]=1,["fileAudioReuse"]=1,["localFileIndex"]=1,["fileComparisonPolicy"]="mtime_then_size_then_last_edit",["comparison"]="size+mtime-exact", ["authorizationPolicy"] = LanPairingPolicy.Mode, ["userDataSyncReady"] = Merge is not null, ["permissions"] = LanPairingPolicy.Permissions(), ["expiresAt"] = null, ["credentialPolicy"]="until_revoked" }; }
+        if (op == "capabilities") { lock (_gate) return new JsonObject { ["protocol"] = 4,["syncGroupProtocol"]=1,["userDataFormat"]=3,["groupActive"]=_app.GroupSync.Active,["peerScheduleProtocol"]=1,["fileProtocol"]=3,["stSyncProtocol"]=1,["contentHashing"]=false,["conflictProtocol"]=1,["conflictStatusProtocol"]=1,["syncNetworkPolicy"]=true,["syncPerformanceDiagnostics"]=true,["fileDeltaProtocol"]=1,["fileAudioReuse"]=1,["localFileIndex"]=1,["fileComparisonPolicy"]="mtime_then_size_then_last_edit",["comparison"]="size+mtime-exact", ["authorizationPolicy"] = LanPairingPolicy.Mode, ["userDataSyncReady"] = Merge is not null, ["permissions"] = LanPairingPolicy.Permissions(), ["expiresAt"] = null, ["credentialPolicy"]="until_revoked" }; }
         lock (_gate)
         {
             RequireOperation(device, op);
@@ -788,6 +790,7 @@ public sealed partial class LanSyncService : IDisposable
             {
                 try
                 {
+                    EnsureRootMarker(rootId, root);
                     long folder;string watch;bool reliable;
                     lock(_gate) { folder=Roots[rootId]!["folderId"]!.GetValue<long>();watch=WatchRevision(rootId);reliable=_app.Library.Watcher.IsWatching(folder); }
                     var elapsed=System.Diagnostics.Stopwatch.StartNew();
@@ -814,6 +817,7 @@ public sealed partial class LanSyncService : IDisposable
                 }
                 catch (OperationCanceledException) { return BusyResponse(); }
                 catch (LanBusyException) { return Error("busy"); }
+                catch (LanFileDeferred e) { return Error(e.Reason); }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException) { return Error("request_refused"); }
                 finally { _planWork.Release(); }
             }
@@ -929,6 +933,7 @@ public sealed partial class LanSyncService : IDisposable
             _app.Library.Watcher.DirsChanged -= OnFileDirectoriesChanged;
             _app.Library.Watcher.Failed -= OnFileWatcherFailed;
             _app.Library.Watcher.MetadataChanged -= OnFileMetadataChanged;
+            StopLanDiscovery();
             InvalidateAll(); _stop?.Cancel(); _listener?.Stop(); _listener = null;
             _certificate?.Dispose();
             return _shutdown = FinishShutdown();

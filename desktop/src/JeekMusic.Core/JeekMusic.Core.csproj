@@ -5,6 +5,9 @@
     <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\..\JeekTools.NET\Sync\JeekTools.Sync.csproj" />
+  </ItemGroup>
+  <ItemGroup>
     <InternalsVisibleTo Include="JeekMusic.Core.Tests" />
     <EmbeddedResource Include="..\..\..\shared\testcases\personal-tag-heads-v2.json" LogicalName="JeekMusic.PersonalHeadContract" />
   </ItemGroup>

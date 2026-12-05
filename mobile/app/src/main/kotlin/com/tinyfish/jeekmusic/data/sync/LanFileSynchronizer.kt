@@ -314,7 +314,8 @@ internal class LanFileSynchronizer(private val context: Context,private val db: 
                                 local=io.observe(path,includeEditTime=true)
                                 remote=call(client,scope,"file_probe",JSONObject().put("path",path))
                             }
-                            var decision=if(inside)FileReconciliation.decide(effective,state(local),state(remote),newestWins) else when {
+                            val direction=mapping.optString("direction",FileReconciliation.DIRECTION_SEND_RECEIVE)
+                            var decision=if(inside)FileReconciliation.decide(effective,state(local),state(remote),newestWins,direction) else when {
                                 equivalent(mapping,path,local,remote)->FileReconciliation.Decision("none")
                                 meta(local)==null->FileReconciliation.Decision("download")
                                 else->FileReconciliation.Decision("conflict","initial_different_content")

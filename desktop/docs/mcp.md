@@ -1,5 +1,15 @@
 # Windows MCP 接口
 
+## Syncthing 兼容增强与局域网自动发现
+
+接入共享库 `JeekTools.Sync` 后，文件同步在保留 JeekMusic 特有机制（`mtime_then_size_then_last_edit` / `FileEditTimes` 保持内嵌歌词封面修改时间不变、`LanFileSyncStore.Audio` 音频段复用、CUE 依赖及 Windows 句柄锚定事务）的基础上，新增：
+
+- `.stfolder` 根目录哨兵（自动创建或复用 Syncthing 的 `.stfolder`，丢失时触发 `folder_marker_missing` 熔断，防止空目录误删对端）与 `.stignore` 规则兼容。
+- 跨重启持久化监控版本号（`lan-watch-state.json`），避免重启后无变更全量扫描。
+- 零空闲流量的按需 UDP 局域网自动发现（`service="jeekmusic"`，UDP 47821 + 组播 `239.255.74.75`，`ReuseAddress` 与 JeekPhoto 共存，按证书指纹前缀过滤，手机仅在缓存 IP 连接失败时探测并走严格 TLS 证书钉扎验证）。
+- 按需文件指纹与原地重命名协议扩展（`file_fingerprint`、`file_rename`，原地重命名同步迁移 `FileEditTimes`），以及映射级同步方向（`send_receive` / `send_only` / `receive_only`）。
+- `lan_sync_status` 兼容增加只读 `stSync` 字段（`stfolderCompatible`、`stignoreCompatible`、`persistentWatchRevision`、`fileRenameSupported`、`lanDiscovery`）；`lan_sync_control` 增加 `action="probe_lan_discovery"` 触发一次局域网 UDP 探测并返回结果。开发版与正式 NativeAOT 使用同一工具与 Schema。
+
 ## 曲库集合与 Windows 文件副本（P3）
 
 新增 `sync_collections`、`sync_control`、`sync_status`、`sync_conflicts`、`sync_backups`，完整工具集为 **50 个**。与设置页共用正式服务，详见[副本行为与恢复边界](../../docs/windows-replicas.md)。

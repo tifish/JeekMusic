@@ -42,5 +42,8 @@
     <string name="sync_last_success">上次完成文件检查：%1$s</string>
     <string name="sync_advanced">高级</string>
     <string name="sync_advanced_summary">本机名称与旧版目录交换</string>
+    <string name="sync_direction_send_receive">双向同步</string>
+    <string name="sync_direction_send_only">仅上传备份</string>
+    <string name="sync_direction_receive_only">仅下载到手机</string>
     <string name="sync_legacy_help">兼容已有配置，由其他应用交换 .jeekmusic/sync/ 文件。保留当前开关状态，连接电脑同步无需开启此项。</string>
 </resources>

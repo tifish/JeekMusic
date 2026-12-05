@@ -14,10 +14,11 @@ on:
       - "!desktop/spike/**"
       - "!desktop/spike-audio/**"
       - "shared/**"
+      - "JeekTools.NET"
       - ".github/workflows/desktop.yml"
       - "build-and-run.cmd"
   pull_request:
-    paths: ["desktop/**", "shared/**", "build-and-run.cmd", ".github/workflows/desktop.yml"]
+    paths: ["desktop/**", "shared/**", "JeekTools.NET", "build-and-run.cmd", ".github/workflows/desktop.yml"]
   workflow_dispatch: # 在 Actions 页面手动运行（也会发布）
 
 concurrency:
@@ -42,6 +43,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # 版本号 = Git 提交数，需要完整历史
+          submodules: recursive
 
       - uses: actions/setup-dotnet@v6
         with:

@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Runtime.InteropServices;
+using JeekTools.Sync;
 using Microsoft.Win32.SafeHandles;
 
 namespace JeekMusic.Core.Sync;
@@ -49,12 +50,16 @@ public static partial class LanFiles
     public static IReadOnlyList<string> Directories(string root, string relative, CancellationToken cancel = default)
     {
         var path = Resolve(root, relative, true);
+        var ignore = StIgnoreMatcher.LoadFromDirectory(root, defaultCaseInsensitive: OperatingSystem.IsWindows());
         var names = new List<string>(); var visited = 0;
         foreach (var child in Directory.EnumerateDirectories(path))
         {
             cancel.ThrowIfCancellationRequested();
             if (++visited > 100_000) throw new IOException("Directory budget exceeded; use smaller folders");
-            var name = System.IO.Path.GetFileName(child); if (!name.StartsWith('.')) names.Add(name);
+            var name = System.IO.Path.GetFileName(child);
+            if (name.StartsWith('.')) continue;
+            if (ignore.IsIgnored(Join(relative, name), isDirectory: true)) continue;
+            names.Add(name);
         }
         CheckCollisions(names);
         return names.Where(n => { try { Resolve(root, Join(relative, n)); return true; } catch (IOException) { return false; } }).Order(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -94,6 +99,7 @@ public static partial class LanFiles
     public static async Task<IReadOnlyList<Entry>> Manifest(string root, IEnumerable<string> selection, CancellationToken cancel = default, Budget? budget = null, bool metadataOnly = true, string? cueCacheDirectory = null)
     {
         budget ??= new();
+        var ignore = StIgnoreMatcher.LoadFromDirectory(root, defaultCaseInsensitive: OperatingSystem.IsWindows());
         long workMemory = 0;
         var paths = new HashSet<string>(StringComparer.Ordinal);
         var dependencies = new Dictionary<string, List<string>>();
@@ -123,8 +129,10 @@ public static partial class LanFiles
                 var rel = Join(relative, name);
                 var attrs = File.GetAttributes(child);
                 if ((attrs & FileAttributes.ReparsePoint) != 0) continue;
+                var isDir = (attrs & FileAttributes.Directory) != 0;
+                if (ignore.IsIgnored(rel, isDirectory: isDir)) continue;
                 Relative(rel);
-                if ((attrs & FileAttributes.Directory) != 0) Walk(rel, depth + 1);
+                if (isDir) Walk(rel, depth + 1);
                 else if (Extensions.Contains(System.IO.Path.GetExtension(child))) Add(rel);
             }
         }

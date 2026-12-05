@@ -1,3 +1,5 @@
+using JeekTools.Sync;
+
 namespace JeekMusic.Core.Sync;
 
 public static partial class LanFiles
@@ -12,6 +14,7 @@ public static partial class LanFiles
         Func<string,Entry?>? observed=null,CancellationToken cancel=default,Budget? budget=null)
     {
         budget??=new();Resolve(root,"",true);
+        var ignore=StIgnoreMatcher.LoadFromDirectory(root,defaultCaseInsensitive:OperatingSystem.IsWindows());
         var files=previous.ToDictionary(e=>e.Path,StringComparer.Ordinal);
         var checkedDirectories=new HashSet<string>(StringComparer.Ordinal);
         var visited=0;
@@ -41,6 +44,7 @@ public static partial class LanFiles
                 }
             }
             if(!SupportsMetadata(relative))continue;
+            if(ignore.IsIgnored(relative,isDirectory:false)) { files.Remove(relative);continue; }
             var shared=observed?.Invoke(relative);
             if(shared!=null && shared.Path==relative && shared.Size>=0 && shared.ModifiedNs%100==0) {
                 files[relative]=new(relative,shared.Size,shared.ModifiedNs,"",files.GetValueOrDefault(relative)?.Dependencies);

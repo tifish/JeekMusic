@@ -12,7 +12,11 @@ import javax.net.ssl.SSLSocket
 import javax.net.ssl.X509TrustManager
 
 /** Platform TLS only. The expected DER SHA-256 comes out of band from the PC's invitation. */
-internal class LanProtocol(private val connection: JSONObject, private val networkPolicy: SyncNetworkPolicy? = null) : java.io.Closeable {
+internal class LanProtocol(
+    private val connection: JSONObject,
+    private val networkPolicy: SyncNetworkPolicy? = null,
+    private val onEndpointDiscovered: ((String, Int) -> Unit)? = null,
+) : java.io.Closeable {
     private var rawSocket: Socket? = null
     @Volatile var active: Socket? = null
     private var input: DataInputStream? = null
@@ -111,6 +115,38 @@ internal class LanProtocol(private val connection: JSONObject, private val netwo
     private fun connect() {
         val pin = connection.getString("pin")
         require(pin.matches(Regex("[0-9a-f]{64}"))) { "Invalid certificate fingerprint" }
+        val host = connection.getString("host")
+        val port = connection.getInt("port")
+        try {
+            connectEndpoint(host, port, pin)
+        } catch (firstError: Exception) {
+            if (cancelled ||
+                onEndpointDiscovered == null ||
+                firstError is SyncWifiRequiredException ||
+                firstError is javax.net.ssl.SSLException ||
+                firstError is java.security.cert.CertificateException ||
+                firstError !is java.io.IOException
+            ) {
+                throw firstError
+            }
+            val discovered = LanDiscovery.discoverLanEndpoints(pin, timeoutMs = 800)
+                .filterNot { it.host == host && it.port == port }
+            if (discovered.isEmpty()) throw firstError
+            for (candidate in discovered) {
+                if (cancelled) throw firstError
+                try {
+                    connectEndpoint(candidate.host, candidate.port, pin)
+                    connection.put("host", candidate.host).put("port", candidate.port)
+                    runCatching { onEndpointDiscovered?.invoke(candidate.host, candidate.port) }
+                    return
+                } catch (_: Exception) {
+                    close()
+                }
+            }
+            throw firstError
+        }
+    }
+    private fun connectEndpoint(host: String, port: Int, pin: String) {
         val trust = object : X509TrustManager {
             override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
             override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) { error("Client trust not used") }
@@ -125,16 +161,21 @@ internal class LanProtocol(private val connection: JSONObject, private val netwo
         rawSocket = socket
         active = socket
         try {
-            if (networkPolicy != null) networkPolicy.connect(socket, connection.getString("host"), connection.getInt("port"))
-            else socket.connect(InetSocketAddress(connection.getString("host"), connection.getInt("port")), 10_000)
+            if (networkPolicy != null) networkPolicy.connect(socket, host, port)
+            else socket.connect(InetSocketAddress(host, port), 10_000)
             socket.soTimeout = 10_000
-            val ssl = tls.socketFactory.createSocket(socket, connection.getString("host"), connection.getInt("port"), true) as SSLSocket
-                active = ssl
-                ssl.enabledProtocols = ssl.supportedProtocols.filter { it == "TLSv1.2" || it == "TLSv1.3" }.toTypedArray()
-                ssl.startHandshake()
-                ssl.soTimeout = 45_000
-                input = DataInputStream(ssl.inputStream); output = DataOutputStream(ssl.outputStream)
-        } catch (e: Exception) { socket.close(); throw e }
+            val ssl = tls.socketFactory.createSocket(socket, host, port, true) as SSLSocket
+            active = ssl
+            ssl.enabledProtocols = ssl.supportedProtocols.filter { it == "TLSv1.2" || it == "TLSv1.3" }.toTypedArray()
+            ssl.startHandshake()
+            ssl.soTimeout = 45_000
+            input = DataInputStream(ssl.inputStream); output = DataOutputStream(ssl.outputStream)
+        } catch (e: Exception) {
+            socket.close()
+            rawSocket = null
+            active = null
+            throw e
+        }
     }
     companion object {
         internal fun retriesBusy(op: String): Boolean = op in setOf(
@@ -142,6 +183,7 @@ internal class LanProtocol(private val connection: JSONObject, private val netwo
             "roots","tree","plan","plan_status","manifest","read","capabilities","state","preference_delta","preference_results",
             "file_open","file_revision","file_schedule","file_rows","file_baseline","file_probe","file_verify","file_ack",
             "file_begin","file_chunk","file_finish","file_delete","file_upload_status","file_read","file_abort",
+            "file_fingerprint","file_rename",
             "file_conflict","file_conflict_choose","file_conflict_clear","file_conflict_status")
         private val remoteCancellation = java.util.concurrent.ThreadPoolExecutor(1,1,0L,java.util.concurrent.TimeUnit.MILLISECONDS,
             java.util.concurrent.ArrayBlockingQueue<Runnable>(4),java.util.concurrent.ThreadFactory { task -> Thread(task,"LAN plan cancellation").apply { isDaemon=true } },java.util.concurrent.ThreadPoolExecutor.AbortPolicy())

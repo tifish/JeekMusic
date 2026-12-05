@@ -30,6 +30,7 @@ import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tinyfish.jeekmusic.R
+import com.tinyfish.jeekmusic.data.sync.FileReconciliation
 import com.tinyfish.jeekmusic.data.sync.LanMappingTargets
 import com.tinyfish.jeekmusic.data.sync.LanMappingBusyException
 import com.tinyfish.jeekmusic.data.sync.LanSyncService
@@ -148,6 +149,32 @@ fun LanSyncSettings(lan: LanSyncService) {
                     checked = current && groupBound && m.optBoolean("enabled", true), enabled = current && groupBound,
                     modifier = Modifier.testTag("lan_mapping_enabled_${m.getString("rootId")}"),
                     onChange = { lan.setEnabled(m.getString("rootId"), it, m.getString("peerId")) })
+                if (current && groupBound) {
+                    val direction = m.optString("direction", FileReconciliation.DIRECTION_SEND_RECEIVE)
+                    FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = direction == FileReconciliation.DIRECTION_SEND_RECEIVE,
+                            enabled = !status.running,
+                            onClick = { lan.setDirection(m.getString("rootId"), FileReconciliation.DIRECTION_SEND_RECEIVE, m.getString("peerId")) },
+                            label = { Text(stringResource(R.string.sync_direction_send_receive)) },
+                            modifier = Modifier.testTag("lan_dir_send_receive_${m.getString("rootId")}"),
+                        )
+                        FilterChip(
+                            selected = direction == FileReconciliation.DIRECTION_SEND_ONLY,
+                            enabled = !status.running,
+                            onClick = { lan.setDirection(m.getString("rootId"), FileReconciliation.DIRECTION_SEND_ONLY, m.getString("peerId")) },
+                            label = { Text(stringResource(R.string.sync_direction_send_only)) },
+                            modifier = Modifier.testTag("lan_dir_send_only_${m.getString("rootId")}"),
+                        )
+                        FilterChip(
+                            selected = direction == FileReconciliation.DIRECTION_RECEIVE_ONLY,
+                            enabled = !status.running,
+                            onClick = { lan.setDirection(m.getString("rootId"), FileReconciliation.DIRECTION_RECEIVE_ONLY, m.getString("peerId")) },
+                            label = { Text(stringResource(R.string.sync_direction_receive_only)) },
+                            modifier = Modifier.testTag("lan_dir_receive_only_${m.getString("rootId")}"),
+                        )
+                    }
+                }
                 FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(enabled = !status.running, onClick = { forget = m }) { Text(stringResource(R.string.lan_forget)) }
                 }

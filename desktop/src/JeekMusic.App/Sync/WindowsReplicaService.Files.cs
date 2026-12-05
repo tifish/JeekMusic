@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using Avalonia.Threading;
 using JeekMusic.Core.Sync;
+using JeekTools.Sync;
 
 namespace JeekMusic.Sync;
 
@@ -20,6 +21,16 @@ public sealed partial class WindowsReplicaService
         var folder=app.Db.Folders().SingleOrDefault(f=>f.Id==N(mapping["folderId"]) && f.Identity==S(mapping["folderIdentity"]));
         if(folder is not { Available:true } || !folder.Root.Equals(S(mapping["localRoot"]),StringComparison.OrdinalIgnoreCase))throw new LanFileDeferred("local_directory_unavailable");
         LanFiles.Resolve(folder.Root,"",true);
+        var stMarkerInit=mapping["stfolderInitialized"]?.GetValue<bool>()==true;
+        if(!StFolderMarker.Exists(folder.Root))
+        {
+            if(stMarkerInit)throw new LanFileDeferred("folder_marker_missing");
+            if(StFolderMarker.EnsureCreated(folder.Root))Update(id,row=>row["stfolderInitialized"]=true);
+        }
+        else if(!stMarkerInit)
+        {
+            Update(id,row=>row["stfolderInitialized"]=true);
+        }
         var pin=LanFileMutation.PinRoot(folder.Root,S(mapping["nativeIdentity"]));using var pinned=pin.Handle;
         files??=new(Path.Combine(directory,"target"));
         await using var client=new LanPeerClient(connection);
@@ -100,12 +111,13 @@ public sealed partial class WindowsReplicaService
             { effective["localVersion"]=landing["landedLocal"]?.DeepClone();effective["remoteVersion"]=landing["landedRemote"]?.DeepClone();effective["comparisonProtocol"]=2;if(S(effective["version"]).Length==0)effective["version"]="landing"; }
             return effective;
         }
-        var decision=FileReconciliation.Decide(Baseline(Effective(baseline)),State(local),State(remote),newestWins:true);
+        var direction=S(mapping["direction"]) is { Length:>0 } dir?dir:FileReconciliation.DirectionSendReceive;
+        var decision=FileReconciliation.Decide(Baseline(Effective(baseline)),State(local),State(remote),newestWins:true,direction:direction);
         if(decision.Action=="none" && store.Read("landing:"+id,path) is not null)decision=new("ack");
         if(decision.Action=="none") { store.Delete("conflict:"+id,path);return pending is not null; }
         // Recheck both files immediately before creating the immutable transaction intent.
         local=FileMetadata.Observe(root,path,true);remote=await call("file_probe",new() { ["path"]=path });baseline=await call("file_baseline",new() { ["path"]=path });
-        decision=FileReconciliation.Decide(Baseline(Effective(baseline)),State(local),State(remote),newestWins:true);
+        decision=FileReconciliation.Decide(Baseline(Effective(baseline)),State(local),State(remote),newestWins:true,direction:direction);
         if(decision.Action=="none" && store.Read("landing:"+id,path) is not null)decision=new("ack");
         var issue=store.Read("conflict:"+id,path);
         bool resolve=decision.Reason is "newer_file_mtime" or "newer_edit_time" || store.Read("landing:"+id,path) is not null;

@@ -101,7 +101,7 @@ internal class LanAutoSync(private val context: Context,private val scope: Corou
         }
         conflictLoop=scope.launch(Dispatchers.IO) {
             while(isActive) {
-                try { if(eligible() && !held() && !service.networkPolicy.waitingForWifi)service.exchangeConflictStatus() }
+                try { if(service.conflictCount.value>0 && eligible() && !held() && !service.networkPolicy.waitingForWifi)service.exchangeConflictStatus() }
                 catch(e: CancellationException) { throw e }
                 catch(_: Exception) { /* Offline/busy retains local intent; no full-library retry storm. */ }
                 delay(2000)

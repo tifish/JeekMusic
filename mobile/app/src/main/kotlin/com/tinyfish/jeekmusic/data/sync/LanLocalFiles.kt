@@ -53,6 +53,12 @@ internal class LanLocalFiles(private val absoluteRoot: String,private val mappin
             }
             if(expected.isNotEmpty() && expected!=actual || expected.isEmpty() && !allowPin)throw LanLocalDeferred("directory_identity_changed")
             mapping.put("directoryIdentity",actual)
+            val stFolder=File(absoluteRoot,".stfolder")
+            if(!stFolder.exists()) {
+                if(mapping.optBoolean("stfolderInitialized"))throw LanLocalDeferred("folder_marker_missing")
+                runCatching { stFolder.mkdir() }
+            }
+            if(stFolder.exists())mapping.put("stfolderInitialized",true)
         } catch(e: Exception) { root.close();throw e }
     }
     companion object {
@@ -126,6 +132,7 @@ internal class LanLocalFiles(private val absoluteRoot: String,private val mappin
     /** Actual ExternalStorageProvider filesystem directories, never document URIs. Hints only. */
     suspend fun watchDirectories(selection: List<String>): List<File> {
         val result=linkedSetOf(File(absoluteRoot))
+        val ignore=StIgnoreMatcher.loadFromDirectory(File(absoluteRoot))
         suspend fun walk(path: String,depth: Int) {
             currentCoroutineContext().ensureActive();currentRoot()
             if(depth>64 || result.size>=4096)throw LanLocalDeferred("watch_directory_budget")
@@ -137,7 +144,10 @@ internal class LanLocalFiles(private val absoluteRoot: String,private val mappin
                     val page=LanAtomicFiles.listPage(directory.fd,cookie);cookie=page[0].toString(Charsets.US_ASCII).toLong()
                     for(item in page.drop(1))if(item[0].toInt().toChar()=='D') {
                         val name=Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(item,1,item.size-1)).toString()
-                        if(!name.startsWith('.'))walk(if(path.isEmpty())name else "$path/$name",depth+1)
+                        if(!name.startsWith('.')) {
+                            val child=if(path.isEmpty())name else "$path/$name"
+                            if(!ignore.isIgnored(child,isDirectory=true))walk(child,depth+1)
+                        }
                     }
                     if(page.size==1)break
                 }
@@ -161,6 +171,7 @@ internal class LanLocalFiles(private val absoluteRoot: String,private val mappin
     suspend fun scan(selection: List<String>,emit: suspend (JSONObject)->Unit,unavailable: (String)->Unit) {
         var visited=0;var files=0;var bytes=0L
         val edits=database.editSnapshot()
+        val ignore=StIgnoreMatcher.loadFromDirectory(File(absoluteRoot))
         suspend fun walk(path: String,depth: Int) {
             currentCoroutineContext().ensureActive();if(depth>64 || ++visited>250000)throw LanLocalDeferred("scan_work_budget")
             val raw=LanAtomicFiles.openParent(root.fd,path,false);if(raw<0)return
@@ -174,7 +185,9 @@ internal class LanLocalFiles(private val absoluteRoot: String,private val mappin
                         if(name.startsWith('.'))continue
                         val relative=if(path.isEmpty())name else "$path/$name"
                         LanProtocol.relative(relative)
-                        if(item[0].toInt().toChar()=='D') { try { walk(relative,depth+1) }catch(e: LanLocalDeferred) { throw e }catch(_: IOException) { unavailable(relative) } }
+                        val isDir=item[0].toInt().toChar()=='D'
+                        if(ignore.isIgnored(relative,isDirectory=isDir))continue
+                        if(isDir) { try { walk(relative,depth+1) }catch(e: LanLocalDeferred) { throw e }catch(_: IOException) { unavailable(relative) } }
                         else if(item[0].toInt().toChar()=='F' && name.substringAfterLast('.').lowercase(java.util.Locale.ROOT) in supported) {
                             if(++files>100000)throw LanLocalDeferred("scan_file_budget")
                             val row=try { observe(relative) }catch(_: IOException) { JSONObject().put("known",false) }

@@ -42,5 +42,8 @@
     <string name="sync_last_success">Last completed file check: %1$s</string>
     <string name="sync_advanced">Advanced</string>
     <string name="sync_advanced_summary">Device name and legacy folder exchange</string>
+    <string name="sync_direction_send_receive">Two-way sync</string>
+    <string name="sync_direction_send_only">Upload only</string>
+    <string name="sync_direction_receive_only">Download only</string>
     <string name="sync_legacy_help">Compatibility for existing setups that exchange .jeekmusic/sync/ files through another app. Your current setting is kept. Computer sync does not require it.</string>
 </resources>

@@ -89,7 +89,7 @@ public sealed partial class LanSyncService
     {
         var op=a["op"]!.GetValue<string>();
         if(!modern || a["fileProtocol"]?.GetValue<int>()!=3)return Error("upgrade_required");
-        if(op is not ("file_audio_layout" or "file_reuse_audio" or "file_delta" or "file_delta_rows" or "file_delta_commit" or "file_open" or "file_revision" or "file_schedule" or "file_rows" or "file_baseline" or "file_probe" or "file_verify" or "file_ack" or "file_begin" or "file_chunk" or "file_finish" or "file_delete" or "file_upload_status" or "file_read" or "file_abort" or "file_conflict" or "file_conflict_choose" or "file_conflict_clear" or "file_conflict_status"))throw new ArgumentException("Unknown file operation");
+        if(op is not ("file_audio_layout" or "file_reuse_audio" or "file_delta" or "file_delta_rows" or "file_delta_commit" or "file_open" or "file_revision" or "file_schedule" or "file_rows" or "file_baseline" or "file_probe" or "file_verify" or "file_ack" or "file_begin" or "file_chunk" or "file_finish" or "file_delete" or "file_upload_status" or "file_read" or "file_abort" or "file_conflict" or "file_conflict_choose" or "file_conflict_clear" or "file_conflict_status" or "file_fingerprint" or "file_rename"))throw new ArgumentException("Unknown file operation");
         if(!await _fileWork.WaitAsync(TimeSpan.FromMilliseconds(FileAdmissionWaitMs),request))throw Busy();
         bool handedOff=false;
         // Metadata checks and acknowledgements no longer require a background content pass.
@@ -110,8 +110,9 @@ public sealed partial class LanSyncService
                     string scope=a["scope"]?.GetValue<string>()??"";
                     string rootId=op=="file_open"?RequireString(a,"rootId"):store.Root(scope,owner);
                     var root=RootPath(rootId);
+                    EnsureRootMarker(rootId, root);
                     using var collectionHandle=_app.GroupSync.PinCollectionRoot(rootId,root);
-                    var mutationPath=op=="file_finish"?store.OperationPath(scope,RequireString(a,"operation")):op=="file_delete"?RequireString(a,"path"):null;
+                    var mutationPath=op=="file_finish"?store.OperationPath(scope,RequireString(a,"operation")):op=="file_delete"?RequireString(a,"path"):op=="file_rename"?RequireString(a,"fromPath"):null;
                     void MutationGuard(Action action) {
                         var path=Path.Combine(root,(mutationPath??throw new InvalidOperationException()).Replace('/',Path.DirectorySeparatorChar));
                         if(_app.Player.IsPathInUse(path))throw new LanFileDeferred("playing_file");
@@ -164,6 +165,8 @@ public sealed partial class LanSyncService
                         case "file_upload_status":result=store.UploadStatus(scope,RequireString(a,"operation"));break;
                         case "file_finish":result=await store.Finish(scope,root,RequireString(a,"operation"),token,MutationGuard);break;
                         case "file_delete":if(!a.ContainsKey("expectedVersion"))throw new ArgumentException("Metadata precondition required");result=await store.Delete(scope,root,a,token,MutationGuard);break;
+                        case "file_fingerprint":
+                        case "file_rename":result=HandleStSyncFileOp(op,store,scope,root,a,MutationGuard);break;
                         default:throw new ArgumentException();
                     }
                     return result;

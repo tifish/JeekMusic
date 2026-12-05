@@ -158,19 +158,29 @@ class LanSyncService @Inject constructor(
         if(!different)localFileIndex.confirm(key,refreshed.revision)
         different
     }
+    private fun persistDiscoveredEndpoint(peerId: String, host: String, port: Int) {
+        if (peerId.isEmpty() || host.isEmpty() || port !in 1..65535) return
+        runCatching {
+            store.updatePeer(peerId) { peer ->
+                peer.put("host", host).put("port", port)
+            }
+            report()
+        }
+    }
     /** Runtime checkpoints must not overwrite a pause or mapping edit made by the UI. */
     private fun saveMappingRuntime(mapping: JSONObject) {
         store.update { state ->
             val rows=state.optJSONArray("mappings") ?: return@update
             repeat(rows.length()) { i ->
                 val current=rows.getJSONObject(i)
-                if(current.optString("key")==mapping.getString("key"))for(field in listOf("directoryIdentity","syncPending","remoteRevision"))
+                if(current.optString("key")==mapping.getString("key"))for(field in listOf("directoryIdentity","stfolderInitialized","syncPending","remoteRevision"))
                     if(mapping.has(field))current.put(field,mapping.get(field))
             }
         }
     }
     internal fun pollFileRevision(mapping: JSONObject): String {
-        LanProtocol(store.connectionFor(mapping), networkPolicy).use { client ->
+        val peerId = mappingPeer(mapping)
+        LanProtocol(store.connectionFor(mapping), networkPolicy) { host, port -> persistDiscoveredEndpoint(peerId, host, port) }.use { client ->
             val opened=client.call("file_open",JSONObject().put("fileProtocol",3).put("rootId",mapping.getString("rootId")).put("mapping",mapping.getString("key")).put("selection",mapping.getJSONArray("selection")))
             if(opened.optBoolean("deferred") || opened.optBoolean("conflict"))throw java.io.IOException("scope_unavailable")
             return client.call("file_revision",JSONObject().put("fileProtocol",3).put("scope",opened.getString("scope"))).getString("revision")
@@ -179,8 +189,9 @@ class LanSyncService @Inject constructor(
     internal fun reportFileSchedule(value: JSONObject) {
         for(mapping in store.mappings().filter { LanMappingTargets.isCurrent(it) })runCatching {
             val connection=store.connectionFor(mapping)
-            if (!peerReady(mappingPeer(mapping))) return@runCatching
-            LanProtocol(connection, networkPolicy).use { client ->
+            val peerId=mappingPeer(mapping)
+            if (!peerReady(peerId)) return@runCatching
+            LanProtocol(connection, networkPolicy) { host, port -> persistDiscoveredEndpoint(peerId, host, port) }.use { client ->
                 val schedule=JSONObject(value.toString()).put("paused",!mapping.optBoolean("enabled",true))
                 connection.optJSONObject("schedule")?.let { peer ->
                     schedule.put("backoffUntil",maxOf(value.optLong("backoffUntil"),peer.optLong("backoffUntil")))
@@ -229,7 +240,7 @@ class LanSyncService @Inject constructor(
             if(current.isEmpty())return
             for ((peerId,peerRows) in current.groupBy { mappingPeer(mappings.getValue(it.getString("mapping"))) }) {
               if (!peerReady(peerId)) continue
-              try { LanProtocol(store.connection(peerId), networkPolicy).use { client ->
+              try { LanProtocol(store.connection(peerId), networkPolicy) { host, port -> persistDiscoveredEndpoint(peerId, host, port) }.use { client ->
                 if(client.call("capabilities").optInt("conflictStatusProtocol")<1)return@use
                 for((scopeId,group) in peerRows.groupBy { it.getString("scope") }) {
                     fun call(op: String,args: JSONObject)=client.call(op,args.put("fileProtocol",3).put("scope",scopeId))
@@ -291,7 +302,8 @@ class LanSyncService @Inject constructor(
         }
         return value.take(separator)+": "+context.getString(resource)
     }
-    private fun protocol(peerId: String = store.selectedPeerId(), tracked: Boolean = false) = LanProtocol(store.connection(peerId), networkPolicy).also { if(tracked)transport = it }
+    private fun protocol(peerId: String = store.selectedPeerId(), tracked: Boolean = false) =
+        LanProtocol(store.connection(peerId), networkPolicy) { host, port -> persistDiscoveredEndpoint(peerId, host, port) }.also { if(tracked)transport = it }
 
     private suspend fun exchangeUserData(includeFeatures: Boolean) {
         val group=groups.refresh()
@@ -399,6 +411,8 @@ class LanSyncService @Inject constructor(
                 .put("key", old?.getString("key") ?: java.util.UUID.randomUUID().toString()).put("enabled", true).put("peerId", peerId)
             if(collectionId.isNotEmpty())mapping.put("collectionId",collectionId).put("groupId",group.getString("groupId"))
             old?.optString("directoryIdentity")?.takeIf { it.isNotEmpty() }?.let { mapping.put("directoryIdentity",it) }
+            if(old?.optBoolean("stfolderInitialized")==true)mapping.put("stfolderInitialized",true)
+            (old?.optString("direction")?.takeIf { it.isNotEmpty() } ?: previousMapping?.optString("direction")?.takeIf { it.isNotEmpty() })?.let { mapping.put("direction",it) }
             sync.bindGroupMapping(mapping); report()
             resumePeer(peerId)
             automation.resume()
@@ -408,6 +422,19 @@ class LanSyncService @Inject constructor(
         if(!enabled && activeFileRoot==root && activeFilePeer==peerId)cancelScheduled()
         val mapping = store.mappings().single { it.getString("rootId") == root && mappingPeer(it) == peerId }; if(enabled) LanMappingTargets.requireCurrent(mapping); mapping.put("enabled", enabled); store.saveMapping(mapping); report()
         if(enabled) { resumePeer(peerId);automation.resume() } else automation.configure()
+    }
+    fun setDirection(root: String, direction: String, peerId: String = store.selectedPeerId()) {
+        val normalized = when (direction) {
+            FileReconciliation.DIRECTION_SEND_ONLY -> FileReconciliation.DIRECTION_SEND_ONLY
+            FileReconciliation.DIRECTION_RECEIVE_ONLY -> FileReconciliation.DIRECTION_RECEIVE_ONLY
+            else -> FileReconciliation.DIRECTION_SEND_RECEIVE
+        }
+        val mapping = store.mappings().single { it.getString("rootId") == root && mappingPeer(it) == peerId }
+        mapping.put("direction", normalized)
+        mapping.put("syncPending", true)
+        store.saveMapping(mapping)
+        report()
+        automation.hint("direction_changed")
     }
     fun forget(root: String, peerId: String = store.selectedPeerId()) {
         check(job?.isActive != true) { "Cancel sync first" }

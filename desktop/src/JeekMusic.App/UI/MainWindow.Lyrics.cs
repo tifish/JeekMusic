@@ -12,6 +12,7 @@ public partial class MainWindow
 
     void InitExtras()
     {
+        SyncButton.Click += (_, _) => SettingsWindow.ShowFor(this, L.T("同步"));
         MobileDownloadButton.Click += (_, _) => Update.MobileDownloadWindow.ShowFor(this, AppServices.Current.Updates.MobileDownload);
         SettingsButton.Click += (_, _) => SettingsWindow.ShowFor(this);
         LyricsToggle.IsCheckedChanged += (_, _) => SetLyricsPanel(LyricsToggle.IsChecked == true);

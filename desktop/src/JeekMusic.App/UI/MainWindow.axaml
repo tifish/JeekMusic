@@ -80,6 +80,8 @@
                 </StackPanel>
             </Button>
             <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center" Margin="6,0,8,0">
+                <Button x:Name="SyncButton" Classes="icon" Content="{x:Static ui:Icons.Sync}"
+                        AutomationProperties.Name="{ui:Tr &apos;同步&apos;}" ToolTip.Tip="{ui:Tr &apos;同步&apos;}" />
                 <Button x:Name="MobileDownloadButton" Classes="icon" Content="{x:Static ui:Icons.Phone}"
                         AutomationProperties.Name="{ui:Tr &apos;下载手机端 (Android)&apos;}" ToolTip.Tip="{ui:Tr &apos;下载手机端 (Android)&apos;}" />
                 <Button x:Name="SettingsButton" Classes="icon" Content="{x:Static ui:Icons.Settings}"

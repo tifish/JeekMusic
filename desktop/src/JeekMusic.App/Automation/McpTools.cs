@@ -338,7 +338,7 @@ public sealed class McpTools
                 ["size"] = resolved.Manifest?.Size,
                 ["probes"] = probesArray,
                 ["sources"] = sourcesArray,
-                ["qrPngBase64"] = Convert.ToBase64String(Update.MobileDownloadService.EncodeQrPng(resolved.Recommended.PackageUrl)),
+                ["qrPngBase64"] = Convert.ToBase64String(resolved.EncodeRecommendedQrPng()),
             };
         }
         if (name != "set_smart_tags") return Call(name, a);

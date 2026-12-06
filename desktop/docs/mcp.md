@@ -206,7 +206,7 @@ Windows 客户端内置 MCP 服务，Debug、Release 和 Native AOT 发布包使
 
 ### 手机端扫码下载（CNB / GitHub 测速选源）
 
-`get_mobile_download` 接受可选参数 `{"probe": true|false}`（默认 `true`），复用桌面端“下载手机端”弹窗对应的 `MobileDownloadService`。`probe=true` 时并行探测腾讯 CNB 与 GitHub 固定 `latest` 发行版中 `JeekMusic-android.apk` 的实测下载速率并尝试拉取 `android-latest.json` 元数据，自动选择更快源；`probe=false` 时跳过网络请求直接返回固定双源直链和默认二维码。返回 `recommendedSource`、`anyReachable`、`downloadUrl`、`version`、`versionNumber`、`size`、`probes`（各源测速状态与速率）、`sources`（CNB 与 GitHub 直链）和 `qrPngBase64`（PNG 二维码）。
+`get_mobile_download` 接受可选参数 `{"probe": true|false}`（默认 `true`），复用桌面端“下载手机端”弹窗对应的公共库 `JeekTools.Update.CompanionDownloadResolver`。`probe=true` 时并行探测腾讯 CNB 与 GitHub 固定 `latest` 发行版中 `JeekMusic-android.apk` 的实测下载速率并尝试拉取 `android-latest.json` 元数据，自动选择更快源；`probe=false` 时跳过网络请求直接返回固定双源直链和默认二维码。返回 `recommendedSource`、`anyReachable`、`downloadUrl`、`version`、`versionNumber`、`size`、`probes`（各源测速状态与速率）、`sources`（CNB 与 GitHub 直链）和 `qrPngBase64`（PNG 二维码）。
 
 ### 歌名复制快捷键诊断
 

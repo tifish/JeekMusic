@@ -21,7 +21,7 @@ public sealed class MobileDownloadWindow : Window
 {
     static MobileDownloadWindow? _open;
 
-    readonly MobileDownloadService _service;
+    readonly CompanionDownloadResolver _service;
     readonly TextBlock _headline;
     readonly TextBlock _versionBadge;
     readonly ProgressBar _progressBar;
@@ -38,10 +38,10 @@ public sealed class MobileDownloadWindow : Window
 
     CancellationTokenSource? _probeCts;
     Bitmap? _qrBitmap;
-    MobileDownloadResolution? _resolution;
+    CompanionDownloadResolution? _resolution;
     UpdateSource? _activeSource;
 
-    public static void ShowFor(Window owner, MobileDownloadService service)
+    public static void ShowFor(Window owner, CompanionDownloadResolver service)
     {
         if (_open is not null)
         {
@@ -55,7 +55,7 @@ public sealed class MobileDownloadWindow : Window
         w.Show(owner);
     }
 
-    MobileDownloadWindow(MobileDownloadService service, Window owner)
+    MobileDownloadWindow(CompanionDownloadResolver service, Window owner)
     {
         _service = service;
         Title = L.T("下载手机端 (Android)");
@@ -214,12 +214,12 @@ public sealed class MobileDownloadWindow : Window
 
         var cts = new CancellationTokenSource();
         _probeCts = cts;
-        var progress = new Progress<MobileDownloadProbeProgress>(UpdateProbeProgress);
+        var progress = new Progress<CompanionDownloadProbeProgress>(UpdateProbeProgress);
 
         _ = RunProbeAsync(progress, cts);
     }
 
-    async Task RunProbeAsync(IProgress<MobileDownloadProbeProgress> progress, CancellationTokenSource cts)
+    async Task RunProbeAsync(IProgress<CompanionDownloadProbeProgress> progress, CancellationTokenSource cts)
     {
         try
         {
@@ -241,10 +241,10 @@ public sealed class MobileDownloadWindow : Window
 
             Dispatcher.UIThread.Post(() =>
             {
-                var fallback = new MobileDownloadResolution(
+                var fallback = new CompanionDownloadResolution(
                     _service.Sources[0],
                     _service.Sources,
-                    _service.Sources.Select(s => new MobileSourceProbeStatus(s.Name, "failed", false, 0, 0, false, ex.Message)).ToArray(),
+                    _service.Sources.Select(s => new CompanionSourceProbeStatus(s.Name, "failed", false, 0, 0, false, ex.Message)).ToArray(),
                     Manifest: null,
                     AnyReachable: false);
                 ApplyResolution(fallback);
@@ -252,7 +252,7 @@ public sealed class MobileDownloadWindow : Window
         }
     }
 
-    void UpdateProbeProgress(MobileDownloadProbeProgress p)
+    void UpdateProbeProgress(CompanionDownloadProbeProgress p)
     {
         RenderProbeRows(p.Sources, selectedSourceName: null);
         if (p.CompletedSources > 0 && p.TotalSources > 0)
@@ -264,7 +264,7 @@ public sealed class MobileDownloadWindow : Window
         UpdateVersionBadge(p.Manifest);
     }
 
-    void ApplyResolution(MobileDownloadResolution result)
+    void ApplyResolution(CompanionDownloadResolution result)
     {
         _resolution = result;
         _progressBar.IsVisible = false;
@@ -280,7 +280,7 @@ public sealed class MobileDownloadWindow : Window
         if (_resolution is not null)
             RenderProbeRows(_resolution.Probes, selectedSourceName: source.Name);
 
-        var sourceLabel = L.T(MobileDownloadService.SourceDisplayName(source.Name));
+        var sourceLabel = L.T(CompanionDownloadResolver.SourceDisplayName(source.Name));
         var probe = _resolution?.Probes.FirstOrDefault(p => string.Equals(p.SourceName, source.Name, StringComparison.OrdinalIgnoreCase));
 
         if (_resolution is { AnyReachable: false })
@@ -303,7 +303,7 @@ public sealed class MobileDownloadWindow : Window
         if (other is not null)
         {
             _switchSourceButton.IsVisible = true;
-            _switchSourceButton.Content = L.F($"切换到 {L.T(MobileDownloadService.SourceDisplayName(other.Name))}");
+            _switchSourceButton.Content = L.F($"切换到 {L.T(CompanionDownloadResolver.SourceDisplayName(other.Name))}");
         }
         else
         {
@@ -311,7 +311,7 @@ public sealed class MobileDownloadWindow : Window
         }
 
         ClearQr();
-        using var ms = new MemoryStream(MobileDownloadService.EncodeQrPng(source.PackageUrl));
+        using var ms = new MemoryStream(CompanionDownloadResolver.EncodeQrPng(source.PackageUrl));
         _qrBitmap = new Bitmap(ms);
         _qrImage.Source = _qrBitmap;
     }
@@ -348,13 +348,13 @@ public sealed class MobileDownloadWindow : Window
         _versionBadge.IsVisible = true;
     }
 
-    void RenderProbeRows(IReadOnlyList<MobileSourceProbeStatus> rows, string? selectedSourceName)
+    void RenderProbeRows(IReadOnlyList<CompanionSourceProbeStatus> rows, string? selectedSourceName)
     {
         _probeRows.Children.Clear();
         foreach (var row in rows)
         {
             var isSelected = selectedSourceName is not null && string.Equals(row.SourceName, selectedSourceName, StringComparison.OrdinalIgnoreCase);
-            var name = L.T(MobileDownloadService.SourceDisplayName(row.SourceName));
+            var name = L.T(CompanionDownloadResolver.SourceDisplayName(row.SourceName));
             var statusText = row.State switch
             {
                 "probing" => L.T("正在测速…"),

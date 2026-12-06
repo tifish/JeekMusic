@@ -291,12 +291,12 @@ public sealed class PortableUpdateTests
     }
 
     [Fact]
-    public async Task MobileDownloadServiceReportsProgressAndSelectsFasterMirror()
+    public async Task CompanionDownloadResolverReportsProgressAndSelectsFasterMirror()
     {
         var payload = new byte[64 * 1024];
         Random.Shared.NextBytes(payload);
-        var reports = new List<MobileDownloadProbeProgress>();
-        var progress = new SyncProgress<MobileDownloadProbeProgress>(p => reports.Add(p));
+        var reports = new List<CompanionDownloadProbeProgress>();
+        var progress = new SyncProgress<CompanionDownloadProbeProgress>(p => reports.Add(p));
 
         var handler = new StubHandler(async (req, ct) =>
         {
@@ -309,14 +309,14 @@ public sealed class PortableUpdateTests
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(payload) };
         });
 
-        var service = new MobileDownloadService(
-            MobileDownloadService.DefaultSources,
+        var resolver = new CompanionDownloadResolver(
+            UpdateService.AndroidDownloadSources,
             () => new HttpClient(handler, disposeHandler: false),
             probeTimeout: TimeSpan.FromSeconds(3),
             probeBytes: 64 * 1024,
             minUsefulBytes: 16 * 1024);
 
-        var result = await service.ResolveAsync(progress, probe: true);
+        var result = await resolver.ResolveAsync(progress, probe: true);
 
         Assert.True(result.AnyReachable);
         Assert.Equal("CNB", result.Recommended.Name);
@@ -329,13 +329,13 @@ public sealed class PortableUpdateTests
         Assert.Equal("ready", reports[^1].Phase);
         Assert.Equal(2, reports[^1].CompletedSources);
 
-        var qr = MobileDownloadService.EncodeQrPng(result.Recommended.PackageUrl);
+        var qr = result.EncodeRecommendedQrPng();
         Assert.True(qr.Length > 100);
         Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47 }, qr[..4]);
     }
 
     [Fact]
-    public async Task MobileDownloadServiceSelectsGitHubWhenCnbFailsAndHandlesAllOffline()
+    public async Task CompanionDownloadResolverSelectsGitHubWhenCnbFailsAndHandlesAllOffline()
     {
         var payload = new byte[64 * 1024];
         Random.Shared.NextBytes(payload);
@@ -349,8 +349,8 @@ public sealed class PortableUpdateTests
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(payload) });
         });
 
-        var svc1 = new MobileDownloadService(
-            MobileDownloadService.DefaultSources,
+        var svc1 = new CompanionDownloadResolver(
+            UpdateService.AndroidDownloadSources,
             () => new HttpClient(cnbFailHandler, disposeHandler: false),
             probeBytes: 64 * 1024,
             minUsefulBytes: 16 * 1024);
@@ -360,8 +360,8 @@ public sealed class PortableUpdateTests
         Assert.Null(res1.Manifest);
 
         var offlineHandler = new StubHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)));
-        var svc2 = new MobileDownloadService(
-            MobileDownloadService.DefaultSources,
+        var svc2 = new CompanionDownloadResolver(
+            UpdateService.AndroidDownloadSources,
             () => new HttpClient(offlineHandler, disposeHandler: false));
         var res2 = await svc2.ResolveAsync(progress: null, probe: true);
         Assert.False(res2.AnyReachable);
@@ -369,7 +369,7 @@ public sealed class PortableUpdateTests
 
         var noProbeCount = 0;
         var countHandler = new StubHandler((_, _) => { Interlocked.Increment(ref noProbeCount); return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)); });
-        var svc3 = new MobileDownloadService(MobileDownloadService.DefaultSources, () => new HttpClient(countHandler, disposeHandler: false));
+        var svc3 = new CompanionDownloadResolver(UpdateService.AndroidDownloadSources, () => new HttpClient(countHandler, disposeHandler: false));
         var res3 = await svc3.ResolveAsync(progress: null, probe: false);
         Assert.Equal(0, noProbeCount);
         Assert.Equal("CNB", res3.Recommended.Name);

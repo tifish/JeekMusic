@@ -27,13 +27,20 @@ public sealed class UpdateService
     public const string ReleaseTag = "latest";
     public const string ManifestFileName = "desktop-latest.json";
     public const string PackageFileName = "JeekMusic-desktop-win-x64.zip";
+    public const string AndroidManifestFileName = "android-latest.json";
+    public const string AndroidApkFileName = "JeekMusic-android.apk";
 
     internal static readonly string ReleasesPage = UpdateSources.GitHubReleasesPage(GitHubRepo, ReleaseTag);
     internal static readonly string MirrorReleasesPage = UpdateSources.CnbReleasesPage(CnbRepo, ReleaseTag);
 
+    public static readonly IReadOnlyList<UpdateSource> AndroidDownloadSources =
+        UpdateSources.ForGitHubAndCnb(GitHubRepo, CnbRepo, ReleaseTag, AndroidManifestFileName, AndroidApkFileName);
+
     readonly SettingsStore _settings;
     readonly AppUpdateClient _client;
-    public MobileDownloadService MobileDownload { get; } = new();
+    public CompanionDownloadResolver MobileDownload { get; } = new(
+        AndroidDownloadSources,
+        userAgent: "JeekMusic-Desktop/" + CurrentVersionName);
 
     public UpdateService(SettingsStore settings)
         : this(settings, CreateDefaultClient())

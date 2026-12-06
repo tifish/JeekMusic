@@ -375,6 +375,30 @@ public sealed class PortableUpdateTests
         Assert.Equal("CNB", res3.Recommended.Name);
     }
 
+    [Fact]
+    public void DevBuildIncludesBuildTimeInDisplayVersionAndTrayTooltip()
+    {
+        var buildTime = new DateTimeOffset(2026, 12, 6, 22, 48, 15, TimeSpan.FromHours(8));
+        var expectedLocal = UpdateVersion.FormatBuildTime(buildTime)!;
+
+        Assert.Equal($"dev ({expectedLocal})", UpdateVersion.FormatVersionDisplay(0, buildTime));
+        Assert.Equal("v310", UpdateVersion.FormatVersionDisplay(310, buildTime));
+
+        Assert.Equal($"Jeek Music (dev {expectedLocal})", JeekMusic.UI.Shell.FormatTrayToolTip(null, 0, buildTime));
+        Assert.Equal($"Jeek Music (dev {expectedLocal})\nSong — Artist", JeekMusic.UI.Shell.FormatTrayToolTip("Song — Artist", 0, buildTime));
+        Assert.Equal("Jeek Music", JeekMusic.UI.Shell.FormatTrayToolTip(null, 310, buildTime));
+        Assert.Equal("Song — Artist", JeekMusic.UI.Shell.FormatTrayToolTip("Song — Artist", 310, buildTime));
+
+        var longTip = JeekMusic.UI.Shell.FormatTrayToolTip(new string('A', 200), 0, buildTime);
+        Assert.Equal(127, longTip.Length);
+        Assert.StartsWith($"Jeek Music (dev {expectedLocal})\n", longTip);
+        Assert.EndsWith("…", longTip);
+
+        // App assembly embeds BuildTimeUtc at compile time.
+        Assert.NotNull(UpdateService.BuildTime);
+        Assert.Matches(@"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$", UpdateService.BuildTimeText!);
+    }
+
     sealed class SyncProgress<T>(Action<T> onReport) : IProgress<T>
     {
         public void Report(T value) => onReport(value);

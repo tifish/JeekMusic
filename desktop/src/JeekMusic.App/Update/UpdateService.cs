@@ -40,7 +40,7 @@ public sealed class UpdateService
     readonly AppUpdateClient _client;
     public CompanionDownloadResolver MobileDownload { get; } = new(
         AndroidDownloadSources,
-        userAgent: "JeekMusic-Desktop/" + CurrentVersionName);
+        userAgent: "JeekMusic-Desktop/" + UserAgentVersion);
 
     public UpdateService(SettingsStore settings)
         : this(settings, CreateDefaultClient())
@@ -58,7 +58,7 @@ public sealed class UpdateService
         Sources = UpdateSources.ForGitHubAndCnb(GitHubRepo, CnbRepo, ReleaseTag, ManifestFileName, PackageFileName),
         AppExeName = "JeekMusic.exe",
         StagingRoot = AppPaths.UpdateDir,
-        UserAgent = "JeekMusic-Desktop/" + CurrentVersionName,
+        UserAgent = "JeekMusic-Desktop/" + UserAgentVersion,
         CurrentVersion = CurrentVersion,
         PreferredSourceCachePath = Path.Combine(AppPaths.DataDir, "update-source.json"),
         LogInfo = message => Log.Info("update", message),
@@ -68,7 +68,13 @@ public sealed class UpdateService
     /// <summary>当前版本的提交数（AssemblyVersion.Major）；本地开发版为 0。</summary>
     public static int CurrentVersion => UpdateVersion.ReadMajor(typeof(UpdateService).Assembly);
 
-    public static string CurrentVersionName => CurrentVersion > 0 ? $"v{CurrentVersion}" : "dev";
+    public static DateTimeOffset? BuildTime => UpdateVersion.ReadBuildTime(typeof(UpdateService).Assembly);
+
+    public static string? BuildTimeText => UpdateVersion.FormatBuildTime(BuildTime);
+
+    static string UserAgentVersion => CurrentVersion > 0 ? $"v{CurrentVersion}" : "dev";
+
+    public static string CurrentVersionName => UpdateVersion.FormatVersionDisplay(CurrentVersion, BuildTime);
 
     /// <summary>程序目录（更新时替换这里的文件）；不可写时（放在 Program Files）只能手动更新。</summary>
     public static string AppDir => AppPaths.AppDir;

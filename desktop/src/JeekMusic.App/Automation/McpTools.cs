@@ -281,6 +281,7 @@ public sealed class McpTools
             {
                 ["currentVersion"] = Update.UpdateService.CurrentVersionName,
                 ["currentVersionNumber"] = Update.UpdateService.CurrentVersion,
+                ["buildTime"] = Update.UpdateService.BuildTimeText,
                 ["releasesPage"] = Update.UpdateService.ReleasesPage,
                 ["mirrorReleasesPage"] = Update.UpdateService.MirrorReleasesPage,
                 ["preferredSource"] = app.Updates.PreferredSourceName,
@@ -655,7 +656,8 @@ public sealed class McpTools
             case "song_columns": return app.SongColumnsControl?.Invoke(a) ?? throw new InvalidOperationException("Main window is not available");
             case "get_diagnostics": return new JsonObject
                 {
-                    ["version"] = typeof(McpTools).Assembly.GetName().Version?.ToString(), ["protocolVersion"] = McpSession.ProtocolVersion,
+                    ["version"] = typeof(McpTools).Assembly.GetName().Version?.ToString(), ["displayVersion"] = Update.UpdateService.CurrentVersionName,
+                    ["buildTime"] = Update.UpdateService.BuildTimeText, ["protocolVersion"] = McpSession.ProtocolVersion,
                     ["processId"] = Environment.ProcessId, ["dataDirectory"] = Path.GetFullPath(AppPaths.DataDir),
                     ["processPath"] = Environment.ProcessPath,
                     ["lifecycle"] = LifecycleTimings.Diagnostics(),

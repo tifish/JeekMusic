@@ -21,6 +21,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <AssemblyMetadata Include="BuildTimeUtc" Value="$([System.DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ'))" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- DataGrid 按属性名反射取值，ATL 用反射注册格式：保留这些程序集的类型 -->
     <TrimmerRootAssembly Include="JeekMusic" />
     <TrimmerRootAssembly Include="Avalonia.Controls.DataGrid" />

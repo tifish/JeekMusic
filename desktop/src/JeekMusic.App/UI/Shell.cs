@@ -249,7 +249,7 @@ public sealed partial class Shell
             }
         }
         _app.Taskbar.SetPlaying(p.IsPlaying);
-        if (_tray is not null) _tray.ToolTipText = t is null ? "Jeek Music" : $"{t.Title} — {Text.Artist(t)}";
+        if (_tray is not null) _tray.ToolTipText = TrayToolTipText(t);
         UpdateTaskbarProgress();
         // 任务栏进度每 2 秒更新一次，只在播放中（窗口最小化时也要更新）
         if (p.IsPlaying && _app.Settings.Current.TaskbarProgress) _progressTimer?.Start(); else _progressTimer?.Stop();
@@ -281,7 +281,7 @@ public sealed partial class Shell
         _tray = new TrayIcon
         {
             Icon = new WindowIcon(AssetLoader.Open(new Uri("avares://JeekMusic/Assets/JeekMusic.ico"))),
-            ToolTipText = "Jeek Music",
+            ToolTipText = TrayToolTipText(_app.Player.CurrentTrack),
             IsVisible = true,
         };
         _tray.Clicked += (_, _) => ToggleMainWindow();
@@ -311,6 +311,27 @@ public sealed partial class Shell
 
     /// <summary>桌面歌词、迷你播放器的托盘菜单项。</summary>
     partial void AddTrayExtras(NativeMenu menu);
+
+    static string TrayToolTipText(Library.Track? track) =>
+        FormatTrayToolTip(track is null ? null : $"{track.Title} — {Text.Artist(track)}",
+            Update.UpdateService.CurrentVersion, Update.UpdateService.BuildTime);
+
+    internal static string FormatTrayToolTip(string? trackSummary, int version, DateTimeOffset? buildTime)
+    {
+        string text;
+        if (JeekTools.Update.UpdateVersion.IsDevVersion(version))
+        {
+            var time = JeekTools.Update.UpdateVersion.FormatBuildTime(buildTime);
+            var header = string.IsNullOrEmpty(time) ? "Jeek Music (dev)" : $"Jeek Music (dev {time})";
+            text = string.IsNullOrWhiteSpace(trackSummary) ? header : $"{header}\n{trackSummary}";
+        }
+        else
+        {
+            text = string.IsNullOrWhiteSpace(trackSummary) ? "Jeek Music" : trackSummary;
+        }
+        // Windows NOTIFYICONDATAW.szTip is capped at 127 characters.
+        return text.Length <= 127 ? text : text[..126] + "…";
+    }
 
     static NativeMenuItem Item(string header, Action action)
     {

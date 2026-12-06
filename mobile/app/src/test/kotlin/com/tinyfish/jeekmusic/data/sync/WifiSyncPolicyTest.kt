@@ -80,4 +80,12 @@ class WifiSyncPolicyTest {
         assertEquals(WifiCandidateSource.SAVED, merged[3].source)
         assertEquals(WifiCandidateSource.KNOWN, merged[4].source)
     }
+
+    @Test fun vpnNetworkSkipsExplicitSocketBindingOnlyForPrivateLanIps() {
+        assertFalse(SyncNetworkPolicy.shouldBindSocketToNetwork(isVpn = true, host = "192.168.1.7"))
+        assertFalse(SyncNetworkPolicy.shouldBindSocketToNetwork(isVpn = true, host = "10.0.0.5"))
+        assertTrue(SyncNetworkPolicy.shouldBindSocketToNetwork(isVpn = true, host = "h.198059.xyz"))
+        assertTrue(SyncNetworkPolicy.shouldBindSocketToNetwork(isVpn = false, host = "192.168.1.7"))
+        assertTrue(SyncNetworkPolicy.shouldBindSocketToNetwork(isVpn = false, host = "h.198059.xyz"))
+    }
 }

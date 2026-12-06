@@ -106,6 +106,7 @@ class SyncNetworkPolicy @Inject constructor(
     }
 
     private fun isWifi(network: Network?) = network != null && connectivity.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+    private fun isVpn(network: Network?) = network != null && connectivity.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
     private fun wifiNetwork(): Network? {
         val active = connectivity.activeNetwork
         if (isWifi(active)) return active
@@ -244,7 +245,10 @@ class SyncNetworkPolicy @Inject constructor(
             if (restricted && !isWifi(network)) throw SyncWifiRequiredException(waitingMessage())
             // Select DNS and TCP together even when cellular is allowed: an unbound socket
             // can otherwise retain the process's previous default during a network transition.
-            val address = if (network != null) {
+            // Skip explicit bindSocket on a VPN network for private LAN IPs so split-tunnel
+            // LAN traffic (e.g. 192.168.x.x excluded from tun0) falls through to wlan0
+            // instead of failing with ENETUNREACH inside the VPN routing table.
+            val address = if (network != null && shouldBindSocketToNetwork(isVpn(network), host)) {
                 network.bindSocket(socket)
                 InetSocketAddress(network.getByName(host), port)
             } else InetSocketAddress(host, port)
@@ -264,5 +268,8 @@ class SyncNetworkPolicy @Inject constructor(
 
     companion object {
         private const val MAX_KNOWN_WIFIS = 50
+
+        internal fun shouldBindSocketToNetwork(isVpn: Boolean, host: String): Boolean =
+            !(isVpn && LanDiscovery.isPrivateLanIp(host))
     }
 }

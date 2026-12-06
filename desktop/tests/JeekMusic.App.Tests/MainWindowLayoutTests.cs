@@ -199,7 +199,8 @@ public sealed class MainWindowLayoutTests
         Assert.Equal(scale, h.D["renderScaling"]!.GetValue<double>());
         var settings = h.Control<Button>("SettingsButton");
         var title = h.Control<Grid>("TitleBar");
-        Assert.Same(title, settings.Parent); Assert.Equal(3, Grid.GetColumn(settings));
+        var actionBar = Assert.IsType<StackPanel>(settings.Parent);
+        Assert.Same(title, actionBar.Parent); Assert.Equal(3, Grid.GetColumn(actionBar));
         Assert.Equal(WindowDecorationsElementRole.User, WindowDecorationProperties.GetElementRole(settings));
         Assert.True(settings.Focusable); Assert.False(string.IsNullOrEmpty(AutomationProperties.GetName(settings)));
         var p = settings.TranslatePoint(default, title)!.Value;

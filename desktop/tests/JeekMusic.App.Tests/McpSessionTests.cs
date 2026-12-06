@@ -96,7 +96,8 @@ public sealed class McpSessionTests
         Assert.True(update["annotations"]!["openWorldHint"]!.GetValue<bool>());
         var mobile = Assert.Single(tools, tool => tool!["name"]!.GetValue<string>() == "get_mobile_download")!;
         Assert.True(mobile["inputSchema"]!["properties"]!.AsObject().ContainsKey("probe"));
-        Assert.True(mobile["annotations"]!["readOnlyHint"]!.GetValue<bool>());
+        Assert.True(mobile["inputSchema"]!["properties"]!.AsObject().ContainsKey("sync"));
+        Assert.False(mobile["annotations"]!["readOnlyHint"]!.GetValue<bool>());
         Assert.True(mobile["annotations"]!["openWorldHint"]!.GetValue<bool>());
     }
 

@@ -91,7 +91,7 @@ public static class TagWriter
                     var track = new ATL.Track(temporary);
                     // Only these elementary stream formats use the legacy footer. ATL also declares
                     // ID3v1 support for WAV, where a trailing TAG can actually be PCM inside RIFF.
-                    var hasId3v1 = track.MetadataFormats.Any(f => f.ID == (int)ATL.AudioData.MetaDataIOFactory.TagType.ID3V1);
+                    var hasId3v1 = track.MetadataFormats.Any(f => f.MainID == (int)ATL.AudioData.MetaDataIOFactory.TagType.ID3V1);
                     if (hasId3v1)
                         throw new NotSupportedException("容器末尾的 ID3v1 签名可能属于音频数据，取消写入以保留原文件");
                     var changes = new ATL.TagData();

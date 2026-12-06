@@ -38,11 +38,26 @@ public sealed class SettingsWindow : Window
 
     public static void ShowFor(MainWindow main, string? section = null)
     {
-        if (_open is not null) { _open.Activate(); if (section is not null) _open.Select(section); return; }
+        if (_open is not null)
+        {
+            if (_open.WindowState == WindowState.Minimized) _open.WindowState = WindowState.Normal;
+            _open.Activate();
+            if (section is not null) _open.Select(section);
+            return;
+        }
         RegisterBuiltins();
         _open = new SettingsWindow(AppServices.Current, main);
         _open.Closed += (_, _) => _open = null;
-        _open.Show(main);
+        if (main.IsVisible && main.WindowState != WindowState.Minimized)
+        {
+            _open.Show(main);
+        }
+        else
+        {
+            _open.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            _open.Show();
+        }
+        _open.Activate();
         if (section is not null) _open.Select(section);
     }
 

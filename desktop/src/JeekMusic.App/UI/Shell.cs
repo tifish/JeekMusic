@@ -303,6 +303,7 @@ public sealed partial class Shell
         menu.Add(new NativeMenuItemSeparator());
         AddTrayExtras(menu);
         menu.Add(Item(L.T("显示主窗口"), ShowMainWindow));
+        menu.Add(Item(L.T("设置"), () => ShowSettings()));
         menu.Add(new NativeMenuItemSeparator());
         menu.Add(Item(L.T("退出"), Exit));
         _tray.Menu = menu;
@@ -325,6 +326,12 @@ public sealed partial class Shell
         if (!_main.IsVisible) _main.Show();
         if (_main.WindowState == WindowState.Minimized) _main.WindowState = WindowState.Normal;
         _main.Activate();
+    }
+
+    public void ShowSettings(string? section = null)
+    {
+        if (_exiting) return;
+        SettingsWindow.ShowFor(_main, section);
     }
 
     void ToggleMainWindow()

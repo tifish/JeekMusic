@@ -151,7 +151,8 @@ jobs:
             JeekMusic-desktop-win-x64.zip
             desktop-latest.json
           fail_on_unmatched_files: true
-          make_latest: true
+          # Keep GitHub /releases/latest pointing at a numeric v1.0.N bridge release so legacy <= 1.0.306 Android clients can still self-update.
+          make_latest: false
 
       - name: Sync release to CNB
         if: env.PUBLISH == 'true'

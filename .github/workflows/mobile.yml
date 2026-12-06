@@ -41,6 +41,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # 版本号 = Git 提交数，需要完整历史
+          submodules: true # 使用 JeekTools.NET/Update/scripts 中的标准发布脚本
 
       - uses: actions/setup-java@v6
         with:
@@ -54,7 +55,7 @@ jobs:
         # Explicit dispatch also supports coordinated same-SHA desktop/mobile releases.
         if: env.PUBLISH == 'true' && github.event_name != 'workflow_dispatch'
         run: |
-          last=$(python3 "$GITHUB_WORKSPACE/.github/scripts/write-update-manifest.py" read-commit \
+          last=$(python3 "$GITHUB_WORKSPACE/JeekTools.NET/Update/scripts/write-update-manifest.py" read-commit \
             --url "https://github.com/tifish/JeekMusic/releases/download/latest/android-latest.json" \
             --url "https://cnb.cool/tifish-dev/JeekMusic/-/releases/download/latest/android-latest.json" || true)
           if [ -z "$last" ] || ! git cat-file -e "${last}^{commit}" 2>/dev/null; then
@@ -103,7 +104,7 @@ jobs:
           fi
           if [ -n "$last" ] && [ "$last" != "${{ github.sha }}" ]; then range="$last..HEAD"; else range="-1"; fi
           git log --no-merges --pretty='- %s' $range -- . > "$GITHUB_WORKSPACE/release-notes.md"
-          python3 "$GITHUB_WORKSPACE/.github/scripts/write-update-manifest.py" write \
+          python3 "$GITHUB_WORKSPACE/JeekTools.NET/Update/scripts/write-update-manifest.py" write \
             --version "$count" \
             --display-version "v$count" \
             --tag latest \
@@ -137,7 +138,7 @@ jobs:
           CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
           CNB_REPO: tifish-dev/JeekMusic
         run: |
-          python3 .github/scripts/sync-cnb-release.py \
+          python3 JeekTools.NET/Update/scripts/sync-cnb-release.py \
             --skip-if-no-token \
             --skip-metadata-if-exists \
             --tag latest \

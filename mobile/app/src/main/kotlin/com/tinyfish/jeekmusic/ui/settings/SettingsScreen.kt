@@ -265,7 +265,14 @@ fun SettingsScreen(onBack: () -> Unit, viewModel: SettingsViewModel = hiltViewMo
     val checkingUpdate by viewModel.checkingUpdate.collectAsStateWithLifecycle()
     val lanStatus by viewModel.lan.status.collectAsStateWithLifecycle()
     val lanRevision by viewModel.lan.revision.collectAsStateWithLifecycle()
-    val paired = remember(lanRevision) { viewModel.lan.store.peers().isNotEmpty() }
+    val lanStoreRevision by viewModel.lan.store.revision.collectAsStateWithLifecycle()
+    val lanLiveRoutes by viewModel.lan.liveRoutes.collectAsStateWithLifecycle()
+    val peers = remember(lanRevision, lanStoreRevision) { viewModel.lan.store.peers() }
+    val selectedPeerId = remember(lanRevision, lanStoreRevision) { viewModel.lan.store.selectedPeerId() }
+    val selectedPeer = remember(peers, selectedPeerId) {
+        peers.singleOrNull { it.optString("peerId") == selectedPeerId } ?: peers.firstOrNull()
+    }
+    val paired = peers.isNotEmpty()
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).systemBarsPadding().testTag("settings")) {
         SubScreenHeader(title = stringResource(page?.title ?: R.string.settings_title), onBack = goBack)
@@ -276,11 +283,25 @@ fun SettingsScreen(onBack: () -> Unit, viewModel: SettingsViewModel = hiltViewMo
                 else pluralStringResource(R.plurals.settings_group_library_summary, folders.size, folders.size)
             val lyricsStatus = fetchSummary(lyricsProgress)
             val coversStatus = fetchSummary(coverProgress)
-            val deviceSummary = stringResource(when {
-                lanStatus.running && !lanStatus.quiet -> R.string.settings_group_sync_running
-                paired -> R.string.settings_group_device_paired
-                else -> R.string.settings_group_device_summary
-            })
+            val deviceSummary = when {
+                lanStatus.running && !lanStatus.quiet -> stringResource(R.string.settings_group_sync_running)
+                paired && selectedPeer != null -> {
+                    val live = lanLiveRoutes[selectedPeer.optString("peerId")] as? com.tinyfish.jeekmusic.data.sync.LanConnectionRoute.Connected
+                    val summary = com.tinyfish.jeekmusic.data.sync.LanPeerRoute.describe(selectedPeer)
+                    when {
+                        live != null -> stringResource(
+                            if (live.viaLan) R.string.settings_group_device_paired_lan else R.string.settings_group_device_paired_external,
+                            live.endpoint,
+                        )
+                        summary.lastViaLan != null && !summary.lastEndpoint.isNullOrEmpty() -> stringResource(
+                            if (summary.lastViaLan) R.string.settings_group_device_paired_lan else R.string.settings_group_device_paired_external,
+                            summary.lastEndpoint,
+                        )
+                        else -> stringResource(R.string.settings_group_device_paired)
+                    }
+                }
+                else -> stringResource(R.string.settings_group_device_summary)
+            }
             LazyColumn(Modifier.fillMaxSize().verticalScrollbar(listState, draggable = true), state = listState,
                 contentPadding = PaddingValues(bottom = 24.dp)) {
                 if (page == null) {

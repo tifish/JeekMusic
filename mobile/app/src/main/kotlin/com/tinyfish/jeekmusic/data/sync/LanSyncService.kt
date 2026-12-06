@@ -159,6 +159,23 @@ class LanSyncService @Inject constructor(
         different
     }
     private fun endpointObserver(peerId: String) = store.endpointObserver(peerId) { report() }
+    val liveRoutes get() = store.liveRoutes
+
+    /** Lightweight capabilities probe so Settings immediately reflects whether LAN or Public is active. */
+    suspend fun probeConnection(peerId: String = store.selectedPeerId(), showChecking: Boolean = true) = withContext(Dispatchers.IO) {
+        if (peerId.isEmpty()) return@withContext
+        val peer = store.peers().singleOrNull { it.getString("peerId") == peerId } ?: return@withContext
+        if (showChecking) store.recordConnectionChecking(peerId)
+        try {
+            LanProtocol(peer, networkPolicy, endpointObserver(peerId)).use { client ->
+                client.call("capabilities")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            store.recordConnectionOffline(peerId, problem(e))
+        }
+    }
     /** Runtime checkpoints must not overwrite a pause or mapping edit made by the UI. */
     private fun saveMappingRuntime(mapping: JSONObject) {
         store.update { state ->

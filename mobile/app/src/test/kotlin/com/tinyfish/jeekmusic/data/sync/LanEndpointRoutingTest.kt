@@ -84,6 +84,38 @@ class LanEndpointRoutingTest {
         assertEquals(listOf(LanDiscovery.Endpoint("home.example.com", 49000)), ext2)
     }
 
+    @Test fun peerRouteSummaryDistinguishesLanAndPublicRoutes() {
+        val lanActive = JSONObject()
+            .put("host", "192.168.1.7")
+            .put("port", 39843)
+            .put("lastRoute", "lan")
+            .put("lanEndpoints", JSONArray().put(JSONObject().put("host", "192.168.1.7").put("port", 39843)))
+            .put("externalEndpoint", JSONObject().put("host", "h.198059.xyz").put("port", 39843))
+        val lanSummary = LanPeerRoute.describe(lanActive)
+        assertEquals(true, lanSummary.lastViaLan)
+        assertEquals("192.168.1.7:39843", lanSummary.lastEndpoint)
+        assertEquals(listOf("192.168.1.7:39843"), lanSummary.lanEndpoints)
+        assertEquals("h.198059.xyz:39843", lanSummary.externalEndpoint)
+
+        val publicActive = JSONObject()
+            .put("host", "h.198059.xyz")
+            .put("port", 39843)
+            .put("lastRoute", "external")
+            .put("lanEndpoints", JSONArray().put(JSONObject().put("host", "192.168.1.7").put("port", 39843)))
+            .put("externalEndpoint", JSONObject().put("host", "h.198059.xyz").put("port", 39843))
+        val publicSummary = LanPeerRoute.describe(publicActive)
+        assertEquals(false, publicSummary.lastViaLan)
+        assertEquals("h.198059.xyz:39843", publicSummary.lastEndpoint)
+        assertEquals(listOf("192.168.1.7:39843"), publicSummary.lanEndpoints)
+        assertEquals("h.198059.xyz:39843", publicSummary.externalEndpoint)
+
+        // Legacy peer without lastRoute infers from active host.
+        val legacyPublic = JSONObject().put("host", "h.198059.xyz").put("port", 39843)
+        assertEquals(false, LanPeerRoute.describe(legacyPublic).lastViaLan)
+        val legacyLan = JSONObject().put("host", "192.168.1.7").put("port", 39843)
+        assertEquals(true, LanPeerRoute.describe(legacyLan).lastViaLan)
+    }
+
     @Test fun connectPrefersLanOverExternalEvenWhenActiveHostIsExternal() {
         val (sslContext, pin) = createTestTlsContext()
         val lanHit = AtomicBoolean(false)

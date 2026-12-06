@@ -3,6 +3,9 @@ package com.tinyfish.jeekmusic.data.sync
 import android.content.Context
 import android.util.AtomicFile
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -10,6 +13,41 @@ import java.io.FileNotFoundException
 import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
+
+sealed interface LanConnectionRoute {
+    data object Checking : LanConnectionRoute
+    data class Connected(val viaLan: Boolean, val host: String, val port: Int) : LanConnectionRoute {
+        val endpoint: String get() = "$host:$port"
+    }
+    data class Offline(val reason: String? = null) : LanConnectionRoute
+}
+
+data class PeerRouteSummary(
+    val lastViaLan: Boolean?,
+    val lastEndpoint: String?,
+    val lanEndpoints: List<String>,
+    val externalEndpoint: String?,
+)
+
+internal object LanPeerRoute {
+    fun describe(peer: JSONObject): PeerRouteSummary {
+        val (lan, ext) = LanProtocol.candidatePlan(peer)
+        val host = peer.optString("host").trim()
+        val port = peer.optInt("port", 0)
+        val activeEndpoint = if (host.isNotEmpty() && port in 1..65535) "$host:$port" else null
+        val lastViaLan = when (peer.optString("lastRoute")) {
+            "lan" -> true
+            "external" -> false
+            else -> if (activeEndpoint != null) LanDiscovery.isPrivateLanIp(host) else null
+        }
+        return PeerRouteSummary(
+            lastViaLan = lastViaLan,
+            lastEndpoint = activeEndpoint,
+            lanEndpoints = lan.map { "${it.host}:${it.port}" },
+            externalEndpoint = ext.firstOrNull()?.let { "${it.host}:${it.port}" },
+        )
+    }
+}
 
 internal object LanBindings {
     /** Replace one CUE's edges only; retain other sheets that still own an audio binding. */
@@ -36,6 +74,10 @@ internal object LanBindings {
 class LanSyncStore @Inject constructor(@param:ApplicationContext context: Context, private val ledger: LanSyncLedger,private val fileDatabase: LanFileDatabase=LanFileDatabase(context)) {
     private val file = AtomicFile(File(context.filesDir, "lan-sync.json"))
     private var data: JSONObject
+    private val _revision = MutableStateFlow(0L)
+    val revision = _revision.asStateFlow()
+    private val _liveRoutes = MutableStateFlow<Map<String, LanConnectionRoute>>(emptyMap())
+    val liveRoutes = _liveRoutes.asStateFlow()
     init {
         val bytes = try { file.readFully() } catch (e: FileNotFoundException) {
             if (file.baseFile.exists() || File(file.baseFile.path + ".bak").exists() || File(file.baseFile.path + ".new").exists()) throw e
@@ -68,6 +110,7 @@ class LanSyncStore @Inject constructor(@param:ApplicationContext context: Contex
         if (acceptLegacyConnection && before != next.optJSONObject("connection")?.toString()) LanPeerSettings.importLegacyConnection(next)
         LanPeerSettings.normalize(next)
         writeFile(file, next.toString().toByteArray(Charsets.UTF_8)); data = next
+        _revision.update { it + 1 }
     }
     fun peers(): List<JSONObject> = LanPeerSettings.rows(read())
     fun primaryPeerId(): String = read().optString("primaryPeerId")
@@ -89,9 +132,12 @@ class LanSyncStore @Inject constructor(@param:ApplicationContext context: Contex
 
     internal fun recordActiveEndpoint(peerId: String, host: String, port: Int, viaLan: Boolean) {
         if (peerId.isEmpty() || host.isEmpty() || port !in 1..65535) return
+        _liveRoutes.update { it + (peerId to LanConnectionRoute.Connected(viaLan, host, port)) }
         runCatching {
             updatePeer(peerId) { peer ->
                 peer.put("host", host).put("port", port)
+                    .put("lastRoute", if (viaLan) "lan" else "external")
+                    .put("lastConnectedAt", System.currentTimeMillis())
                 if (viaLan && LanDiscovery.isPrivateLanIp(host)) {
                     val existing = LanProtocol.readLanEndpoints(peer)
                         .filterNot { it.host == host && it.port == port }
@@ -102,6 +148,16 @@ class LanSyncStore @Inject constructor(@param:ApplicationContext context: Contex
                 }
             }
         }
+    }
+
+    internal fun recordConnectionChecking(peerId: String) {
+        if (peerId.isEmpty()) return
+        _liveRoutes.update { it + (peerId to LanConnectionRoute.Checking) }
+    }
+
+    internal fun recordConnectionOffline(peerId: String, reason: String?) {
+        if (peerId.isEmpty()) return
+        _liveRoutes.update { it + (peerId to LanConnectionRoute.Offline(reason)) }
     }
 
     internal fun recordAdvertisedEndpoints(
@@ -150,10 +206,13 @@ class LanSyncStore @Inject constructor(@param:ApplicationContext context: Contex
                 onChanged?.invoke()
             }
         }
-    fun forgetPeer(peerId: String) = update(false) { state ->
-        state.put("peers", JSONArray(LanPeerSettings.rows(state).filterNot { it.getString("peerId") == peerId }))
-        state.put("mappings", JSONArray(mappings().filterNot { it.optString("peerId") == peerId }))
-        if (state.optString("primaryPeerId") == peerId) state.put("primaryPeerId", "")
+    fun forgetPeer(peerId: String) {
+        _liveRoutes.update { it - peerId }
+        update(false) { state ->
+            state.put("peers", JSONArray(LanPeerSettings.rows(state).filterNot { it.getString("peerId") == peerId }))
+            state.put("mappings", JSONArray(mappings().filterNot { it.optString("peerId") == peerId }))
+            if (state.optString("primaryPeerId") == peerId) state.put("primaryPeerId", "")
+        }
     }
     @Synchronized fun reference(trackKey: String): String? {
         val mappings = data.optJSONArray("mappings") ?: return null

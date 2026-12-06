@@ -37,9 +37,12 @@ import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tinyfish.jeekmusic.R
+import androidx.compose.foundation.shape.RoundedCornerShape
 import com.tinyfish.jeekmusic.data.sync.FileReconciliation
+import com.tinyfish.jeekmusic.data.sync.LanConnectionRoute
 import com.tinyfish.jeekmusic.data.sync.LanMappingTargets
 import com.tinyfish.jeekmusic.data.sync.LanMappingBusyException
+import com.tinyfish.jeekmusic.data.sync.LanPeerRoute
 import com.tinyfish.jeekmusic.data.sync.LanSyncService
 import com.tinyfish.jeekmusic.data.sync.LanInvitation
 import com.tinyfish.jeekmusic.data.sync.LanProtocol
@@ -60,6 +63,8 @@ fun LanSyncSettings(lan: LanSyncService) {
     val schedule by lan.schedule.collectAsStateWithLifecycle()
     val network by lan.networkPolicy.state.collectAsStateWithLifecycle()
     val revision by lan.revision.collectAsStateWithLifecycle()
+    val storeRevision by lan.store.revision.collectAsStateWithLifecycle()
+    val liveRoutes by lan.liveRoutes.collectAsStateWithLifecycle()
     val group by lan.groups.status.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -72,11 +77,16 @@ fun LanSyncSettings(lan: LanSyncService) {
         wifiLocationGranted = WifiSyncHelper.hasWifiSsidPermission(context)
         onPauseOrDispose {}
     }
-    val peers = remember(revision) { lan.store.peers() }
-    val selectedPeer = remember(revision) { lan.store.selectedPeerId() }
-    val mappings = remember(revision) { lan.store.mappings().filter { it.optString("peerId") == selectedPeer } }
+    val peers = remember(revision, storeRevision) { lan.store.peers() }
+    val selectedPeer = remember(revision, storeRevision) { lan.store.selectedPeerId() }
+    val mappings = remember(revision, storeRevision) { lan.store.mappings().filter { it.optString("peerId") == selectedPeer } }
     val connection = peers.singleOrNull { it.getString("peerId") == selectedPeer }
     val paired = connection != null
+    LaunchedEffect(selectedPeer, network.wifiConnected, network.blockedWifiSsid) {
+        if (selectedPeer.isNotEmpty()) {
+            lan.probeConnection(selectedPeer, showChecking = liveRoutes[selectedPeer] == null)
+        }
+    }
     var scanning by remember { mutableStateOf(false) }
     var cameraDenied by remember { mutableStateOf(false) }
     var candidate by remember { mutableStateOf<LanInvitation?>(null) }
@@ -107,15 +117,28 @@ fun LanSyncSettings(lan: LanSyncService) {
     Column(Modifier.fillMaxWidth()) {
         SettingsSectionHeader(stringResource(R.string.sync_connection))
         SettingSummary(stringResource(R.string.lan_intro), Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-        SettingSummary(connection?.let { stringResource(R.string.lan_paired_identity, it.optString("name", it.optString("host")), formatPeerEndpoints(it)) }
-            ?: stringResource(R.string.sync_not_paired), Modifier.padding(horizontal = 16.dp, vertical = 8.dp).testTag("lan_connection"))
+        if (connection != null) {
+            val liveRoute = liveRoutes[selectedPeer]
+            PeerConnectionStatusCard(
+                peer = connection,
+                liveRoute = liveRoute,
+                enabled = !busy,
+                onRecheck = { scope.launch { lan.probeConnection(selectedPeer, showChecking = true) } },
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp).testTag("lan_connection"),
+            )
+        } else {
+            SettingSummary(
+                stringResource(R.string.sync_not_paired),
+                Modifier.padding(horizontal = 16.dp, vertical = 8.dp).testTag("lan_connection"),
+            )
+        }
         for (peer in peers) {
             val id=peer.getString("peerId")
             val state=peer.optJSONObject("schedule")
             val summary=if(state?.optBoolean("cancelled")==true) stringResource(R.string.sync_cancelled)
                 else if(state?.optString("state")=="backoff") stringResource(R.string.sync_retry_waiting)
                 else if(id==selectedPeer) stringResource(R.string.sync_peer_selected) else stringResource(R.string.sync_peer_select)
-            SettingItem(peer.optString("name",peer.optString("host")), summary="${formatPeerEndpoints(peer)}\n$summary", enabled=!busy,
+            SettingItem(peer.optString("name",peer.optString("host")), summary="${formatPeerEndpoints(peer, liveRoutes[id])}\n$summary", enabled=!busy,
                 modifier=Modifier.testTag("sync_peer_$id"),onClick={ lan.selectPeer(id);roots=null;rootsError=null })
         }
         if (paired) {
@@ -633,10 +656,149 @@ private fun targetLabel(uri: Uri): String = runCatching {
 }.getOrDefault(uri.lastPathSegment.orEmpty())
 
 @Composable
-private fun formatPeerEndpoints(peer: JSONObject): String {
-    val (lanEndpoints, externalEndpoints) = LanProtocol.candidatePlan(peer)
-    val lanText = lanEndpoints.firstOrNull()?.let { "${it.host}:${it.port}" }
-    val extText = externalEndpoints.firstOrNull()?.let { "${it.host}:${it.port}" }
+private fun PeerConnectionStatusCard(
+    peer: JSONObject,
+    liveRoute: LanConnectionRoute?,
+    enabled: Boolean,
+    onRecheck: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val routeSummary = remember(peer.toString()) { LanPeerRoute.describe(peer) }
+    val name = peer.optString("name", peer.optString("host"))
+    val (badgeText, badgeContainer, badgeContent, headline) = when (liveRoute) {
+        is LanConnectionRoute.Connected -> if (liveRoute.viaLan) {
+            Quadruple(
+                stringResource(R.string.sync_route_lan),
+                MaterialTheme.colorScheme.primaryContainer,
+                MaterialTheme.colorScheme.onPrimaryContainer,
+                stringResource(R.string.sync_connected_lan, liveRoute.endpoint),
+            )
+        } else {
+            Quadruple(
+                stringResource(R.string.sync_route_external),
+                MaterialTheme.colorScheme.tertiaryContainer,
+                MaterialTheme.colorScheme.onTertiaryContainer,
+                stringResource(R.string.sync_connected_external, liveRoute.endpoint),
+            )
+        }
+        LanConnectionRoute.Checking -> Quadruple(
+            stringResource(R.string.sync_route_checking),
+            MaterialTheme.colorScheme.surfaceVariant,
+            MaterialTheme.colorScheme.onSurfaceVariant,
+            stringResource(R.string.sync_checking_connection),
+        )
+        is LanConnectionRoute.Offline -> Quadruple(
+            stringResource(R.string.sync_route_offline),
+            MaterialTheme.colorScheme.errorContainer,
+            MaterialTheme.colorScheme.onErrorContainer,
+            if (!liveRoute.reason.isNullOrBlank()) stringResource(R.string.sync_offline_with_reason, liveRoute.reason)
+            else stringResource(R.string.sync_route_offline),
+        )
+        null -> when (routeSummary.lastViaLan) {
+            true -> Quadruple(
+                stringResource(R.string.sync_route_lan),
+                MaterialTheme.colorScheme.primaryContainer,
+                MaterialTheme.colorScheme.onPrimaryContainer,
+                stringResource(R.string.sync_last_route_lan, routeSummary.lastEndpoint.orEmpty()),
+            )
+            false -> Quadruple(
+                stringResource(R.string.sync_route_external),
+                MaterialTheme.colorScheme.tertiaryContainer,
+                MaterialTheme.colorScheme.onTertiaryContainer,
+                stringResource(R.string.sync_last_route_external, routeSummary.lastEndpoint.orEmpty()),
+            )
+            null -> Quadruple(
+                stringResource(R.string.sync_route_checking),
+                MaterialTheme.colorScheme.surfaceVariant,
+                MaterialTheme.colorScheme.onSurfaceVariant,
+                stringResource(R.string.lan_paired_identity, name, formatPeerEndpoints(peer, null)),
+            )
+        }
+    }
+
+    val lanText = if (routeSummary.lanEndpoints.isEmpty()) stringResource(R.string.sync_address_none)
+        else routeSummary.lanEndpoints.joinToString("、")
+    val extText = routeSummary.externalEndpoint ?: stringResource(R.string.sync_address_unconfigured)
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        tonalElevation = 1.dp,
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = badgeContainer,
+                    modifier = Modifier.testTag("lan_connection_route_badge"),
+                ) {
+                    Text(
+                        badgeText,
+                        color = badgeContent,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                    )
+                }
+                Text(
+                    name,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    enabled = enabled && liveRoute !is LanConnectionRoute.Checking,
+                    onClick = onRecheck,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier.testTag("lan_recheck_connection"),
+                ) {
+                    Text(stringResource(R.string.sync_recheck_connection))
+                }
+            }
+            Text(
+                headline,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.testTag("lan_connection_status"),
+            )
+            Text(
+                stringResource(R.string.sync_lan_addresses, lanText),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("lan_addresses_text"),
+            )
+            Text(
+                stringResource(R.string.sync_external_address, extText),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("external_address_text"),
+            )
+        }
+    }
+}
+
+private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
+@Composable
+private fun formatPeerEndpoints(peer: JSONObject, liveRoute: LanConnectionRoute? = null): String {
+    if (liveRoute is LanConnectionRoute.Connected) {
+        return stringResource(
+            if (liveRoute.viaLan) R.string.sync_connected_lan else R.string.sync_connected_external,
+            liveRoute.endpoint,
+        )
+    }
+    val summary = LanPeerRoute.describe(peer)
+    if (summary.lastViaLan != null && !summary.lastEndpoint.isNullOrEmpty()) {
+        return stringResource(
+            if (summary.lastViaLan) R.string.sync_last_route_lan else R.string.sync_last_route_external,
+            summary.lastEndpoint,
+        )
+    }
+    val lanText = summary.lanEndpoints.firstOrNull()
+    val extText = summary.externalEndpoint
     return when {
         lanText != null && extText != null -> stringResource(R.string.sync_endpoint_lan_and_external, lanText, extText)
         lanText != null -> lanText

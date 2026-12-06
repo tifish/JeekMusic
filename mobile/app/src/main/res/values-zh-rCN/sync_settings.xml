@@ -67,6 +67,9 @@
     <string name="sync_address_none">未发现</string>
     <string name="sync_address_unconfigured">未配置</string>
     <string name="sync_recheck_connection">检测连接</string>
+    <string name="sync_local_network_permission_title">需要“本地网络”权限</string>
+    <string name="sync_local_network_permission_help">Android 17 默认拦截局域网直连，未授权时只能回退公网。授予“本地网络”权限后即可直接走高速局域网同步与更新。</string>
+    <string name="sync_local_network_permission_grant">授予权限</string>
     <string name="settings_group_device_paired_lan">已配对 · 局域网 %1$s</string>
     <string name="settings_group_device_paired_external">已配对 · 公网 %1$s</string>
     <string name="sync_not_paired">尚未配对电脑</string>

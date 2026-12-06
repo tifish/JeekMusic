@@ -1,12 +1,15 @@
 package com.tinyfish.jeekmusic.data.sync
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
+import androidx.core.content.ContextCompat
 import com.tinyfish.jeekmusic.R
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,6 +49,7 @@ class SyncNetworkPolicy @Inject constructor(
     val knownWifiSsids: List<String> get() = readStringArray("knownWifiSsids")
     val waitingForWifi get() = snapshot().waitingForWifi
     internal val isOnWifi: Boolean get() = wifiNetwork() != null
+    internal val hasLocalNetworkPermission: Boolean get() = hasLocalNetworkPermission(context)
     internal val hasSyncNetwork: Boolean
         get() {
             val snap = snapshot()
@@ -268,6 +272,10 @@ class SyncNetworkPolicy @Inject constructor(
 
     companion object {
         private const val MAX_KNOWN_WIFIS = 50
+
+        fun hasLocalNetworkPermission(context: Context): Boolean =
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.CINNAMON_BUN ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
 
         internal fun shouldBindSocketToNetwork(isVpn: Boolean, host: String): Boolean =
             !(isVpn && LanDiscovery.isPrivateLanIp(host))

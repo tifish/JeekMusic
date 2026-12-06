@@ -44,6 +44,7 @@ import com.tinyfish.jeekmusic.data.sync.LanMappingTargets
 import com.tinyfish.jeekmusic.data.sync.LanMappingBusyException
 import com.tinyfish.jeekmusic.data.sync.LanPeerRoute
 import com.tinyfish.jeekmusic.data.sync.LanSyncService
+import com.tinyfish.jeekmusic.data.sync.SyncNetworkPolicy
 import com.tinyfish.jeekmusic.data.sync.LanInvitation
 import com.tinyfish.jeekmusic.data.sync.LanProtocol
 import com.tinyfish.jeekmusic.data.sync.LanRemoteException
@@ -71,10 +72,15 @@ fun LanSyncSettings(lan: LanSyncService) {
     val resources = LocalResources.current
     var mtimeAllowed by remember { mutableStateOf(Environment.isExternalStorageManager()) }
     var wifiLocationGranted by remember { mutableStateOf(WifiSyncHelper.hasWifiSsidPermission(context)) }
+    var localNetworkGranted by remember { mutableStateOf(SyncNetworkPolicy.hasLocalNetworkPermission(context)) }
     var managingExcludedWifis by remember { mutableStateOf(false) }
+    val localNetworkPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        localNetworkGranted = allowed || SyncNetworkPolicy.hasLocalNetworkPermission(context)
+    }
     LifecycleResumeEffect(Unit) {
         mtimeAllowed = Environment.isExternalStorageManager()
         wifiLocationGranted = WifiSyncHelper.hasWifiSsidPermission(context)
+        localNetworkGranted = SyncNetworkPolicy.hasLocalNetworkPermission(context)
         onPauseOrDispose {}
     }
     val peers = remember(revision, storeRevision) { lan.store.peers() }
@@ -82,9 +88,9 @@ fun LanSyncSettings(lan: LanSyncService) {
     val mappings = remember(revision, storeRevision) { lan.store.mappings().filter { it.optString("peerId") == selectedPeer } }
     val connection = peers.singleOrNull { it.getString("peerId") == selectedPeer }
     val paired = connection != null
-    LaunchedEffect(selectedPeer, network.wifiConnected, network.blockedWifiSsid) {
+    LaunchedEffect(selectedPeer, network.wifiConnected, network.blockedWifiSsid, localNetworkGranted) {
         if (selectedPeer.isNotEmpty()) {
-            lan.probeConnection(selectedPeer, showChecking = liveRoutes[selectedPeer] == null)
+            lan.probeConnection(selectedPeer, showChecking = liveRoutes[selectedPeer] == null || localNetworkGranted)
         }
     }
     var scanning by remember { mutableStateOf(false) }
@@ -131,6 +137,36 @@ fun LanSyncSettings(lan: LanSyncService) {
                 stringResource(R.string.sync_not_paired),
                 Modifier.padding(horizontal = 16.dp, vertical = 8.dp).testTag("lan_connection"),
             )
+        }
+        if (!localNetworkGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN) {
+            Surface(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).testTag("lan_local_network_permission_card"),
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.errorContainer,
+            ) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        stringResource(R.string.sync_local_network_permission_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                    Text(
+                        stringResource(R.string.sync_local_network_permission_help),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { localNetworkPermission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK) }) {
+                            Text(stringResource(R.string.sync_local_network_permission_grant))
+                        }
+                        OutlinedButton(onClick = {
+                            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
+                        }) {
+                            Text(stringResource(R.string.lan_open_settings))
+                        }
+                    }
+                }
+            }
         }
         for (peer in peers) {
             val id=peer.getString("peerId")

@@ -67,6 +67,9 @@
     <string name="sync_address_none">Not discovered</string>
     <string name="sync_address_unconfigured">Not configured</string>
     <string name="sync_recheck_connection">Check connection</string>
+    <string name="sync_local_network_permission_title">Local network permission required</string>
+    <string name="sync_local_network_permission_help">Android 17 blocks LAN connections by default, forcing fallback to the public address. Grant Local network permission to connect directly over fast home Wi-Fi.</string>
+    <string name="sync_local_network_permission_grant">Grant permission</string>
     <string name="settings_group_device_paired_lan">Paired · LAN %1$s</string>
     <string name="settings_group_device_paired_external">Paired · Public %1$s</string>
     <string name="sync_not_paired">No computer paired</string>

@@ -154,6 +154,7 @@ internal class LanProtocol(
         require(lanCandidates.isNotEmpty() || externalCandidates.isNotEmpty()) { "Missing PC endpoint" }
 
         val preferLan = networkPolicy?.isOnWifi ?: true
+        val canUseLan = networkPolicy?.hasLocalNetworkPermission ?: true
         val isLoopbackFixture = lanCandidates.isNotEmpty() &&
             lanCandidates.all { it.host == "127.0.0.1" } &&
             externalCandidates.isEmpty()
@@ -184,7 +185,7 @@ internal class LanProtocol(
             }
         }
 
-        if (preferLan) {
+        if (preferLan && canUseLan) {
             if (tryLanBatch(lanCandidates, pin, tried, { firstError = firstError ?: it })) return
             if (!isLoopbackFixture) {
                 val discovered = LanDiscovery.discoverLanEndpoints(pin, timeoutMs = LAN_DISCOVERY_TIMEOUT_MS)
@@ -197,7 +198,9 @@ internal class LanProtocol(
             for (ep in externalCandidates) {
                 if (tryEndpoint(ep, viaLan = false, timeoutMs = EXTERNAL_CONNECT_TIMEOUT_MS)) return
             }
-            if (tryLanBatch(lanCandidates, pin, tried, { firstError = firstError ?: it })) return
+            if (canUseLan || externalCandidates.isEmpty()) {
+                if (tryLanBatch(lanCandidates, pin, tried, { firstError = firstError ?: it })) return
+            }
         }
 
         throw firstError ?: java.io.IOException("PC is unreachable")

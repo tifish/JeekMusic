@@ -33,7 +33,7 @@ public sealed class McpTools
     internal JsonArray Catalog { get; } = BuildCatalog();
 
     internal static JsonArray BuildCatalog() => new(
-        Tool("check_update", "Check GitHub for a newer published Windows x64 ZIP through the same service as Settings. Takes no arguments. Records the check time and ignores skipped versions, like a manual check. Returns current version, release page and available package metadata without opening a dialog, downloading or installing.", "", [], openWorld: true),
+        Tool("check_update", "Check CNB and GitHub fixed 'latest' manifests for a newer published Windows x64 ZIP through the same service as Settings (powered by JeekTools.Update). Takes no arguments. Records the check time and ignores skipped versions, like a manual check. Returns current version, release pages, preferred mirror and available package metadata without opening a dialog, downloading or installing.", "", [], openWorld: true),
         Tool("sync_backups", "List, restore or purge durable backups for one outgoing Windows mappingId. List pages at most 100 retained receipts. Restore/purge requires paused mapping and receipt, checks native directory identity, and reuses conditional file recovery; restore refuses a live file edited since this backup. Purge requires an acknowledged transaction. Never deletes music during unbind. Production and development share this service.", """
         "action":{"type":"string","enum":["list","restore","purge"]},"mappingId":{"type":"string","minLength":32,"maxLength":32},"receipt":{"type":"string","minLength":64,"maxLength":64},"offset":{"type":"integer","minimum":0}
         """, ["action","mappingId"], destructive:true),
@@ -262,16 +262,36 @@ public sealed class McpTools
         {
             McpSession.Validate(a, Catalog.OfType<JsonObject>().Single(t => t["name"]!.GetValue<string>() == name)["inputSchema"]!.AsObject());
             var info = await app.Updates.CheckAsync(manual: true);
+            JsonArray? sourcesArray = null;
+            if (info is not null)
+            {
+                sourcesArray = new JsonArray();
+                foreach (var src in info.Sources)
+                {
+                    sourcesArray.Add((JsonNode)new JsonObject
+                    {
+                        ["name"] = src.Name,
+                        ["manifestUrl"] = src.ManifestUrl,
+                        ["packageUrl"] = src.PackageUrl,
+                    });
+                }
+            }
             return new JsonObject
             {
                 ["currentVersion"] = Update.UpdateService.CurrentVersionName,
+                ["currentVersionNumber"] = Update.UpdateService.CurrentVersion,
                 ["releasesPage"] = Update.UpdateService.ReleasesPage,
+                ["mirrorReleasesPage"] = Update.UpdateService.MirrorReleasesPage,
+                ["preferredSource"] = app.Updates.PreferredSourceName,
                 ["available"] = info is not null,
                 ["update"] = info is null ? null : new JsonObject
                 {
                     ["version"] = info.VersionName,
+                    ["versionNumber"] = info.Version,
                     ["tag"] = info.Tag,
+                    ["manifestSource"] = info.ManifestSource,
                     ["downloadUrl"] = info.DownloadUrl,
+                    ["sources"] = sourcesArray,
                     ["size"] = info.Size,
                     ["sha256"] = info.Sha256,
                     ["notes"] = info.Notes,

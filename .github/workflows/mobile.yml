@@ -1,7 +1,8 @@
 name: Mobile
 
-# 移动端（mobile/，Android）。每次推送到 main 且改动了 mobile/：lint、单元测试、构建签名的 release APK，并自动发布到 GitHub Releases
-# （标签 v1.0.<Git 提交数>）。App 内的自动更新从这里下载新版本（mobile/docs/design.md §13）。
+# 移动端（mobile/，Android）。每次推送到 main 且改动了 mobile/：lint、单元测试、构建签名的 release APK，
+# 覆盖发布到固定标签 latest（含 JeekMusic-android.apk 与 android-latest.json）并同步到腾讯 CNB 镜像，不堆积历史版本。
+# 版本号 = Git 提交数（versionCode = N，展示名 vN）。
 # 签名文件来自仓库的 Settings → Secrets：
 #   KEYSTORE_BASE64  签名文件（.jks）的 base64
 #   STORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD
@@ -53,7 +54,13 @@ jobs:
         # Explicit dispatch also supports coordinated same-SHA desktop/mobile releases.
         if: env.PUBLISH == 'true' && github.event_name != 'workflow_dispatch'
         run: |
-          last=$(git describe --tags --abbrev=0 --match 'v*' HEAD 2>/dev/null || true)
+          last=$(python3 "$GITHUB_WORKSPACE/.github/scripts/write-update-manifest.py" read-commit \
+            --url "https://github.com/tifish/JeekMusic/releases/download/latest/android-latest.json" \
+            --url "https://cnb.cool/tifish-dev/JeekMusic/-/releases/download/latest/android-latest.json" || true)
+          if [ -z "$last" ] || ! git cat-file -e "${last}^{commit}" 2>/dev/null; then
+            last=$(git describe --tags --abbrev=0 --match 'v*' HEAD 2>/dev/null || true)
+          fi
+          echo "LAST_RELEASE_COMMIT=$last" >> "$GITHUB_ENV"
           # Include the release pipeline itself: repairing packaging/provenance must ship a new APK.
           if [ -n "$last" ] && [ -z "$(git diff --name-only "$last" HEAD -- ':(top)mobile' ':(top).github/workflows/mobile.yml' ':(top,exclude)mobile/docs' ':(top,exclude)mobile/fastlane' ':(top,exclude)mobile/app/src/test' ':(top,exclude,glob)mobile/**/*.md')" ]; then
             echo "自 $last 以来 App 没有变化，不发布"
@@ -86,22 +93,40 @@ jobs:
         if: env.PUBLISH == 'true'
         run: |
           count=$(git rev-list --count HEAD)
-          echo "VERSION=1.0.$count" >> "$GITHUB_ENV"
-          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/JeekMusic-1.0.$count.apk"
+          echo "VERSION=$count" >> "$GITHUB_ENV"
+          echo "DISPLAY_VERSION=v$count" >> "$GITHUB_ENV"
+          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/JeekMusic-android.apk"
           # 更新说明：上一个版本之后改动了 mobile/ 的提交标题
-          last=$(git describe --tags --abbrev=0 --match 'v*' HEAD^ 2>/dev/null || true)
-          if [ -n "$last" ]; then range="$last..HEAD"; else range="-1"; fi
+          last="${LAST_RELEASE_COMMIT:-}"
+          if [ -z "$last" ] || ! git cat-file -e "${last}^{commit}" 2>/dev/null; then
+            last=$(git describe --tags --abbrev=0 --match 'v*' HEAD^ 2>/dev/null || true)
+          fi
+          if [ -n "$last" ] && [ "$last" != "${{ github.sha }}" ]; then range="$last..HEAD"; else range="-1"; fi
           git log --no-merges --pretty='- %s' $range -- . > "$GITHUB_WORKSPACE/release-notes.md"
+          python3 "$GITHUB_WORKSPACE/.github/scripts/write-update-manifest.py" write \
+            --version "$count" \
+            --display-version "v$count" \
+            --tag latest \
+            --file "$GITHUB_WORKSPACE/JeekMusic-android.apk" \
+            --notes-file "$GITHUB_WORKSPACE/release-notes.md" \
+            --commit "${{ github.sha }}" \
+            --output "$GITHUB_WORKSPACE/android-latest.json"
 
       - uses: softprops/action-gh-release@v3
         if: env.PUBLISH == 'true'
         with:
-          tag_name: v${{ env.VERSION }}
-          # A slower older run must never tag whatever main happens to point to at publish time.
-          target_commitish: ${{ github.sha }}
-          name: Jeek Music ${{ env.VERSION }}
-          body_path: release-notes.md
-          files: JeekMusic-${{ env.VERSION }}.apk
+          tag_name: latest
+          name: Jeek Music 最新版
+          body: |
+            本发行版始终保留最新正式版本，不堆积历史版本。
+
+            - **Windows x64 免安装版**：下载 `JeekMusic-desktop-win-x64.zip`，解压到可写目录后运行 `JeekMusic.exe`。
+            - **Android 移动端**：下载 `JeekMusic-android.apk` 安装。
+            - **国内高速镜像（腾讯 CNB）**：<https://cnb.cool/tifish-dev/JeekMusic/-/releases/tag/latest>
+          files: |
+            JeekMusic-android.apk
+            android-latest.json
+          fail_on_unmatched_files: true
           make_latest: true
 
       - name: Sync release to CNB
@@ -114,8 +139,10 @@ jobs:
         run: |
           python3 .github/scripts/sync-cnb-release.py \
             --skip-if-no-token \
-            --tag "v${{ env.VERSION }}" \
-            --name "Jeek Music ${{ env.VERSION }}" \
-            --body-file release-notes.md \
+            --skip-metadata-if-exists \
+            --tag latest \
+            --name "Jeek Music 最新版" \
+            --body "本发行版始终保留最新正式版本，不堆积历史版本。Windows 桌面端下载 JeekMusic-desktop-win-x64.zip，Android 移动端下载 JeekMusic-android.apk。" \
             --make-latest true \
-            --file "JeekMusic-${{ env.VERSION }}.apk"
+            --file "JeekMusic-android.apk" \
+            --file "android-latest.json"

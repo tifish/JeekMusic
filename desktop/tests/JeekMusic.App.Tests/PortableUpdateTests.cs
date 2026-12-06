@@ -1,62 +1,273 @@
+using System.IO.Compression;
 using System.Net;
 using System.Net.Http;
+using System.Security.Cryptography;
+using JeekMusic.Settings;
 using JeekMusic.Update;
+using JeekTools.Update;
 
 namespace JeekMusic.App.Tests;
 
 public sealed class PortableUpdateTests
 {
-    [Fact]
-    public async Task SelectsNewestPublishedDesktopZipByNumericVersion()
-    {
-        using var handler = new ReleaseHandler();
-        using var http = new HttpClient(handler);
-        var update = Assert.IsType<UpdateInfo>(await UpdateService.FindReleaseAsync(http, currentVersion: 9));
-        Assert.Equal("desktop-v1.0.11", update.Tag);
-        Assert.Equal("1.0.11", update.VersionName);
-        Assert.Equal(42, update.Size);
-        Assert.Equal(new string('a', 64), update.Sha256);
-        Assert.Equal(new[] { "git/matching-refs/tags/desktop-v1.0.", "releases/tags/desktop-v1.0.14",
-            "releases/tags/desktop-v1.0.13", "releases/tags/desktop-v1.0.12", "releases/tags/desktop-v1.0.11" }, handler.Requests);
+    static IReadOnlyList<UpdateSource> TestSources =>
+        UpdateSources.ForGitHubAndCnb("tifish/JeekMusic", "tifish-dev/JeekMusic", "latest", "desktop-latest.json", "JeekMusic-desktop-win-x64.zip");
 
-        handler.Requests.Clear();
-        Assert.Null(await UpdateService.FindReleaseAsync(http, currentVersion: 14));
-        Assert.Single(handler.Requests);
+    [Fact]
+    public void UpdateSourcesGeneratesFixedCnbAndGitHubUrls()
+    {
+        var sources = TestSources;
+        Assert.Equal(2, sources.Count);
+        Assert.Equal("CNB", sources[0].Name);
+        Assert.Equal("https://cnb.cool/tifish-dev/JeekMusic/-/releases/download/latest/desktop-latest.json", sources[0].ManifestUrl);
+        Assert.Equal("https://cnb.cool/tifish-dev/JeekMusic/-/releases/download/latest/JeekMusic-desktop-win-x64.zip", sources[0].PackageUrl);
+        Assert.Equal("GitHub", sources[1].Name);
+        Assert.Equal("https://github.com/tifish/JeekMusic/releases/download/latest/desktop-latest.json", sources[1].ManifestUrl);
+        Assert.Equal("https://github.com/tifish/JeekMusic/releases/download/latest/JeekMusic-desktop-win-x64.zip", sources[1].PackageUrl);
     }
 
-    sealed class ReleaseHandler : HttpMessageHandler
+    [Fact]
+    public async Task ManifestClientRacesSourcesAndPrefersNewerVersionWithinGraceWindow()
     {
-        public List<string> Requests { get; } = [];
-
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        var handler = new StubHandler(async (req, ct) =>
         {
-            var path = request.RequestUri!.AbsolutePath["/repos/tifish/JeekMusic/".Length..];
-            Requests.Add(path);
-            var json = path switch
+            if (req.RequestUri!.Host == "cnb.cool")
             {
-                "git/matching-refs/tags/desktop-v1.0." => """
-                    [{"ref":"refs/tags/desktop-v1.0.10"},{"ref":"refs/tags/desktop-v1.0.11"},
-                     {"ref":"refs/tags/v1.0.900"},{"ref":"refs/tags/desktop-v1.0.14"},
-                     {"ref":"refs/tags/desktop-v1.0.13"},{"ref":"refs/tags/desktop-v1.0.12"},
-                     {"ref":"refs/tags/desktop-v1.0.99-preview"}]
-                    """,
-                "releases/tags/desktop-v1.0.14" => null,
-                "releases/tags/desktop-v1.0.13" => """{"draft":false,"prerelease":true,"assets":[]}""",
-                "releases/tags/desktop-v1.0.12" => """
-                    {"draft":false,"prerelease":false,"assets":[{"name":"sources.zip","state":"uploaded"},
-                     {"name":"JeekMusic-desktop-1.0.12-win-x64.zip","state":"starter"}]}
-                    """,
-                "releases/tags/desktop-v1.0.11" => $$"""
-                    {"draft":false,"prerelease":false,"body":"Changes","assets":[
-                     {"name":"JeekMusic-desktop-1.0.11-win-x64.zip","state":"uploaded","size":42,
-                      "browser_download_url":"https://github.com/tifish/JeekMusic/releases/download/desktop-v1.0.11/JeekMusic-desktop-1.0.11-win-x64.zip",
-                      "digest":"sha256:{{new string('a', 64)}}" }]}
-                    """,
-                _ => throw new InvalidOperationException("Unexpected request: " + path)
+                return JsonOk("""{"version":305,"displayVersion":"v305","tag":"latest","file":"JeekMusic-desktop-win-x64.zip","size":123,"sha256":"sha256:aaaa","notes":"CNB old"}""");
+            }
+
+            await Task.Delay(30, ct);
+            return JsonOk("""{"version":306,"displayVersion":"v306","tag":"latest","file":"JeekMusic-desktop-win-x64.zip","size":456,"sha256":"bbbb","notes":"GitHub fresh"}""");
+        });
+
+        var (manifest, source) = await ManifestClient.FetchLatestAsync(
+            TestSources,
+            () => new HttpClient(handler, disposeHandler: false),
+            "Test/1",
+            TimeSpan.FromSeconds(5),
+            TimeSpan.FromMilliseconds(300));
+
+        Assert.Equal("GitHub", source.Name);
+        Assert.Equal(306, manifest.Version);
+        Assert.Equal("v306", manifest.DisplayVersion);
+        Assert.Equal("bbbb", manifest.Sha256);
+        Assert.Equal("GitHub fresh", manifest.Notes);
+    }
+
+    [Fact]
+    public async Task ManifestClientFallsBackWhenOneSourceFails()
+    {
+        var handler = new StubHandler((req, _) =>
+        {
+            if (req.RequestUri!.Host == "github.com")
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+
+            return Task.FromResult(JsonOk("""{"version":310,"file":"JeekMusic-desktop-win-x64.zip","size":10,"notes":"ok"}"""));
+        });
+
+        var (manifest, source) = await ManifestClient.FetchLatestAsync(
+            TestSources,
+            () => new HttpClient(handler, disposeHandler: false),
+            "Test/1",
+            TimeSpan.FromSeconds(5),
+            TimeSpan.FromMilliseconds(100));
+
+        Assert.Equal("CNB", source.Name);
+        Assert.Equal(310, manifest.Version);
+        Assert.Equal("310", manifest.DisplayVersion);
+    }
+
+    [Fact]
+    public async Task AppUpdateClientSkipsDevBuildsUnlessAllowed()
+    {
+        var handler = new StubHandler((_, _) =>
+            Task.FromResult(JsonOk("""{"version":305,"displayVersion":"v305","tag":"latest","file":"JeekMusic-desktop-win-x64.zip","size":10,"notes":"n"}""")));
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "jeek-update-dev-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var client = new AppUpdateClient(new UpdateOptions
+            {
+                Sources = TestSources,
+                AppExeName = "JeekMusic.exe",
+                StagingRoot = tempDir,
+                CurrentVersion = 0,
+            }, () => new HttpClient(handler, disposeHandler: false));
+
+            Assert.True(client.IsDevVersion);
+            Assert.Null(await client.CheckAsync(allowDevCheck: false));
+            var manual = await client.CheckAsync(allowDevCheck: true);
+            Assert.NotNull(manual);
+            Assert.Equal(305, manual.Manifest.Version);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task SourceSpeedSelectorPicksFasterSourceAndCachesPreference()
+    {
+        var payload = new byte[128 * 1024];
+        Random.Shared.NextBytes(payload);
+        var cachePath = Path.Combine(Path.GetTempPath(), "jeek-update-cache-" + Guid.NewGuid().ToString("N"), "source.json");
+
+        try
+        {
+            var probeCount = 0;
+            var handler = new StubHandler(async (req, ct) =>
+            {
+                Interlocked.Increment(ref probeCount);
+                if (req.RequestUri!.Host == "cnb.cool")
+                    await Task.Delay(120, ct);
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(payload) };
+            });
+
+            var selector = new SourceSpeedSelector(
+                () => new HttpClient(handler, disposeHandler: false),
+                "Test/1",
+                cachePath: cachePath,
+                probeTimeout: TimeSpan.FromSeconds(3),
+                probeBytes: 128 * 1024,
+                minUsefulBytes: 32 * 1024);
+
+            var ordered = await selector.OrderSourcesAsync(TestSources);
+            Assert.Equal("GitHub", ordered[0].Name);
+            Assert.Equal("GitHub", selector.GetPreferredSourceName());
+            Assert.True(File.Exists(cachePath));
+
+            // Fresh instance loads persisted preference and skips probing.
+            var beforeSecond = probeCount;
+            var reloaded = new SourceSpeedSelector(
+                () => new HttpClient(handler, disposeHandler: false),
+                "Test/1",
+                cachePath: cachePath);
+            var ordered2 = await reloaded.OrderSourcesAsync(TestSources);
+            Assert.Equal("GitHub", ordered2[0].Name);
+            Assert.Equal(beforeSecond, probeCount);
+        }
+        finally
+        {
+            var dir = Path.GetDirectoryName(cachePath)!;
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task PackageDownloaderFallsBackOnSha256MismatchAndExtractsValidZip()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "jeek-update-dl-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var goodZip = CreateSampleZipBytes("JeekMusic/JeekMusic.exe", "new-binary");
+            var badZip = CreateSampleZipBytes("JeekMusic/JeekMusic.exe", "corrupted!");
+            var expectedSha = Convert.ToHexStringLower(SHA256.HashData(goodZip));
+
+            var cachePath = Path.Combine(tempDir, "preferred.json");
+            var options = new UpdateOptions
+            {
+                Sources = TestSources,
+                AppExeName = "JeekMusic.exe",
+                StagingRoot = Path.Combine(tempDir, "stage"),
+                CurrentVersion = 300,
+                PreferredSourceCachePath = cachePath,
+                ProbeBytes = 64 * 1024,
+                ProbeMinUsefulBytes = 1024,
             };
-            return Task.FromResult(json is null
-                ? new HttpResponseMessage(HttpStatusCode.NotFound)
-                : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) });
+
+            // Pre-seed CNB as preferred, then serve corrupted zip from CNB and valid zip from GitHub.
+            var handler = new StubHandler((req, _) =>
+            {
+                var bytes = req.RequestUri!.Host == "cnb.cool" ? badZip : goodZip;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) });
+            });
+
+            var selector = new SourceSpeedSelector(() => new HttpClient(handler, disposeHandler: false), "Test/1", cachePath);
+            selector.RememberPreferred("CNB");
+            var downloader = new PackageDownloader(options, selector, () => new HttpClient(handler, disposeHandler: false));
+
+            var manifest = new ReleaseManifest(306, "v306", "latest", "JeekMusic-desktop-win-x64.zip", goodZip.Length, expectedSha, "notes");
+            var (exePath, winner) = await downloader.DownloadAndStageAsync(manifest, TestSources);
+
+            Assert.Equal("GitHub", winner.Name);
+            Assert.Equal("GitHub", selector.GetPreferredSourceName());
+            Assert.True(File.Exists(exePath));
+            Assert.Equal("new-binary", await File.ReadAllTextAsync(exePath));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void SelfUpdateApplierCopiesPayloadAndPreservesUserData()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "jeek-update-apply-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var source = Path.Combine(tempDir, "new");
+            var target = Path.Combine(tempDir, "app");
+            Directory.CreateDirectory(Path.Combine(source, "data"));
+            Directory.CreateDirectory(Path.Combine(target, "data"));
+
+            File.WriteAllText(Path.Combine(source, "JeekMusic.exe"), "new-exe");
+            File.WriteAllText(Path.Combine(source, "portable.json"), "{}");
+            File.WriteAllText(Path.Combine(source, "data", "settings.json"), "overwrite-attempt");
+
+            File.WriteAllText(Path.Combine(target, "JeekMusic.exe"), "old-exe");
+            File.WriteAllText(Path.Combine(target, "data", "settings.json"), "user-settings");
+
+            var exit = SelfUpdateApplier.ApplyUpdate(
+                sourceDir: source,
+                targetAppDir: target,
+                waitProcessId: null,
+                isPayloadFile: rel => Updater.IsPayloadFile(rel, portableTarget: false),
+                targetExeName: "JeekMusic.exe",
+                launchUpdatedExe: false);
+
+            Assert.Equal(0, exit);
+            Assert.Equal("new-exe", File.ReadAllText(Path.Combine(target, "JeekMusic.exe")));
+            Assert.Equal("user-settings", File.ReadAllText(Path.Combine(target, "data", "settings.json")));
+            Assert.False(File.Exists(Path.Combine(target, "portable.json")));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task UpdateServiceRespectsSkippedVersionOnAutoCheck()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "jeek-update-svc-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var settings = new SettingsStore(Path.Combine(tempDir, "settings.json"));
+            var handler = new StubHandler((_, _) =>
+                Task.FromResult(JsonOk("""{"version":312,"displayVersion":"v312","tag":"latest","file":"JeekMusic-desktop-win-x64.zip","size":10,"notes":"hi"}""")));
+
+            var client = new AppUpdateClient(new UpdateOptions
+            {
+                Sources = TestSources,
+                AppExeName = "JeekMusic.exe",
+                StagingRoot = Path.Combine(tempDir, "stage"),
+                CurrentVersion = 300,
+            }, () => new HttpClient(handler, disposeHandler: false));
+
+            var service = new UpdateService(settings, client);
+            var info = await service.CheckAsync(manual: false);
+            Assert.NotNull(info);
+            Assert.Equal(312, info.Version);
+
+            service.Skip(info);
+            Assert.Null(await service.CheckAsync(manual: false));
+            Assert.NotNull(await service.CheckAsync(manual: true));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
         }
     }
 
@@ -77,5 +288,26 @@ public sealed class PortableUpdateTests
         Assert.False(Updater.IsPayloadFile("portable.json", portableTarget: false));
         Assert.False(Updater.IsPayloadFile("data/settings.json", portableTarget: false));
         Assert.True(Updater.IsPayloadFile("JeekMusic.exe", portableTarget: false));
+    }
+
+    static byte[] CreateSampleZipBytes(string entryPath, string content)
+    {
+        using var ms = new MemoryStream();
+        using (var archive = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            var entry = archive.CreateEntry(entryPath);
+            using var writer = new StreamWriter(entry.Open());
+            writer.Write(content);
+        }
+        return ms.ToArray();
+    }
+
+    static HttpResponseMessage JsonOk(string json) =>
+        new(HttpStatusCode.OK) { Content = new StringContent(json) };
+
+    sealed class StubHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            respond(request, cancellationToken);
     }
 }

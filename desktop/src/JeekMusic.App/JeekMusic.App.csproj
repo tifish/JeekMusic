@@ -15,8 +15,8 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <IsAotCompatible>true</IsAotCompatible>
-    <!-- 版本号 = Git 提交数，由 CI 通过 -p:JeekVersion=1.0.N 传入 -->
-    <JeekVersion Condition="'$(JeekVersion)' == ''">1.0.0</JeekVersion>
+    <!-- 版本号 = Git 提交数（放 Major 段，开发版为 0），由 CI 通过 -p:JeekVersion=N.0.0 传入 -->
+    <JeekVersion Condition="'$(JeekVersion)' == ''">0.0.0</JeekVersion>
     <Version>$(JeekVersion)</Version>
   </PropertyGroup>
 
@@ -65,6 +65,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\JeekMusic.Core\JeekMusic.Core.csproj" />
+    <ProjectReference Include="..\..\..\JeekTools.NET\Update\JeekTools.Update.csproj" />
   </ItemGroup>
 
   <ItemGroup>

@@ -3,19 +3,22 @@ package com.tinyfish.jeekmusic.update
 import android.util.Log
 import com.tinyfish.jeekmusic.BuildConfig
 import com.tinyfish.jeekmusic.data.settings.SettingsRepository
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -23,15 +26,17 @@ import java.net.URL
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** GitHub Releases 上的一个版本。 */
+/** 固定下载源（CNB 或 GitHub）上的一个版本。 */
 data class UpdateInfo(
     val versionCode: Int,
     val versionName: String,
     val notes: String,
     val apkUrl: String,
     val sizeBytes: Long,
-    /** GitHub 给出的 SHA-256（十六进制）；没有时不校验。 */
+    /** 清单给出的 SHA-256（十六进制）；没有时不校验。 */
     val sha256: String?,
+    /** 备选下载源（如 CNB 失败时自动回退 GitHub，或反之）。 */
+    val fallbackApkUrls: List<String> = emptyList(),
 )
 
 sealed interface UpdateState {
@@ -47,10 +52,11 @@ sealed interface UpdateState {
 enum class CheckResult { UPDATE_AVAILABLE, UP_TO_DATE, FAILED }
 
 /**
- * 从 GitHub Releases 自动更新（需求 U-6，docs/design.md §13.2）：
+ * 从 CNB + GitHub 固定 latest Release 的 android-latest.json 自动更新：
  * - 每天最多自动检查一次（设置里可以关闭），也可以在设置里手动检查
- * - 版本号是 Git 提交数：标签为 v1.0.<versionCode>，比当前的 versionCode 大就是新版本
- * - 下载 APK 后用 PackageInstaller 安装；签名必须和已安装的一致，否则系统会拒绝
+ * - 版本号是单一递增整数（Git 提交数），与展示名解耦
+ * - 并行请求 CNB 和 GitHub 清单；下载 APK 时测速择优并自动回退
+ * - 下载后校验大小、SHA-256 与签名，用 PackageInstaller 安装
  */
 @Singleton
 class AppUpdater @Inject constructor(
@@ -178,27 +184,12 @@ class AppUpdater @Inject constructor(
         .put("versionCode", downloads.status.value.versionCode).put("ready", downloads.status.value.ready)
         .put("progress", downloads.status.value.progress ?: JSONObject.NULL))
 
-    private suspend fun fetchLatest(): UpdateInfo? = withContext(Dispatchers.IO) {
-        val json = JSONObject(get(LATEST_URL))
-        val tag = json.getString("tag_name")
-        val versionCode = VERSION_CODE.find(tag)?.value?.toIntOrNull() ?: return@withContext null
-        val assets = json.getJSONArray("assets")
-        val apk = (0 until assets.length()).map { assets.getJSONObject(it) }.firstOrNull { it.getString("name").endsWith(".apk") }
-            ?: return@withContext null
-        UpdateInfo(
-            versionCode = versionCode,
-            versionName = tag.removePrefix("v"),
-            notes = json.optString("body").trim(),
-            apkUrl = apk.getString("browser_download_url"),
-            sizeBytes = apk.optLong("size"),
-            sha256 = apk.optString("digest").takeIf { it.startsWith("sha256:") }?.removePrefix("sha256:"),
-        )
-    }
+    private suspend fun fetchLatest(): UpdateInfo? = fetchLatestFromSources(SOURCES, ::get)
 
     private fun get(url: String): String {
         val connection = open(url)
         try {
-            connection.setRequestProperty("Accept", "application/vnd.github+json")
+            connection.setRequestProperty("Accept", "application/json")
             if (connection.responseCode !in 200..299) error("HTTP ${connection.responseCode}")
             return connection.inputStream.bufferedReader().use { it.readText() }
         } finally {
@@ -212,12 +203,89 @@ class AppUpdater @Inject constructor(
         setRequestProperty("User-Agent", "JeekMusic/${BuildConfig.VERSION_NAME} (https://github.com/tifish/JeekMusic)")
     }
 
-    private companion object {
+    internal data class ReleaseSource(val name: String, val manifestUrl: String, val apkUrl: String)
+
+    internal companion object {
         const val TAG = "AppUpdater"
-        const val LATEST_URL = "https://api.github.com/repos/tifish/JeekMusic/releases/latest"
+        const val RELEASE_TAG = "latest"
+        const val MANIFEST_FILE = "android-latest.json"
+        const val APK_FILE = "JeekMusic-android.apk"
+        const val CNB_MANIFEST_URL = "https://cnb.cool/tifish-dev/JeekMusic/-/releases/download/$RELEASE_TAG/$MANIFEST_FILE"
+        const val CNB_APK_URL = "https://cnb.cool/tifish-dev/JeekMusic/-/releases/download/$RELEASE_TAG/$APK_FILE"
+        const val GITHUB_MANIFEST_URL = "https://github.com/tifish/JeekMusic/releases/download/$RELEASE_TAG/$MANIFEST_FILE"
+        const val GITHUB_APK_URL = "https://github.com/tifish/JeekMusic/releases/download/$RELEASE_TAG/$APK_FILE"
+        val SOURCES = listOf(
+            ReleaseSource("CNB", CNB_MANIFEST_URL, CNB_APK_URL),
+            ReleaseSource("GitHub", GITHUB_MANIFEST_URL, GITHUB_APK_URL),
+        )
         const val CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000L
         const val RETRY_INTERVAL_MS = 5 * 60 * 1000L
-        const val TIMEOUT_MS = 15_000
-        val VERSION_CODE = Regex("""\d+$""")
+        const val TIMEOUT_MS = 5_000
+        const val NEWER_GRACE_MS = 400L
+
+        internal fun parseManifest(jsonText: String, primaryApkUrl: String, fallbackApkUrls: List<String>): UpdateInfo? {
+            val json = JSONObject(jsonText)
+            val versionCode = json.optInt("version", 0)
+            if (versionCode <= 0) return null
+            val displayVersion = json.optString("displayVersion").trim().ifEmpty { "v$versionCode" }
+            val notes = json.optString("notes").trim()
+            val size = json.optLong("size", 0L)
+            val rawSha = json.optString("sha256").trim().removePrefix("sha256:").trim()
+            return UpdateInfo(
+                versionCode = versionCode,
+                versionName = displayVersion,
+                notes = notes,
+                apkUrl = primaryApkUrl,
+                sizeBytes = size,
+                sha256 = rawSha.ifEmpty { null },
+                fallbackApkUrls = fallbackApkUrls,
+            )
+        }
+
+        internal suspend fun fetchLatestFromSources(
+            sources: List<ReleaseSource>,
+            fetcher: (String) -> String,
+            graceMs: Long = NEWER_GRACE_MS,
+        ): UpdateInfo? = withContext(Dispatchers.IO) {
+            coroutineScope {
+                val pending = sources.map { source ->
+                    source to async {
+                        runCatching {
+                            val others = sources.filter { it != source }.map { it.apkUrl }
+                            parseManifest(fetcher(source.manifestUrl), source.apkUrl, others)
+                        }.getOrNull()
+                    }
+                }.toMutableList()
+
+                var best: UpdateInfo? = null
+                var graceJob: Job? = null
+                try {
+                    while (pending.isNotEmpty()) {
+                        val winner = select<Pair<ReleaseSource, UpdateInfo?>?> {
+                            for (entry in pending) {
+                                entry.second.onAwait { info ->
+                                    pending.remove(entry)
+                                    entry.first to info
+                                }
+                            }
+                            graceJob?.onJoin { null }
+                        } ?: break
+
+                        val info = winner.second
+                        if (info != null) {
+                            if (best == null || info.versionCode > best.versionCode) best = info
+                            if (graceJob == null && pending.isNotEmpty()) {
+                                if (graceMs <= 0L) break
+                                graceJob = launch { delay(graceMs) }
+                            }
+                        }
+                    }
+                } finally {
+                    graceJob?.cancel()
+                    pending.forEach { it.second.cancel() }
+                }
+                best
+            }
+        }
     }
 }

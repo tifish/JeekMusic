@@ -295,13 +295,18 @@ class UpdateInstaller @Inject constructor(@param:ApplicationContext private val 
     }
 
     private fun saveInfo(info: UpdateInfo) {
+        val fallbacks = JSONArray().apply { info.fallbackApkUrls.forEach(::put) }
         record.put("info", JSONObject().put("versionCode", info.versionCode).put("versionName", info.versionName)
-            .put("notes", info.notes).put("apkUrl", info.apkUrl).put("sizeBytes", info.sizeBytes).put("sha256", info.sha256))
+            .put("notes", info.notes).put("apkUrl", info.apkUrl).put("sizeBytes", info.sizeBytes)
+            .put("sha256", info.sha256).put("fallbackApkUrls", fallbacks))
     }
 
     private fun readInfo(): UpdateInfo? = runCatching { record.optJSONObject("info")?.let {
+        val fallbacks = it.optJSONArray("fallbackApkUrls")?.let { arr ->
+            (0 until arr.length()).mapNotNull { idx -> arr.optString(idx).takeIf(String::isNotBlank) }
+        } ?: emptyList()
         UpdateInfo(it.getInt("versionCode"), it.getString("versionName"), it.getString("notes"),
-            it.getString("apkUrl"), it.getLong("sizeBytes"), it.optString("sha256").takeIf(String::isNotBlank))
+            it.getString("apkUrl"), it.getLong("sizeBytes"), it.optString("sha256").takeIf(String::isNotBlank), fallbacks)
     } }.getOrNull()
 
     private fun installedVersion(): Long {

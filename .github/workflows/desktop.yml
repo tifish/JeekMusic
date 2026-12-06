@@ -1,8 +1,8 @@
 name: Desktop
 
 # 桌面端（desktop/，Windows）。每次推送到 main 且改动了 desktop/ 或 shared/：单元测试、Native AOT 发布、打包 zip，
-# 发布到 GitHub Releases（标签 desktop-v1.0.<Git 提交数>）。桌面端的程序内更新从这里下载新版本（desktop/docs/design.md §15）。
-# **不能成为 latest**：移动端的应用内更新取的是 releases/latest（mobile/docs/design.md §13.2）。
+# 覆盖发布到固定标签 latest（含 JeekMusic-desktop-win-x64.zip 与 desktop-latest.json）并同步到腾讯 CNB 镜像，不堆积历史版本。
+# 版本号 = Git 提交数（放 AssemblyVersion.Major，开发版为 0）。
 # Pull Request 只构建和测试，不发布。
 on:
   push:
@@ -52,7 +52,8 @@ jobs:
       - name: Version
         run: |
           count=$(git rev-list --count HEAD)
-          echo "VERSION=1.0.$count" >> "$GITHUB_ENV"
+          echo "VERSION=$count" >> "$GITHUB_ENV"
+          echo "DISPLAY_VERSION=v$count" >> "$GITHUB_ENV"
 
       # 发布必须携带自编译的 LGPL 内核；下载或校验失败时停止构建。
       - name: libmpv (LGPL)
@@ -74,7 +75,7 @@ jobs:
           # ILCompiler 链接时要用 vswhere 找 MSVC
           export PATH="$PATH:/c/Program Files (x86)/Microsoft Visual Studio/Installer"
           dotnet publish desktop/src/JeekMusic.App/JeekMusic.App.csproj -c Release -r win-x64 \
-            -p:JeekVersion=$VERSION -o publish/JeekMusic
+            -p:JeekVersion=${{ env.VERSION }}.0.0 -o publish/JeekMusic
           assets=$(dotnet msbuild desktop/src/JeekMusic.App/JeekMusic.App.csproj -nologo \
             -p:_IsPublishing=true -p:Configuration=Release -p:RuntimeIdentifier=win-x64 -getProperty:ProjectAssetsFile | tr -d '\r')
           python desktop/tools/collect-licenses.py publish/JeekMusic --assets "$assets"
@@ -103,36 +104,54 @@ jobs:
         run: |
           cp LICENSE publish/JeekMusic/LICENSE.txt
           cd publish
-          7z a -tzip "../JeekMusic-desktop-$VERSION-win-x64.zip" JeekMusic > /dev/null
+          7z a -tzip "../JeekMusic-desktop-win-x64.zip" JeekMusic > /dev/null
           cd ..
-          python desktop/tools/test-windows-package.py "JeekMusic-desktop-$VERSION-win-x64.zip"
+          python desktop/tools/test-windows-package.py "JeekMusic-desktop-win-x64.zip"
           ls -la *.zip
 
       - uses: actions/upload-artifact@v7
         with:
           name: JeekMusic-desktop
-          path: JeekMusic-desktop-*.zip
+          path: JeekMusic-desktop-win-x64.zip
 
-      - name: Release notes
+      - name: Release notes and manifest
         if: env.PUBLISH == 'true'
         run: |
-          # 上一个桌面端版本之后改动了 desktop/ 或 shared/ 的提交标题
-          last=$(git describe --tags --abbrev=0 --match 'desktop-v*' --exclude "desktop-v$VERSION" HEAD 2>/dev/null || true)
-          if [ -n "$last" ]; then range="$last..HEAD"; else range="-20"; fi
-          printf 'Windows x64 免安装版。下载 ZIP 并解压到可写目录，运行 `JeekMusic.exe`。已有客户端可在“设置 → 关于”检查更新。\n\n' > release-notes.md
-          git log --no-merges --pretty='- %s' $range -- desktop shared .github/workflows/desktop.yml >> release-notes.md
-
+          # 优先从线上固定 desktop-latest.json 读取上次发布的提交，不存在时回退到旧标签或最近 20 条
+          last=$(python .github/scripts/write-update-manifest.py read-commit \
+            --url "https://github.com/tifish/JeekMusic/releases/download/latest/desktop-latest.json" \
+            --url "https://cnb.cool/tifish-dev/JeekMusic/-/releases/download/latest/desktop-latest.json" || true)
+          if [ -z "$last" ] || ! git cat-file -e "${last}^{commit}" 2>/dev/null; then
+            last=$(git describe --tags --abbrev=0 --match 'desktop-v*' HEAD 2>/dev/null || true)
+          fi
+          if [ -n "$last" ] && [ "$last" != "${{ github.sha }}" ]; then range="$last..HEAD"; else range="-20"; fi
+          printf 'Windows x64 免安装版（%s）。下载 ZIP 并解压到可写目录，运行 `JeekMusic.exe`。已有客户端可在“设置 → 关于”检查更新。\n\n' "$DISPLAY_VERSION" > release-notes.md
+          git log --no-merges --pretty='- %s' $range -- desktop shared JeekTools.NET .github/workflows/desktop.yml >> release-notes.md
+          python .github/scripts/write-update-manifest.py write \
+            --version "$VERSION" \
+            --display-version "$DISPLAY_VERSION" \
+            --tag latest \
+            --file "JeekMusic-desktop-win-x64.zip" \
+            --notes-file release-notes.md \
+            --commit "${{ github.sha }}" \
+            --output desktop-latest.json
 
       - uses: softprops/action-gh-release@v3
         if: env.PUBLISH == 'true'
         with:
-          tag_name: desktop-v${{ env.VERSION }}
-          target_commitish: ${{ github.sha }}
-          name: Jeek Music 桌面端 ${{ env.VERSION }}
-          body_path: release-notes.md
-          files: JeekMusic-desktop-${{ env.VERSION }}-win-x64.zip
+          tag_name: latest
+          name: Jeek Music 最新版
+          body: |
+            本发行版始终保留最新正式版本，不堆积历史版本。
+
+            - **Windows x64 免安装版**：下载 `JeekMusic-desktop-win-x64.zip`，解压到可写目录后运行 `JeekMusic.exe`。
+            - **Android 移动端**：下载 `JeekMusic-android.apk` 安装。
+            - **国内高速镜像（腾讯 CNB）**：<https://cnb.cool/tifish-dev/JeekMusic/-/releases/tag/latest>
+          files: |
+            JeekMusic-desktop-win-x64.zip
+            desktop-latest.json
           fail_on_unmatched_files: true
-          make_latest: false
+          make_latest: true
 
       - name: Sync release to CNB
         if: env.PUBLISH == 'true'
@@ -143,8 +162,10 @@ jobs:
         run: |
           python .github/scripts/sync-cnb-release.py \
             --skip-if-no-token \
-            --tag "desktop-v${{ env.VERSION }}" \
-            --name "Jeek Music 桌面端 ${{ env.VERSION }}" \
-            --body-file release-notes.md \
-            --make-latest false \
-            --file "JeekMusic-desktop-${{ env.VERSION }}-win-x64.zip"
+            --skip-metadata-if-exists \
+            --tag latest \
+            --name "Jeek Music 最新版" \
+            --body "本发行版始终保留最新正式版本，不堆积历史版本。Windows 桌面端下载 JeekMusic-desktop-win-x64.zip，Android 移动端下载 JeekMusic-android.apk。" \
+            --make-latest true \
+            --file "JeekMusic-desktop-win-x64.zip" \
+            --file "desktop-latest.json"

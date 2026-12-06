@@ -5,6 +5,7 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using JeekMusic.Infrastructure;
 using JeekMusic.UI;
+using JeekTools.Update;
 
 namespace JeekMusic.Update;
 
@@ -58,15 +59,15 @@ public sealed class UpdateFeature : IFeature
         if (choice != 0) return;
         if (!UpdateService.AppDirWritable)
         {
-            await Dialogs.Info(owner, L.T("更新"), L.T("程序所在的文件夹不可写（比如放在了 Program Files 里），请到 GitHub Releases 下载新版本手动替换。"));
+            await Dialogs.Info(owner, L.T("更新"), L.T("程序所在的文件夹不可写（比如放在了 Program Files 里），请到 GitHub 或 CNB 发行版页面下载新版本手动替换。"));
             return;
         }
-        var progressText = new TextBlock { Text = L.T("正在下载…") };
+        var progressText = new TextBlock { Text = L.T("正在测速选择下载源…") };
         var bar = new ProgressBar { Minimum = 0, Maximum = 1, Height = 6, Margin = new Thickness(0, 12, 0, 0) };
         var cancel = new Button { Content = L.T("取消"), HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 16, 0, 0) };
         var w = new Window
         {
-            Title = L.T("更新"), Width = 400, SizeToContent = SizeToContent.Height, CanResize = false, ShowInTaskbar = false,
+            Title = L.T("更新"), Width = 420, SizeToContent = SizeToContent.Height, CanResize = false, ShowInTaskbar = false,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Content = new StackPanel { Margin = new Thickness(20), Children = { progressText, bar, cancel } },
         };
@@ -75,7 +76,13 @@ public sealed class UpdateFeature : IFeature
         _ = w.ShowDialog(owner);
         try
         {
-            var exe = await _service!.DownloadAsync(info, new Progress<double>(p => { bar.Value = p; progressText.Text = L.F($"正在下载… {p:P0}"); }), cts.Token);
+            var (exe, _) = await _service!.DownloadAsync(info, new Progress<UpdateDownloadProgress>(p =>
+            {
+                var fraction = p.TotalBytes is > 0 ? Math.Clamp((double)p.ReceivedBytes / p.TotalBytes.Value, 0, 1) : 0;
+                bar.Value = fraction;
+                var speedText = FormatSpeed(p.BytesPerSecond);
+                progressText.Text = L.F($"正在从 {p.SourceName} 下载… {fraction:P0}（{speedText}）");
+            }), cts.Token);
             w.Close();
             if (await Dialogs.Confirm(owner, L.T("更新"), L.F($"新版本 {info.VersionName} 已下载，现在重新启动完成更新？"), L.T("重新启动"), L.T("稍后")))
             {
@@ -94,6 +101,10 @@ public sealed class UpdateFeature : IFeature
 
     static string Trim(string notes) => notes.Length > 1200 ? notes[..1200] + "…" : notes;
 
+    static string FormatSpeed(double bytesPerSecond) => bytesPerSecond >= 1024 * 1024
+        ? $"{bytesPerSecond / (1024 * 1024):0.1} MB/s"
+        : $"{bytesPerSecond / 1024:0} KB/s";
+
     Control AboutSection(SettingsWindow.SettingsContext c, Shell shell)
     {
         var panel = new StackPanel { Spacing = 6 };
@@ -101,10 +112,11 @@ public sealed class UpdateFeature : IFeature
         panel.Children.Add(new TextBlock { Text = L.F($"Jeek Music 桌面端 {UpdateService.CurrentVersionName}"), FontSize = 16, FontWeight = FontWeight.SemiBold });
         panel.Children.Add(SettingsWindow.Row(SettingsWindow.Action(L.T("检查更新"), () => _ = Check(shell, manual: true, s => status.Text = s)), status));
         panel.Children.Add(SettingsWindow.Toggle(L.T("每天自动检查一次新版本"), c.S.AutoUpdateCheck, v => { c.S.AutoUpdateCheck = v; c.Save("update"); }));
-        panel.Children.Add(SettingsWindow.Note(L.T("检查更新只请求 GitHub 上的版本信息，不发送任何其他数据。除此之外，默认不联网（在线歌词、封面要自己开启）。")));
-        panel.Children.Add(SettingsWindow.SubHeading(L.T("源代码")));
-        var link = SettingsWindow.Action("https://github.com/tifish/JeekMusic", () => Open("https://github.com/tifish/JeekMusic"));
-        panel.Children.Add(link);
+        panel.Children.Add(SettingsWindow.Note(L.T("检查更新只请求版本信息（GitHub / CNB 镜像），不发送任何其他数据。除此之外，默认不联网（在线歌词、封面要自己开启）。")));
+        panel.Children.Add(SettingsWindow.SubHeading(L.T("源代码与下载")));
+        panel.Children.Add(SettingsWindow.Row(
+            SettingsWindow.Action("GitHub", () => Open("https://github.com/tifish/JeekMusic")),
+            SettingsWindow.Action(L.T("国内下载镜像 (CNB)"), () => Open(UpdateService.MirrorReleasesPage))));
         panel.Children.Add(SettingsWindow.SubHeading(L.T("开源许可")));
         panel.Children.Add(SettingsWindow.Note("Jeek Music：MIT\n" +
             L.T("libmpv、FFmpeg：LGPL 2.1+（开发版附带的现成 libmpv 是 GPL）\n") +

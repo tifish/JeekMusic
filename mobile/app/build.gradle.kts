@@ -29,7 +29,7 @@ android {
         targetSdk = 37
         // 版本号 = Git 提交数（CI 需要完整历史：actions/checkout 的 fetch-depth: 0）
         versionCode = gitCommitCount
-        versionName = "1.0.$gitCommitCount"
+        versionName = "v$gitCommitCount"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // 只打包 64 位 ARM（手机）和 x86_64（模拟器）：LiteRT 和 TagLib 的原生库每种架构几 MB，
         // Android 12+ 的手机几乎都是 64 位

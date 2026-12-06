@@ -173,6 +173,7 @@ def ensure_release(
     target_commitish: str,
     make_latest: str,
     prerelease: bool,
+    skip_metadata_if_exists: bool = False,
 ) -> str:
     tag_quoted = urllib.parse.quote(tag, safe="")
     get_url = f"{API_BASE}/{repo}/-/releases/tags/{tag_quoted}"
@@ -180,6 +181,9 @@ def ensure_release(
 
     if status == 200 and isinstance(existing, dict) and existing.get("id"):
         release_id = str(existing["id"])
+        if skip_metadata_if_exists:
+            print(f"CNB release '{tag}' already exists (id={release_id}); keeping existing metadata.")
+            return release_id
         print(f"CNB release '{tag}' already exists (id={release_id}); updating metadata.")
         patch_url = f"{API_BASE}/{repo}/-/releases/{urllib.parse.quote(release_id, safe='')}"
         _api_request(
@@ -198,20 +202,30 @@ def ensure_release(
 
     print(f"Creating CNB release '{tag}' on {repo} (target={target_commitish}, make_latest={make_latest})...")
     create_url = f"{API_BASE}/{repo}/-/releases"
-    _, created = _api_request(
-        "POST",
-        create_url,
-        token,
-        payload={
-            "tag_name": tag,
-            "target_commitish": target_commitish,
-            "name": name,
-            "body": body,
-            "draft": False,
-            "prerelease": prerelease,
-            "make_latest": make_latest,
-        },
-    )
+    try:
+        _, created = _api_request(
+            "POST",
+            create_url,
+            token,
+            payload={
+                "tag_name": tag,
+                "target_commitish": target_commitish,
+                "name": name,
+                "body": body,
+                "draft": False,
+                "prerelease": prerelease,
+                "make_latest": make_latest,
+            },
+        )
+    except CnbApiError as e:
+        if e.status in (400, 409, 422):
+            status2, existing2 = _api_request("GET", get_url, token, allow_404=True)
+            if status2 == 200 and isinstance(existing2, dict) and existing2.get("id"):
+                release_id = str(existing2["id"])
+                print(f"CNB release '{tag}' created concurrently (id={release_id}); reusing it.")
+                return release_id
+        raise
+
     if not isinstance(created, dict) or not created.get("id"):
         raise RuntimeError(f"Unexpected create release response: {created!r}")
     release_id = str(created["id"])
@@ -278,6 +292,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         action="store_true",
         help="Exit 0 with a notice when CNB_TOKEN is unset (useful for forks)",
     )
+    parser.add_argument(
+        "--skip-metadata-if-exists",
+        action="store_true",
+        help="Keep existing release title/body when the fixed release already exists",
+    )
     return parser.parse_args(argv)
 
 
@@ -318,6 +337,7 @@ def main(argv: list[str] | None = None) -> int:
         target_commitish=args.target_commitish,
         make_latest=args.make_latest,
         prerelease=args.prerelease,
+        skip_metadata_if_exists=args.skip_metadata_if_exists,
     )
 
     for file_path in args.files:

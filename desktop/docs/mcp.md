@@ -202,7 +202,7 @@ Windows 客户端内置 MCP 服务，Debug、Release 和 Native AOT 发布包使
 
 ### 桌面版更新检查
 
-`check_update` 接受空对象 `{}`。它通过与“设置 → 关于 → 检查更新”相同的服务查询 GitHub，并记录本次检查时间。返回 `currentVersion`、`releasesPage`、`available` 和 `update`。有新版本时，`update` 包含 `version`、`tag`、`downloadUrl`、字节数 `size`、可空的 `sha256` 和 `notes`。没有可用版本时，`update` 为 `null`。检查可以从开发版和正式版调用，下载和安装由桌面界面确认。
+`check_update` 接受空对象 `{}`。它通过与“设置 → 关于 → 检查更新”相同的服务（基于公共库 `JeekTools.Update`）并行查询 CNB 与 GitHub 固定 `latest` 发行版中的 `desktop-latest.json` 清单，并记录本次检查时间。返回 `currentVersion`、`currentVersionNumber`、`releasesPage`、`mirrorReleasesPage`、`preferredSource`、`available` 和 `update`。有新版本时，`update` 包含 `version`、`versionNumber`、`tag`、`manifestSource`、`downloadUrl`、`sources`（CNB 与 GitHub 直链列表）、字节数 `size`、可空的 `sha256` 和 `notes`。没有可用版本时，`update` 为 `null`。检查可以从开发版和正式版调用，下载和安装由桌面界面确认。
 
 ### 歌名复制快捷键诊断
 

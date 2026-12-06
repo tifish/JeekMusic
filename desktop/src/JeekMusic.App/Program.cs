@@ -18,7 +18,7 @@ static class Program
         // GBK / Big5 / Shift-JIS（乱码修复、.lrc / .cue 编码识别）
         System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
         // 自动更新：新版本以这个参数启动，把自己复制到程序目录（设计 §15.2）
-        if (args.Length >= 3 && args[0] == "--apply-update") return Update.Updater.ApplyUpdate(args[1], args[2]);
+        if (Update.Updater.TryHandleApplyUpdate(args, out var updateExitCode)) return updateExitCode;
         // MCP 子进程只转发标准输入输出，不创建窗口，也不触发单实例窗口激活。
         if (args is ["--mcp"]) return Automation.McpBridge.RunAsync().GetAwaiter().GetResult();
         LifecycleTimings.Mark("startup.mainEntered");

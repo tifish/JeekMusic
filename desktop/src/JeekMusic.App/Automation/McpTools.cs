@@ -33,8 +33,8 @@ public sealed class McpTools
     internal JsonArray Catalog { get; } = BuildCatalog();
 
     internal static JsonArray BuildCatalog() => new(
-        Tool("check_update", "Check CNB and GitHub fixed 'latest' manifests for a newer published Windows x64 ZIP through the same service as Settings (powered by JeekTools.Update). Takes no arguments. Records the check time and ignores skipped versions, like a manual check. Returns current version, release pages, preferred mirror and available package metadata without opening a dialog, downloading or installing.", "", [], openWorld: true),
-        Tool("get_mobile_download", "Resolve the Android APK QR download link through the same service as the desktop Mobile Download button. By default probes Tencent CNB and GitHub fixed 'latest' APK download speeds in parallel, picks the faster mirror, fetches optional android-latest.json metadata, and returns the recommended download URL, per-source speed results, fixed mirror URLs and QR code PNG (base64). Pass probe=false to return fixed mirror URLs and default QR without network requests.", "\"probe\":{\"type\":\"boolean\"}", [], readOnly: true, openWorld: true),
+        Tool("check_update", "Check CNB and GitHub fixed 'latest' manifests for a newer published Windows x64 ZIP through the same service as Settings (powered by JeekTools.Update), and ensure the PC's cached Android companion APK is also synced to the latest release even when the desktop itself has no update. Takes no arguments. Returns current version, release pages, preferred mirror, desktop update metadata, and local Android companionPackage status.", "", [], openWorld: true),
+        Tool("get_mobile_download", "Return the PC-hosted Android APK QR download info used by the desktop Mobile Download dialog (served directly by this PC's LAN service at /download or temporary /d/{token} link). Pass sync=true (default false when probe=false, otherwise syncs if local APK is missing or when sync=true) to check/download the latest Android APK from CNB/GitHub into the PC's local cache before returning serverEnabled, port, bindAddress, downloadUrl, lanUrls, externalUrl, localPackage metadata, and qrPngBase64.", "\"sync\":{\"type\":\"boolean\"},\"probe\":{\"type\":\"boolean\"}", [], readOnly: false, openWorld: true),
         Tool("sync_backups", "List, restore or purge durable backups for one outgoing Windows mappingId. List pages at most 100 retained receipts. Restore/purge requires paused mapping and receipt, checks native directory identity, and reuses conditional file recovery; restore refuses a live file edited since this backup. Purge requires an acknowledged transaction. Never deletes music during unbind. Production and development share this service.", """
         "action":{"type":"string","enum":["list","restore","purge"]},"mappingId":{"type":"string","minLength":32,"maxLength":32},"receipt":{"type":"string","minLength":64,"maxLength":64},"offset":{"type":"integer","minimum":0}
         """, ["action","mappingId"], destructive:true),
@@ -263,6 +263,11 @@ public sealed class McpTools
         {
             McpSession.Validate(a, Catalog.OfType<JsonObject>().Single(t => t["name"]!.GetValue<string>() == name)["inputSchema"]!.AsObject());
             var info = await app.Updates.CheckAsync(manual: true);
+            JeekTools.Update.CompanionSyncResult? companionSync = null;
+            string? companionError = null;
+            try { companionSync = await app.Updates.SyncCompanionApkAsync(); }
+            catch (Exception ex) { companionError = ex.Message; }
+            var localApk = companionSync?.Release ?? app.Updates.CompanionApk.Current();
             JsonArray? sourcesArray = null;
             if (info is not null)
             {
@@ -298,48 +303,71 @@ public sealed class McpTools
                     ["sha256"] = info.Sha256,
                     ["notes"] = info.Notes,
                 },
+                ["companionPackage"] = new JsonObject
+                {
+                    ["available"] = localApk is not null,
+                    ["downloaded"] = companionSync?.Downloaded ?? false,
+                    ["sourceName"] = companionSync?.SourceName,
+                    ["version"] = localApk?.VersionName,
+                    ["versionCode"] = localApk?.VersionCode,
+                    ["size"] = localApk?.Size,
+                    ["sha256"] = localApk?.Sha256,
+                    ["error"] = companionError,
+                },
             };
         }
         if (name == "get_mobile_download")
         {
             McpSession.Validate(a, Catalog.OfType<JsonObject>().Single(t => t["name"]!.GetValue<string>() == name)["inputSchema"]!.AsObject());
-            var probe = a["probe"]?.GetValue<bool>() ?? true;
-            var resolved = await app.Updates.MobileDownload.ResolveAsync(progress: null, probe: probe);
-            var probesArray = new JsonArray();
-            foreach (var p in resolved.Probes)
+            var explicitSync = a["sync"]?.GetValue<bool>();
+            var probe = a["probe"]?.GetValue<bool>();
+            var shouldSync = explicitSync ?? (probe ?? (app.Updates.CompanionApk.Current() is null));
+            JeekTools.Update.CompanionSyncResult? synced = null;
+            string? syncError = null;
+            if (shouldSync)
             {
-                probesArray.Add((JsonNode)new JsonObject
-                {
-                    ["source"] = p.SourceName,
-                    ["state"] = p.State,
-                    ["ok"] = p.Ok,
-                    ["bytesPerSecond"] = Math.Round(p.BytesPerSecond, 1),
-                    ["bytes"] = p.Bytes,
-                    ["timedOut"] = p.TimedOut,
-                    ["error"] = p.Error,
-                });
+                try { synced = await app.Updates.SyncCompanionApkAsync(); }
+                catch (Exception ex) { syncError = ex.Message; }
             }
-            var sourcesArray = new JsonArray();
-            foreach (var src in resolved.Sources)
-            {
-                sourcesArray.Add((JsonNode)new JsonObject
-                {
-                    ["name"] = src.Name,
-                    ["manifestUrl"] = src.ManifestUrl,
-                    ["packageUrl"] = src.PackageUrl,
-                });
-            }
+
+            var current = synced?.Release ?? app.Updates.CompanionApk.Current();
+            var links = app.LanSync.CreateDownloadLinks();
+            var lanUrlsArray = new JsonArray();
+            foreach (var u in links.LanUrls) lanUrlsArray.Add((JsonNode?)JsonValue.Create(u));
+
+            var downloadUrl = links.PreferredUrl;
+            string? qrBase64 = downloadUrl is { Length: > 0 }
+                ? Convert.ToBase64String(JeekTools.Update.CompanionDownloadResolver.EncodeQrPng(downloadUrl))
+                : null;
+
             return new JsonObject
             {
-                ["recommendedSource"] = resolved.Recommended.Name,
-                ["anyReachable"] = resolved.AnyReachable,
-                ["downloadUrl"] = resolved.Recommended.PackageUrl,
-                ["version"] = resolved.Manifest?.DisplayVersion,
-                ["versionNumber"] = resolved.Manifest?.Version,
-                ["size"] = resolved.Manifest?.Size,
-                ["probes"] = probesArray,
-                ["sources"] = sourcesArray,
-                ["qrPngBase64"] = Convert.ToBase64String(resolved.EncodeRecommendedQrPng()),
+                ["mode"] = "pc_server",
+                ["serverEnabled"] = app.LanSync.Port != 0,
+                ["port"] = app.LanSync.Port,
+                ["isLoopbackOnly"] = links.IsLoopbackOnly,
+                ["recommendedSource"] = "PC",
+                ["downloadUrl"] = downloadUrl,
+                ["lanUrls"] = lanUrlsArray,
+                ["externalUrl"] = links.ExternalUrl,
+                ["externalExpiresAt"] = links.ExternalExpiresAt?.ToString("O"),
+                ["version"] = current?.VersionName,
+                ["versionNumber"] = current?.VersionCode,
+                ["size"] = current?.Size,
+                ["sha256"] = current?.Sha256,
+                ["localPackage"] = new JsonObject
+                {
+                    ["available"] = current is not null,
+                    ["downloaded"] = synced?.Downloaded ?? false,
+                    ["sourceName"] = synced?.SourceName,
+                    ["syncing"] = app.Updates.CompanionApk.IsSyncing,
+                    ["versionCode"] = current?.VersionCode,
+                    ["versionName"] = current?.VersionName,
+                    ["size"] = current?.Size,
+                    ["sha256"] = current?.Sha256,
+                    ["error"] = syncError ?? app.Updates.CompanionApk.LastError,
+                },
+                ["qrPngBase64"] = qrBase64,
             };
         }
         if (name != "set_smart_tags") return Call(name, a);

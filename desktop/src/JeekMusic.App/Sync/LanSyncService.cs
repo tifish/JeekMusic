@@ -99,7 +99,13 @@ public sealed partial class LanSyncService : IDisposable
         if (configPath is not null) _configPath = configPath;
         try { _config = JsonNode.Parse(File.ReadAllText(_configPath))!.AsObject(); }
         catch (Exception e) when (e is IOException or System.Text.Json.JsonException) { _config = new(); }
-        _config["bindAddress"] ??= _config["port"] is null ? "127.0.0.1" : "0.0.0.0";
+        if (_config["enabled"] is null)
+        {
+            _config["enabled"] = true;
+            if (_config["port"] is null && (_config["bindAddress"] is null || _config["bindAddress"]!.GetValue<string>() == "127.0.0.1"))
+                _config["bindAddress"] = "0.0.0.0";
+        }
+        _config["bindAddress"] ??= "0.0.0.0";
         _config["roots"] ??= new JsonObject(); _config["devices"] ??= new JsonObject();
         LanPairingPolicy.Normalize(Devices);
         // Keep credentials and generations stable for all existing paired peers.
@@ -351,7 +357,7 @@ public sealed partial class LanSyncService : IDisposable
     void RequireOperation(string device, string? operation)
     {
         _app.GroupSync.RequireGroupAccess(device,operation);
-        if (operation == "capabilities") return;
+        if (operation is "capabilities" or "app_release" or "app_apk_read") return;
         if(operation?.StartsWith("file_",StringComparison.Ordinal)==true) {
             Require(device,"readMusic");
             if(operation is "file_begin" or "file_chunk" or "file_finish" or "file_reuse_audio" or "file_rename")Require(device,"writeFiles");
@@ -419,7 +425,8 @@ public sealed partial class LanSyncService : IDisposable
         {
             ["starting"] = Starting,
             ["externalAddress"] = ExternalAddress, ["externalTransport"] = "tls-tcp", ["externalReachability"] = "not_verified",
-            ["userDataSyncReady"] = Merge is not null, ["firewall"] = _firewall.Status(), ["authorizationPolicy"] = LanPairingPolicy.Mode, ["enabled"] = Port != 0, ["port"] = Port, ["problem"] = Problem, ["protocol"] = 4, ["peerScheduleProtocol"] = 1, ["legacySmallFrames"] = true,["fileSync"]=FileDiagnostics(),["fileWatch"]=WatchDiagnostics(),["manifestCache"]=_manifestCache.Diagnostics(),["stSync"]=StSyncDiagnostics(),
+            ["userDataSyncReady"] = Merge is not null, ["firewall"] = _firewall.Status(), ["authorizationPolicy"] = LanPairingPolicy.Mode, ["enabled"] = Port != 0, ["port"] = Port, ["problem"] = Problem, ["protocol"] = 4, ["appUpdateProtocol"] = 1, ["peerScheduleProtocol"] = 1, ["legacySmallFrames"] = true,["fileSync"]=FileDiagnostics(),["fileWatch"]=WatchDiagnostics(),["manifestCache"]=_manifestCache.Diagnostics(),["stSync"]=StSyncDiagnostics(),
+            ["appPackage"] = AppPackageDiagnostics(),
             ["bindAddress"] = _config["bindAddress"]?.GetValue<string>() ?? "0.0.0.0", ["configuredPort"] = _config["port"]?.GetValue<int>() ?? 39843,
             ["activeConnections"] = _admission.Active, ["unauthenticatedConnections"] = _admission.Pending,
             ["sourceBuckets"] = _admission.SourceCount, ["connectionRejected"] = _admission.Rejected,
@@ -524,16 +531,24 @@ public sealed partial class LanSyncService : IDisposable
             var rawIp = ((IPEndPoint)client.Client.RemoteEndPoint!).Address;
             Stream transport;
             IPAddress clientIp;
+            bool isProxied;
+            byte firstByte;
             using (var proxyDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancel))
             {
                 proxyDeadline.CancelAfter(TimeSpan.FromSeconds(2));
                 using var abort = proxyDeadline.Token.Register(client.Dispose);
-                (clientIp, _, transport) = await ProxyProtocolV2.UnwrapAsync(client.GetStream(), rawIp, proxyDeadline.Token);
+                (clientIp, isProxied, transport) = await ProxyProtocolV2.UnwrapAsync(client.GetStream(), rawIp, proxyDeadline.Token);
+                (firstByte, transport) = await PeekFirstByteAsync(transport, proxyDeadline.Token);
             }
             lease = _admission.Enter(clientIp.ToString(), DateTime.UtcNow);
             _preAdmission.Release();
             preHeld = false;
             if (lease is null) { client.Dispose(); return; }
+            if (firstByte is (byte)'G' or (byte)'H')
+            {
+                await HandleHttpDownloadAsync(client, transport, clientIp, isProxied, cancel);
+                return;
+            }
             await Handle(client, transport, lease, cancel);
         }
         catch (Exception e) when (e is IOException or OperationCanceledException or SocketException or ObjectDisposedException)
@@ -661,11 +676,12 @@ public sealed partial class LanSyncService : IDisposable
         }
         cancel.ThrowIfCancellationRequested();
         var device = Authenticate(a).Device;
-        if (op == "capabilities") { lock (_gate) return new JsonObject { ["protocol"] = 4,["syncGroupProtocol"]=1,["userDataFormat"]=3,["groupActive"]=_app.GroupSync.Active,["peerScheduleProtocol"]=1,["fileProtocol"]=3,["stSyncProtocol"]=1,["contentHashing"]=false,["conflictProtocol"]=1,["conflictStatusProtocol"]=1,["syncNetworkPolicy"]=true,["syncPerformanceDiagnostics"]=true,["fileDeltaProtocol"]=1,["fileAudioReuse"]=1,["localFileIndex"]=1,["fileComparisonPolicy"]="mtime_then_size_then_last_edit",["comparison"]="size+mtime-exact", ["authorizationPolicy"] = LanPairingPolicy.Mode, ["userDataSyncReady"] = Merge is not null, ["permissions"] = LanPairingPolicy.Permissions(), ["expiresAt"] = null, ["credentialPolicy"]="until_revoked" }; }
+        if (op == "capabilities") { lock (_gate) return new JsonObject { ["protocol"] = 4,["appUpdateProtocol"]=1,["syncGroupProtocol"]=1,["userDataFormat"]=3,["groupActive"]=_app.GroupSync.Active,["peerScheduleProtocol"]=1,["fileProtocol"]=3,["stSyncProtocol"]=1,["contentHashing"]=false,["conflictProtocol"]=1,["conflictStatusProtocol"]=1,["syncNetworkPolicy"]=true,["syncPerformanceDiagnostics"]=true,["fileDeltaProtocol"]=1,["fileAudioReuse"]=1,["localFileIndex"]=1,["fileComparisonPolicy"]="mtime_then_size_then_last_edit",["comparison"]="size+mtime-exact", ["authorizationPolicy"] = LanPairingPolicy.Mode, ["userDataSyncReady"] = Merge is not null, ["permissions"] = LanPairingPolicy.Permissions(), ["expiresAt"] = null, ["credentialPolicy"]="until_revoked" }; }
         lock (_gate)
         {
             RequireOperation(device, op);
         }
+        if (op is "app_release" or "app_apk_read") return await DispatchAppUpdate(device, op, a, cancel);
         if(op?.StartsWith("group_",StringComparison.Ordinal)==true)
         {
             if(!modern)throw new JeekMusic.Core.Sync.GroupSyncException("upgrade_required");

@@ -588,9 +588,15 @@ fun SettingsScreen(onBack: () -> Unit, viewModel: SettingsViewModel = hiltViewMo
                     item { com.tinyfish.jeekmusic.ui.main.UpdateDiagnosticsAction() }
                     // 检查更新放在最前面，打开设置就能点到，不用滚到底（需求 U-6）
                     item {
+                        val pairedPc = viewModel.lan.store.peers().isNotEmpty()
+                        val versionSummary = stringResource(R.string.settings_version, BuildConfig.VERSION_NAME)
                         SettingAction(
                             title = stringResource(R.string.update_check_now),
-                            summary = if (checkingUpdate) stringResource(R.string.update_checking) else stringResource(R.string.settings_version, BuildConfig.VERSION_NAME),
+                            summary = when {
+                                checkingUpdate -> stringResource(R.string.update_checking)
+                                pairedPc -> "$versionSummary · ${stringResource(R.string.update_paired_pc_summary)}"
+                                else -> versionSummary
+                            },
                             onClick = viewModel::checkUpdate,
                             enabled = !checkingUpdate,
                             modifier = Modifier.testTag("check_update"),

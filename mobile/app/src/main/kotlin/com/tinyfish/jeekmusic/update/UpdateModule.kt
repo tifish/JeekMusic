@@ -66,10 +66,12 @@ object UpdateModule {
     fun provideUpdateDownload(
         @ApplicationContext context: Context,
         installer: UpdateInstaller,
+        pairedBackend: PairedPcUpdateBackend,
     ): UpdateDownload = UpdateDownload(
         context = context,
         installer = installer,
         userAgent = userAgent(),
+        customBackend = pairedBackend,
     )
 
     @Provides
@@ -78,6 +80,7 @@ object UpdateModule {
         settings: SettingsRepository,
         installer: UpdateInstaller,
         downloads: UpdateDownload,
+        pairedBackend: PairedPcUpdateBackend,
     ): AppUpdater {
         val preferences = object : UpdatePreferencesStore {
             override val autoUpdateEnabled: Flow<Boolean> = settings.settings.map { it.autoUpdateCheck }
@@ -99,7 +102,7 @@ object UpdateModule {
             currentVersionCode = BuildConfig.VERSION_CODE,
             userAgent = userAgent(),
         )
-        return AppUpdater(config, preferences, installer, downloads)
+        return AppUpdater(config, preferences, installer, downloads, customBackend = pairedBackend)
     }
 
     private fun userAgent(): String =

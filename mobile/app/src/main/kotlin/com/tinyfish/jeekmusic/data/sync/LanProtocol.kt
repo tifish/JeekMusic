@@ -181,6 +181,7 @@ internal class LanProtocol(
         internal fun retriesBusy(op: String): Boolean = op in setOf(
             "group_info","group_join","group_push","group_pull","group_snapshot","group_snapshot_rows","group_ack","group_recover",
             "roots","tree","plan","plan_status","manifest","read","capabilities","state","preference_delta","preference_results",
+            "app_release","app_apk_read",
             "file_open","file_revision","file_schedule","file_rows","file_baseline","file_probe","file_verify","file_ack",
             "file_begin","file_chunk","file_finish","file_delete","file_upload_status","file_read","file_abort",
             "file_fingerprint","file_rename",

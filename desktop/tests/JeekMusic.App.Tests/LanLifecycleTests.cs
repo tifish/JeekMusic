@@ -31,6 +31,7 @@ public sealed class LanLifecycleTests
             var cert = new CertificateRequest("CN=External endpoint fixture", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)
                 .CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
             typeof(LanSyncService).GetField("_certificate", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(app.LanSync, cert);
+            app.LanSync.Configure("127.0.0.1", 39843);
             var tools = new McpTools(app);
             await tools.CallAsync("lan_sync_control", new() { ["action"] = "external_address", ["externalAddress"] = "https://203.0.113.7:45678/" });
             Assert.Equal("tls://203.0.113.7:45678", JsonNode.Parse(File.ReadAllText(configPath))!["externalAddress"]!.GetValue<string>());

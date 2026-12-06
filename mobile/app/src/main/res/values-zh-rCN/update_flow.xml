@@ -19,4 +19,5 @@
     <string name="update_diagnostics">更新诊断</string>
     <string name="update_diagnostics_summary">复制 Android 版本、安装来源、权限和最近安装会话结果。不含下载地址、凭证或音乐数据。</string>
     <string name="update_copy_diagnostics">复制诊断</string>
+    <string name="update_paired_pc_summary">已配对电脑 · 更新将默认直接从配对电脑获取</string>
 </resources>

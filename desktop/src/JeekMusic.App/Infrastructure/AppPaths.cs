@@ -37,6 +37,7 @@ public static class AppPaths
     public static string LyricsCacheDir => Ensure(Path.Combine(DataDir, "lyrics"));
     public static string LogsDir => Ensure(Path.Combine(DataDir, "logs"));
     public static string UpdateDir => Path.Combine(DataDir, "update");
+    public static string AndroidDir => Path.Combine(DataDir, "android");
 
     static string Ensure(string dir)
     {

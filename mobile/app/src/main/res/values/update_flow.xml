@@ -19,4 +19,5 @@
     <string name="update_diagnostics">Update diagnostics</string>
     <string name="update_diagnostics_summary">Copy Android version, installation source, permissions and the last install session result. No download addresses, credentials or music data are included.</string>
     <string name="update_copy_diagnostics">Copy diagnostics</string>
+    <string name="update_paired_pc_summary">Paired with PC · updates are fetched directly from your paired PC</string>
 </resources>

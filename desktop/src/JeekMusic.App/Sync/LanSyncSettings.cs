@@ -72,9 +72,9 @@ internal static class LanSyncSettings
         panel.Children.Add(Action(L.T("修复 Windows 防火墙"), async () => { await service.RepairFirewall(); Refresh(); }));
         var bind = new TextBox { Text = diagnostics["bindAddress"]!.GetValue<string>(), PlaceholderText = "IPv4 bind", Width = 300 };
         var listenPort = new TextBox { Text = diagnostics["configuredPort"]!.ToString(), PlaceholderText = "TCP port", Width = 300 };
-        panel.Children.Add(Note(L.T("高级监听配置（先停服务；IPv4，新安装默认仅回环 127.0.0.1:39843）")));
+        panel.Children.Add(Note(L.T("高级监听配置（先停服务；IPv4，新安装默认开启并监听 0.0.0.0:39843，可随时手动关闭）")));
         panel.Children.Add(bind); panel.Children.Add(listenPort);
-        panel.Children.Add(Note(L.T("绑定 127.0.0.1 时只允许本机。手机访问需先停服并绑定指定 IPv4 网卡或 0.0.0.0；现有安装保持原绑定范围。")));
+        panel.Children.Add(Note(L.T("绑定 0.0.0.0 允许局域网手机扫码下载和同步；如仅本机调试可停服后改为 127.0.0.1。")));
         panel.Children.Add(Action(L.T("保存监听配置"), () => {
             try { if (!int.TryParse(listenPort.Text, out var port)) throw new ArgumentException(); service.Configure(bind.Text?.Trim() ?? "", port); c.Window.Build(); }
             catch (Exception e) when (e is ArgumentException or InvalidOperationException) { problem.Text = L.T("先停止服务，再填写有效 IPv4 和 1–65535 端口。"); }

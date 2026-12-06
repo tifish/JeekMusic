@@ -29,6 +29,7 @@ public sealed class UpdateService
     public const string PackageFileName = "JeekMusic-desktop-win-x64.zip";
     public const string AndroidManifestFileName = "android-latest.json";
     public const string AndroidApkFileName = "JeekMusic-android.apk";
+    public const string AndroidApplicationId = "com.tinyfish.jeekmusic";
 
     internal static readonly string ReleasesPage = UpdateSources.GitHubReleasesPage(GitHubRepo, ReleaseTag);
     internal static readonly string MirrorReleasesPage = UpdateSources.CnbReleasesPage(CnbRepo, ReleaseTag);
@@ -41,17 +42,37 @@ public sealed class UpdateService
     public CompanionDownloadResolver MobileDownload { get; } = new(
         AndroidDownloadSources,
         userAgent: "JeekMusic-Desktop/" + UserAgentVersion);
+    public CompanionPackageSync CompanionApk { get; internal set; }
 
     public UpdateService(SettingsStore settings)
-        : this(settings, CreateDefaultClient())
+        : this(settings, CreateDefaultClient(), CreateDefaultCompanionSync())
     {
     }
 
-    internal UpdateService(SettingsStore settings, AppUpdateClient client)
+    internal UpdateService(SettingsStore settings, AppUpdateClient client, CompanionPackageSync? companionApk = null)
     {
         _settings = settings;
         _client = client;
+        CompanionApk = companionApk ?? CreateDefaultCompanionSync();
     }
+
+    static CompanionPackageSync CreateDefaultCompanionSync() => new(new CompanionPackageSyncOptions
+    {
+        Sources = AndroidDownloadSources,
+        Directory = AppPaths.AndroidDir,
+        ApplicationId = AndroidApplicationId,
+        ApkFileName = AndroidApkFileName,
+        UserAgent = "JeekMusic-Desktop/" + UserAgentVersion,
+        PreferredSourceCachePath = Path.Combine(AppPaths.DataDir, "update-source.json"),
+        LogInfo = message => Log.Info("update", message),
+        LogWarning = (message, ex) => Log.Warn("update", message, ex),
+    });
+
+    /// <summary>同步最新的 Android 安装包到本地（供手机扫码安装与已配对手机直接更新）。</summary>
+    public Task<CompanionSyncResult> SyncCompanionApkAsync(
+        IProgress<UpdateDownloadProgress>? progress = null,
+        CancellationToken ct = default) =>
+        CompanionApk.SyncLatestAsync(progress, ct);
 
     static AppUpdateClient CreateDefaultClient() => new(new UpdateOptions
     {

@@ -202,11 +202,11 @@ Windows 客户端内置 MCP 服务，Debug、Release 和 Native AOT 发布包使
 
 ### 桌面版更新检查
 
-`check_update` 接受空对象 `{}`。它通过与“设置 → 关于 → 检查更新”相同的服务（基于公共库 `JeekTools.Update`）并行查询 CNB 与 GitHub 固定 `latest` 发行版中的 `desktop-latest.json` 清单，并记录本次检查时间。返回 `currentVersion`（开发版含构建时间）、`currentVersionNumber`、`buildTime`、`releasesPage`、`mirrorReleasesPage`、`preferredSource`、`available` 和 `update`。有新版本时，`update` 包含 `version`、`versionNumber`、`tag`、`manifestSource`、`downloadUrl`、`sources`（CNB 与 GitHub 直链列表）、字节数 `size`、可空的 `sha256` 和 `notes`。没有可用版本时，`update` 为 `null`。检查可以从开发版和正式版调用，下载和安装由桌面界面确认。`get_diagnostics` 同步提供 `displayVersion` 与 `buildTime` 字段。
+`check_update` 接受空对象 `{}`。它通过与“设置 → 关于 → 检查更新”相同的服务（基于公共库 `JeekTools.Update`）并行查询 CNB 与 GitHub 固定 `latest` 发行版中的 `desktop-latest.json` 清单，并同步检查/更新本机缓存的最新手机端 APK（即使 PC 端自身没有更新也保证本地手机安装包为最新）。返回 `currentVersion`（开发版含构建时间）、`currentVersionNumber`、`buildTime`、`releasesPage`、`mirrorReleasesPage`、`preferredSource`、`available`、`update` 以及 `companionPackage`（本机缓存手机端 APK 的版本、大小、SHA-256 及是否刚触发下载）。`get_diagnostics` 同步提供 `displayVersion` 与 `buildTime` 字段。
 
-### 手机端扫码下载（CNB / GitHub 测速选源）
+### 手机端扫码下载（PC 本机服务）
 
-`get_mobile_download` 接受可选参数 `{"probe": true|false}`（默认 `true`），复用桌面端“下载手机端”弹窗对应的公共库 `JeekTools.Update.CompanionDownloadResolver`。`probe=true` 时并行探测腾讯 CNB 与 GitHub 固定 `latest` 发行版中 `JeekMusic-android.apk` 的实测下载速率并尝试拉取 `android-latest.json` 元数据，自动选择更快源；`probe=false` 时跳过网络请求直接返回固定双源直链和默认二维码。返回 `recommendedSource`、`anyReachable`、`downloadUrl`、`version`、`versionNumber`、`size`、`probes`（各源测速状态与速率）、`sources`（CNB 与 GitHub 直链）和 `qrPngBase64`（PNG 二维码）。
+`get_mobile_download` 接受可选参数 `{"sync": true|false, "probe": true|false}`，复用桌面端“下载手机端”弹窗对应的 PC 本机下载服务（默认随 PC 端开启的局域网服务端口提供 `/download` 与 `/d/{token}` 页面及 APK 下载）。`sync=true`（或未传参数且本机尚未缓存 APK）时会自动向 CNB/GitHub 同步最新 `JeekMusic-android.apk` 到本机；`sync=false`（或 `probe=false`）时仅返回当前本机服务状态和缓存安装包信息而不访问外网。返回 `mode`（`"pc_server"`）、`serverEnabled`、`port`、`isLoopbackOnly`、`downloadUrl`、`lanUrls`、`externalUrl`、`externalExpiresAt`、`version`、`versionNumber`、`size`、`sha256`、`localPackage` 和 `qrPngBase64`（本机下载页二维码 PNG）。`lan_sync_status` 同步返回 `appUpdateProtocol=1` 与 `appPackage` 诊断信息。
 
 ### 歌名复制快捷键诊断
 

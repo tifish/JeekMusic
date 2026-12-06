@@ -34,6 +34,7 @@ public sealed class McpTools
 
     internal static JsonArray BuildCatalog() => new(
         Tool("check_update", "Check CNB and GitHub fixed 'latest' manifests for a newer published Windows x64 ZIP through the same service as Settings (powered by JeekTools.Update). Takes no arguments. Records the check time and ignores skipped versions, like a manual check. Returns current version, release pages, preferred mirror and available package metadata without opening a dialog, downloading or installing.", "", [], openWorld: true),
+        Tool("get_mobile_download", "Resolve the Android APK QR download link through the same service as the desktop Mobile Download button. By default probes Tencent CNB and GitHub fixed 'latest' APK download speeds in parallel, picks the faster mirror, fetches optional android-latest.json metadata, and returns the recommended download URL, per-source speed results, fixed mirror URLs and QR code PNG (base64). Pass probe=false to return fixed mirror URLs and default QR without network requests.", "\"probe\":{\"type\":\"boolean\"}", [], readOnly: true, openWorld: true),
         Tool("sync_backups", "List, restore or purge durable backups for one outgoing Windows mappingId. List pages at most 100 retained receipts. Restore/purge requires paused mapping and receipt, checks native directory identity, and reuses conditional file recovery; restore refuses a live file edited since this backup. Purge requires an acknowledged transaction. Never deletes music during unbind. Production and development share this service.", """
         "action":{"type":"string","enum":["list","restore","purge"]},"mappingId":{"type":"string","minLength":32,"maxLength":32},"receipt":{"type":"string","minLength":64,"maxLength":64},"offset":{"type":"integer","minimum":0}
         """, ["action","mappingId"], destructive:true),
@@ -296,6 +297,48 @@ public sealed class McpTools
                     ["sha256"] = info.Sha256,
                     ["notes"] = info.Notes,
                 },
+            };
+        }
+        if (name == "get_mobile_download")
+        {
+            McpSession.Validate(a, Catalog.OfType<JsonObject>().Single(t => t["name"]!.GetValue<string>() == name)["inputSchema"]!.AsObject());
+            var probe = a["probe"]?.GetValue<bool>() ?? true;
+            var resolved = await app.Updates.MobileDownload.ResolveAsync(progress: null, probe: probe);
+            var probesArray = new JsonArray();
+            foreach (var p in resolved.Probes)
+            {
+                probesArray.Add((JsonNode)new JsonObject
+                {
+                    ["source"] = p.SourceName,
+                    ["state"] = p.State,
+                    ["ok"] = p.Ok,
+                    ["bytesPerSecond"] = Math.Round(p.BytesPerSecond, 1),
+                    ["bytes"] = p.Bytes,
+                    ["timedOut"] = p.TimedOut,
+                    ["error"] = p.Error,
+                });
+            }
+            var sourcesArray = new JsonArray();
+            foreach (var src in resolved.Sources)
+            {
+                sourcesArray.Add((JsonNode)new JsonObject
+                {
+                    ["name"] = src.Name,
+                    ["manifestUrl"] = src.ManifestUrl,
+                    ["packageUrl"] = src.PackageUrl,
+                });
+            }
+            return new JsonObject
+            {
+                ["recommendedSource"] = resolved.Recommended.Name,
+                ["anyReachable"] = resolved.AnyReachable,
+                ["downloadUrl"] = resolved.Recommended.PackageUrl,
+                ["version"] = resolved.Manifest?.DisplayVersion,
+                ["versionNumber"] = resolved.Manifest?.Version,
+                ["size"] = resolved.Manifest?.Size,
+                ["probes"] = probesArray,
+                ["sources"] = sourcesArray,
+                ["qrPngBase64"] = Convert.ToBase64String(Update.MobileDownloadService.EncodeQrPng(resolved.Recommended.PackageUrl)),
             };
         }
         if (name != "set_smart_tags") return Call(name, a);

@@ -59,4 +59,5 @@ public static class Icons
     public const string Checkmark = "";
     public const string Sort = "";
     public const string Speaker = "";
+    public const string Phone = "";
 }

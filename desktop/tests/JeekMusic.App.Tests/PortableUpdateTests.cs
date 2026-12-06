@@ -290,6 +290,96 @@ public sealed class PortableUpdateTests
         Assert.True(Updater.IsPayloadFile("JeekMusic.exe", portableTarget: false));
     }
 
+    [Fact]
+    public async Task MobileDownloadServiceReportsProgressAndSelectsFasterMirror()
+    {
+        var payload = new byte[64 * 1024];
+        Random.Shared.NextBytes(payload);
+        var reports = new List<MobileDownloadProbeProgress>();
+        var progress = new SyncProgress<MobileDownloadProbeProgress>(p => reports.Add(p));
+
+        var handler = new StubHandler(async (req, ct) =>
+        {
+            if (req.RequestUri!.AbsolutePath.EndsWith("android-latest.json", StringComparison.Ordinal))
+                return JsonOk("""{"version":315,"displayVersion":"v315","tag":"latest","file":"JeekMusic-android.apk","size":27000000,"notes":"mobile"}""");
+
+            if (req.RequestUri.Host == "github.com")
+                await Task.Delay(120, ct);
+
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(payload) };
+        });
+
+        var service = new MobileDownloadService(
+            MobileDownloadService.DefaultSources,
+            () => new HttpClient(handler, disposeHandler: false),
+            probeTimeout: TimeSpan.FromSeconds(3),
+            probeBytes: 64 * 1024,
+            minUsefulBytes: 16 * 1024);
+
+        var result = await service.ResolveAsync(progress, probe: true);
+
+        Assert.True(result.AnyReachable);
+        Assert.Equal("CNB", result.Recommended.Name);
+        Assert.Equal("https://cnb.cool/tifish-dev/JeekMusic/-/releases/download/latest/JeekMusic-android.apk", result.Recommended.PackageUrl);
+        Assert.NotNull(result.Manifest);
+        Assert.Equal(315, result.Manifest!.Version);
+        Assert.Equal("v315", result.Manifest.DisplayVersion);
+        Assert.True(reports.Count >= 3);
+        Assert.Equal("probing", reports[0].Phase);
+        Assert.Equal("ready", reports[^1].Phase);
+        Assert.Equal(2, reports[^1].CompletedSources);
+
+        var qr = MobileDownloadService.EncodeQrPng(result.Recommended.PackageUrl);
+        Assert.True(qr.Length > 100);
+        Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47 }, qr[..4]);
+    }
+
+    [Fact]
+    public async Task MobileDownloadServiceSelectsGitHubWhenCnbFailsAndHandlesAllOffline()
+    {
+        var payload = new byte[64 * 1024];
+        Random.Shared.NextBytes(payload);
+
+        var cnbFailHandler = new StubHandler((req, _) =>
+        {
+            if (req.RequestUri!.Host == "cnb.cool")
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadGateway));
+            if (req.RequestUri.AbsolutePath.EndsWith("android-latest.json", StringComparison.Ordinal))
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(payload) });
+        });
+
+        var svc1 = new MobileDownloadService(
+            MobileDownloadService.DefaultSources,
+            () => new HttpClient(cnbFailHandler, disposeHandler: false),
+            probeBytes: 64 * 1024,
+            minUsefulBytes: 16 * 1024);
+        var res1 = await svc1.ResolveAsync(progress: null, probe: true);
+        Assert.True(res1.AnyReachable);
+        Assert.Equal("GitHub", res1.Recommended.Name);
+        Assert.Null(res1.Manifest);
+
+        var offlineHandler = new StubHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)));
+        var svc2 = new MobileDownloadService(
+            MobileDownloadService.DefaultSources,
+            () => new HttpClient(offlineHandler, disposeHandler: false));
+        var res2 = await svc2.ResolveAsync(progress: null, probe: true);
+        Assert.False(res2.AnyReachable);
+        Assert.Equal("CNB", res2.Recommended.Name);
+
+        var noProbeCount = 0;
+        var countHandler = new StubHandler((_, _) => { Interlocked.Increment(ref noProbeCount); return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)); });
+        var svc3 = new MobileDownloadService(MobileDownloadService.DefaultSources, () => new HttpClient(countHandler, disposeHandler: false));
+        var res3 = await svc3.ResolveAsync(progress: null, probe: false);
+        Assert.Equal(0, noProbeCount);
+        Assert.Equal("CNB", res3.Recommended.Name);
+    }
+
+    sealed class SyncProgress<T>(Action<T> onReport) : IProgress<T>
+    {
+        public void Report(T value) => onReport(value);
+    }
+
     static byte[] CreateSampleZipBytes(string entryPath, string content)
     {
         using var ms = new MemoryStream();

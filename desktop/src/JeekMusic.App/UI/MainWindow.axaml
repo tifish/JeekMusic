@@ -79,8 +79,12 @@
                                MaxWidth="160" TextTrimming="CharacterEllipsis" />
                 </StackPanel>
             </Button>
-            <Button Grid.Column="3" x:Name="SettingsButton" Classes="icon" Content="{x:Static ui:Icons.Settings}" Margin="6,0,8,0"
-                    AutomationProperties.Name="{ui:Tr &apos;设置&apos;}" ToolTip.Tip="{ui:Tr &apos;设置&apos;}" />
+            <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center" Margin="6,0,8,0">
+                <Button x:Name="MobileDownloadButton" Classes="icon" Content="{x:Static ui:Icons.Phone}"
+                        AutomationProperties.Name="{ui:Tr &apos;下载手机端 (Android)&apos;}" ToolTip.Tip="{ui:Tr &apos;下载手机端 (Android)&apos;}" />
+                <Button x:Name="SettingsButton" Classes="icon" Content="{x:Static ui:Icons.Settings}"
+                        AutomationProperties.Name="{ui:Tr &apos;设置&apos;}" ToolTip.Tip="{ui:Tr &apos;设置&apos;}" />
+            </StackPanel>
         </Grid>
 
         <!-- 主区：导航栏 | 艺术家栏 | 内容 | 歌词面板 -->

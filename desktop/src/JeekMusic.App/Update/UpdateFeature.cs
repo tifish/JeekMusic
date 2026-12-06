@@ -115,6 +115,7 @@ public sealed class UpdateFeature : IFeature
         panel.Children.Add(SettingsWindow.Note(L.T("检查更新只请求版本信息（GitHub / CNB 镜像），不发送任何其他数据。除此之外，默认不联网（在线歌词、封面要自己开启）。")));
         panel.Children.Add(SettingsWindow.SubHeading(L.T("源代码与下载")));
         panel.Children.Add(SettingsWindow.Row(
+            SettingsWindow.Action(L.T("下载手机端"), () => MobileDownloadWindow.ShowFor(c.Window, _service!.MobileDownload)),
             SettingsWindow.Action("GitHub", () => Open("https://github.com/tifish/JeekMusic")),
             SettingsWindow.Action(L.T("国内下载镜像 (CNB)"), () => Open(UpdateService.MirrorReleasesPage))));
         panel.Children.Add(SettingsWindow.SubHeading(L.T("开源许可")));

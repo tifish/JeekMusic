@@ -33,6 +33,7 @@ public sealed class UpdateService
 
     readonly SettingsStore _settings;
     readonly AppUpdateClient _client;
+    public MobileDownloadService MobileDownload { get; } = new();
 
     public UpdateService(SettingsStore settings)
         : this(settings, CreateDefaultClient())

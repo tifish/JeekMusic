@@ -17,10 +17,15 @@ foreach ($property in @('BaseIntermediateOutputPath', 'BaseOutputPath', 'Project
     $unique = @($managed.$property, $ready.$property, $composite.$property, $bundled.$property | Select-Object -Unique)
     if ($unique.Count -ne 4) { throw "Managed, precompiled or bundled-runtime graphs share $property" }
 }
-foreach ($invalid in @(@('-p:Configuration=Debug','-p:SelfContained=false'),@('-p:Configuration=Release','-p:SelfContained=true'))) {
-    $errorLog = & dotnet msbuild $project -nologo '-t:StageJeekDailyPublish' '-p:JeekStageDailyPublish=true' '-p:RuntimeIdentifier=win-x64' '-p:PublishAot=false' '-p:PublishReadyToRun=true' '-p:PublishReadyToRunComposite=true' @invalid 2>&1
+foreach ($invalid in @(
+    @('-p:Configuration=Debug','-p:SelfContained=false'),
+    @('-p:Configuration=Release','-p:SelfContained=true'),
+    @('-p:Configuration=Release','-p:SelfContained=false','-p:PublishReadyToRun=true'),
+    @('-p:Configuration=Release','-p:SelfContained=false','-p:PublishReadyToRun=true','-p:PublishReadyToRunComposite=true')
+)) {
+    $errorLog = & dotnet msbuild $project -nologo '-t:StageJeekDailyPublish' '-p:JeekStageDailyPublish=true' '-p:RuntimeIdentifier=win-x64' '-p:PublishAot=false' @invalid 2>&1
     if ($LASTEXITCODE -eq 0 -or ($errorLog -join "`n") -notmatch 'Daily publishing requires Release') { throw 'Unsupported daily publish was not rejected before staging' }
 }
 $errorLog = & dotnet msbuild $project -nologo '-t:StageJeekDailyBuild' '-p:JeekStageDailyBuild=true' '-p:RuntimeIdentifier=win-x64' '-p:SelfContained=true' '-p:PublishAot=false' 2>&1
 if ($LASTEXITCODE -eq 0 -or ($errorLog -join "`n") -notmatch 'Daily player staging requires') { throw 'Bundled runtime accepted by the daily debug build' }
-Write-Output 'PASS: framework-dependent/precompiled/bundled graph/output/assets isolation; unsupported publishes and bundled daily builds rejected before staging.'
+Write-Output 'PASS: framework-dependent/precompiled/bundled graph/output/assets isolation; unsupported daily publishes (Debug/SelfContained/ReadyToRun) and bundled daily builds rejected before staging.'

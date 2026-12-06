@@ -31,11 +31,11 @@
     <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\tools\stage-daily-build.ps1&quot; -Source &quot;$(TargetDir).&quot; -Launcher &quot;$(MSBuildProjectDirectory)\$(_JeekDailyLauncher)&quot; $(_JeekDataMigration)" />
   </Target>
 
-  <!-- The daily launcher can also stage an explicitly requested precompiled managed publish. -->
+  <!-- The daily launcher can also stage an explicitly requested managed IL publish. -->
   <Target Name="StageJeekDailyPublish" AfterTargets="Publish"
           Condition="'$(JeekStageDailyPublish)' == 'true' and '$(DesignTimeBuild)' != 'true'">
-    <Error Condition="'$(RuntimeIdentifier)' != 'win-x64' or '$(SelfContained)' != 'false' or '$(PublishAot)' != 'false' or '$(PublishReadyToRun)' != 'true' or '$(PublishReadyToRunComposite)' != 'true' or '$(Configuration)' != 'Release'"
-           Text="Daily publishing requires Release -r win-x64 --self-contained false -p:PublishAot=false -p:PublishReadyToRun=true -p:PublishReadyToRunComposite=true." />
+    <Error Condition="'$(RuntimeIdentifier)' != 'win-x64' or '$(SelfContained)' != 'false' or '$(PublishAot)' != 'false' or '$(PublishReadyToRun)' == 'true' or '$(PublishReadyToRunComposite)' == 'true' or '$(Configuration)' != 'Release'"
+           Text="Daily publishing requires Release -r win-x64 --self-contained false -p:PublishAot=false (plain IL, without ReadyToRun)." />
     <PropertyGroup>
       <_JeekDailyPublishLauncher>$(IntermediateOutputPath)daily\JeekMusic.exe</_JeekDailyPublishLauncher>
       <_JeekPublishMigration Condition="'$(JeekMigrateLegacyData)' == 'true'">-MigrateLegacyData</_JeekPublishMigration>

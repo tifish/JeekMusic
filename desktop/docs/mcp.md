@@ -88,7 +88,7 @@ P0 阶段只增加了[多设备共享合同基础](../../docs/sync-group-contrac
 启动优化兼容增加 `lifecycle.startup.mainEntered/platformStarting/themeReady/rowsReady` 等累计毫秒数，
 以及 `startupWork`（主题、设置、数据库、设备偏好、主窗口构造/恢复、托盘等阶段的单独耗时）。
 `compositeImagePresent` 仅表示运行目录存在 `JeekMusic.r2r.dll`，不代表清空了 Windows 文件缓存。
-日常版使用 Release Composite ReadyToRun，正式 NativeAOT 使用相同的启动逻辑和 MCP。
+日常版使用 Release 依赖系统 .NET 的普通 IL 版本（不启用 ReadyToRun，`compositeImagePresent` 为 false），正式发布使用 NativeAOT，两者使用相同的启动逻辑和 MCP。
 日常托管版依赖系统 .NET 10 x64，不附带运行时。`get_diagnostics.dotnetRuntime` 返回
 `kind`（framework-dependent/self-contained/native-aot）、实际 CLR `directory`（NativeAOT 为 null）
 和 `version`；原有 `runtimeDirectory` 继续表示应用依赖目录，保持兼容。

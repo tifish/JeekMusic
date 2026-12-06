@@ -136,6 +136,41 @@ public sealed partial class LanSyncService
         };
     }
 
+    private (JsonArray LanEndpoints, JsonObject? ExternalEndpoint) BuildAdvertisedEndpointsLocked()
+    {
+        var lanEndpoints = new JsonArray();
+        var port = Port;
+        var bindAddress = _config["bindAddress"]?.GetValue<string>() ?? "0.0.0.0";
+        if (port > 0 && IPAddress.TryParse(bindAddress, out var parsedBind) && !IPAddress.IsLoopback(parsedBind))
+        {
+            if (!parsedBind.Equals(IPAddress.Any))
+            {
+                lanEndpoints.Add((JsonNode)new JsonObject { ["host"] = parsedBind.ToString(), ["port"] = port });
+            }
+            else
+            {
+                foreach (var ip in DetectLanIpv4Addresses())
+                    lanEndpoints.Add((JsonNode)new JsonObject { ["host"] = ip, ["port"] = port });
+            }
+        }
+
+        JsonObject? externalEndpoint = null;
+        var extRaw = _config["externalAddress"]?.GetValue<string>() ?? "";
+        if (!string.IsNullOrWhiteSpace(extRaw))
+        {
+            try
+            {
+                var ep = LanPairingQr.ParseExternalAddress(extRaw);
+                externalEndpoint = new JsonObject { ["host"] = ep.Host, ["port"] = ep.Port };
+            }
+            catch (ArgumentException)
+            {
+            }
+        }
+
+        return (lanEndpoints, externalEndpoint);
+    }
+
     private static IReadOnlyList<string> DetectLanIpv4Addresses() =>
         NetworkInterface.GetAllNetworkInterfaces()
             .Where(n => n.OperationalStatus == OperationalStatus.Up)

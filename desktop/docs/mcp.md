@@ -206,7 +206,7 @@ Windows 客户端内置 MCP 服务，Debug、Release 和 Native AOT 发布包使
 
 ### 手机端扫码下载（PC 本机服务）
 
-`get_mobile_download` 接受可选参数 `{"sync": true|false, "probe": true|false}`，复用桌面端“下载手机端”弹窗对应的 PC 本机下载服务（默认随 PC 端开启的局域网服务端口提供 `/download` 与 `/d/{token}` 页面及 APK 下载）。`sync=true`（或未传参数且本机尚未缓存 APK）时会自动向 CNB/GitHub 同步最新 `JeekMusic-android.apk` 到本机；`sync=false`（或 `probe=false`）时仅返回当前本机服务状态和缓存安装包信息而不访问外网。返回 `mode`（`"pc_server"`）、`serverEnabled`、`port`、`isLoopbackOnly`、`downloadUrl`、`lanUrls`、`externalUrl`、`externalExpiresAt`、`version`、`versionNumber`、`size`、`sha256`、`localPackage` 和 `qrPngBase64`（本机下载页二维码 PNG）。`lan_sync_status` 同步返回 `appUpdateProtocol=1` 与 `appPackage` 诊断信息。
+`get_mobile_download` 接受可选参数 `{"sync": true|false, "probe": true|false}`，复用桌面端“下载手机端”弹窗对应的 PC 本机下载服务（默认随 PC 端开启的局域网服务端口提供 `/download` 与 `/d/{token}` 页面及 APK 下载）。`sync=true`（或未传参数且本机尚未缓存 APK）时会自动向 CNB/GitHub 同步最新 `JeekMusic-android.apk` 到本机；`sync=false`（或 `probe=false`）时仅返回当前本机服务状态和缓存安装包信息而不访问外网。返回 `mode`（`"pc_server"`）、`serverEnabled`、`port`、`isLoopbackOnly`、`downloadUrl`、`lanUrls`、`externalUrl`、`externalExpiresAt`、`version`、`versionNumber`、`size`、`sha256`、`localPackage` 和 `qrPngBase64`（本机下载页二维码 PNG）。`lan_sync_status` 同步返回 `appUpdateProtocol=1`、`appPackage`、`lanFirstProtocol=1`、`lanEndpoints` 与 `externalEndpoint` 诊断信息（与 `pair`/`capabilities` 通告的局域网优先双地址列表一致）。
 
 ### 歌名复制快捷键诊断
 

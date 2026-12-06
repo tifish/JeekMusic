@@ -421,10 +421,16 @@ public sealed partial class LanSyncService : IDisposable
         ReconcileRoots();
         var folders = _app.Db.Folders();
         var collectionRoots=_app.GroupSync.Active?_app.GroupSync.CollectionDefinitions().OfType<JsonObject>().Select(r=>r["rootId"]!.ToString()).ToHashSet(StringComparer.Ordinal):null;
-        lock (_gate) return new JsonObject
+        lock (_gate)
+        {
+        var advertised = BuildAdvertisedEndpointsLocked();
+        return new JsonObject
         {
             ["starting"] = Starting,
             ["externalAddress"] = ExternalAddress, ["externalTransport"] = "tls-tcp", ["externalReachability"] = "not_verified",
+            ["lanFirstProtocol"] = 1,
+            ["lanEndpoints"] = advertised.LanEndpoints,
+            ["externalEndpoint"] = advertised.ExternalEndpoint,
             ["userDataSyncReady"] = Merge is not null, ["firewall"] = _firewall.Status(), ["authorizationPolicy"] = LanPairingPolicy.Mode, ["enabled"] = Port != 0, ["port"] = Port, ["problem"] = Problem, ["protocol"] = 4, ["appUpdateProtocol"] = 1, ["peerScheduleProtocol"] = 1, ["legacySmallFrames"] = true,["fileSync"]=FileDiagnostics(),["fileWatch"]=WatchDiagnostics(),["manifestCache"]=_manifestCache.Diagnostics(),["stSync"]=StSyncDiagnostics(),
             ["appPackage"] = AppPackageDiagnostics(),
             ["bindAddress"] = _config["bindAddress"]?.GetValue<string>() ?? "0.0.0.0", ["configuredPort"] = _config["port"]?.GetValue<int>() ?? 39843,
@@ -447,6 +453,7 @@ public sealed partial class LanSyncService : IDisposable
                 { ["rootId"] = p.Key, ["folderId"] = p.Value!["folderId"]!.DeepClone(), ["name"] = f?.DisplayName ?? p.Value["name"]?.GetValue<string>(), ["revoked"] = p.Value["revoked"]?.GetValue<bool>() ?? false, ["enabled"] = p.Value["enabled"]!.DeepClone(), ["available"] = f is { Available: true } }; }).ToArray()),
             ["devices"] = new JsonArray(Devices.Select(p => (JsonNode)new JsonObject { ["id"] = p.Key, ["name"] = p.Value!["name"]!.DeepClone(), ["permissions"] = LanPairingPolicy.HasCredential(p.Value.AsObject()) ? LanPairingPolicy.Permissions() : null, ["expiresAt"] = null, ["credentialPolicy"]="until_revoked", ["migration"] = p.Value["permissionMigration"]?.DeepClone() }).ToArray())
         };
+        }
     }
     string RootPath(string id)
     {
@@ -671,12 +678,55 @@ public sealed partial class LanSyncService : IDisposable
                 Invalidate(id);
                 Devices[id] = new JsonObject { ["name"] = name, ["tokenHash"] = Hash(token), ["generation"] = Stamp(), ["permissions"] = LanPairingPolicy.Permissions(), ["permissionMigration"] = LanPairingPolicy.Mode };
                 _invitation = null; Save(); Notify();
-                return new JsonObject { ["token"] = token, ["protocol"] = 4, ["name"] = Environment.MachineName };
+                var (lanEndpoints, externalEndpoint) = BuildAdvertisedEndpointsLocked();
+                return new JsonObject
+                {
+                    ["token"] = token,
+                    ["protocol"] = 4,
+                    ["name"] = Environment.MachineName,
+                    ["lanEndpoints"] = lanEndpoints,
+                    ["externalEndpoint"] = externalEndpoint,
+                };
             }
         }
         cancel.ThrowIfCancellationRequested();
         var device = Authenticate(a).Device;
-        if (op == "capabilities") { lock (_gate) return new JsonObject { ["protocol"] = 4,["appUpdateProtocol"]=1,["syncGroupProtocol"]=1,["userDataFormat"]=3,["groupActive"]=_app.GroupSync.Active,["peerScheduleProtocol"]=1,["fileProtocol"]=3,["stSyncProtocol"]=1,["contentHashing"]=false,["conflictProtocol"]=1,["conflictStatusProtocol"]=1,["syncNetworkPolicy"]=true,["syncPerformanceDiagnostics"]=true,["fileDeltaProtocol"]=1,["fileAudioReuse"]=1,["localFileIndex"]=1,["fileComparisonPolicy"]="mtime_then_size_then_last_edit",["comparison"]="size+mtime-exact", ["authorizationPolicy"] = LanPairingPolicy.Mode, ["userDataSyncReady"] = Merge is not null, ["permissions"] = LanPairingPolicy.Permissions(), ["expiresAt"] = null, ["credentialPolicy"]="until_revoked" }; }
+        if (op == "capabilities")
+        {
+            lock (_gate)
+            {
+                var (lanEndpoints, externalEndpoint) = BuildAdvertisedEndpointsLocked();
+                return new JsonObject
+                {
+                    ["protocol"] = 4,
+                    ["appUpdateProtocol"] = 1,
+                    ["lanFirstProtocol"] = 1,
+                    ["lanEndpoints"] = lanEndpoints,
+                    ["externalEndpoint"] = externalEndpoint,
+                    ["syncGroupProtocol"] = 1,
+                    ["userDataFormat"] = 3,
+                    ["groupActive"] = _app.GroupSync.Active,
+                    ["peerScheduleProtocol"] = 1,
+                    ["fileProtocol"] = 3,
+                    ["stSyncProtocol"] = 1,
+                    ["contentHashing"] = false,
+                    ["conflictProtocol"] = 1,
+                    ["conflictStatusProtocol"] = 1,
+                    ["syncNetworkPolicy"] = true,
+                    ["syncPerformanceDiagnostics"] = true,
+                    ["fileDeltaProtocol"] = 1,
+                    ["fileAudioReuse"] = 1,
+                    ["localFileIndex"] = 1,
+                    ["fileComparisonPolicy"] = "mtime_then_size_then_last_edit",
+                    ["comparison"] = "size+mtime-exact",
+                    ["authorizationPolicy"] = LanPairingPolicy.Mode,
+                    ["userDataSyncReady"] = Merge is not null,
+                    ["permissions"] = LanPairingPolicy.Permissions(),
+                    ["expiresAt"] = null,
+                    ["credentialPolicy"] = "until_revoked",
+                };
+            }
+        }
         lock (_gate)
         {
             RequireOperation(device, op);

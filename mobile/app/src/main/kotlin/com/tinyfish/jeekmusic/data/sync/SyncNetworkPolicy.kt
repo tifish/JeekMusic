@@ -45,6 +45,7 @@ class SyncNetworkPolicy @Inject constructor(
     val excludedWifis: List<String> get() = readStringArray("excludedWifis")
     val knownWifiSsids: List<String> get() = readStringArray("knownWifiSsids")
     val waitingForWifi get() = snapshot().waitingForWifi
+    internal val isOnWifi: Boolean get() = wifiNetwork() != null
     internal val hasSyncNetwork: Boolean
         get() {
             val snap = snapshot()
@@ -231,7 +232,7 @@ class SyncNetworkPolicy @Inject constructor(
         }
     }
 
-    internal fun connect(socket: Socket, host: String, port: Int) {
+    internal fun connect(socket: Socket, host: String, port: Int, connectTimeoutMs: Int = 10_000) {
         val (network, restricted) = synchronized(sockets) {
             requireAllowed()
             val restricted = wifiOnly
@@ -248,7 +249,7 @@ class SyncNetworkPolicy @Inject constructor(
                 InetSocketAddress(network.getByName(host), port)
             } else InetSocketAddress(host, port)
             requireAllowed()
-            socket.connect(address, 10_000)
+            socket.connect(address, connectTimeoutMs)
             requireAllowed()
         } catch (e: Exception) { release(socket); throw e }
     }

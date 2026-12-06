@@ -86,6 +86,70 @@ class LanSyncStore @Inject constructor(@param:ApplicationContext context: Contex
     fun updatePeer(peerId: String, change: (JSONObject) -> Unit) = update(false) { state ->
         change(LanPeerSettings.rows(state).single { it.getString("peerId") == peerId })
     }
+
+    internal fun recordActiveEndpoint(peerId: String, host: String, port: Int, viaLan: Boolean) {
+        if (peerId.isEmpty() || host.isEmpty() || port !in 1..65535) return
+        runCatching {
+            updatePeer(peerId) { peer ->
+                peer.put("host", host).put("port", port)
+                if (viaLan && LanDiscovery.isPrivateLanIp(host)) {
+                    val existing = LanProtocol.readLanEndpoints(peer)
+                        .filterNot { it.host == host && it.port == port }
+                    val merged = (listOf(LanDiscovery.Endpoint(host, port)) + existing).take(8)
+                    peer.put("lanEndpoints", LanProtocol.encodeEndpoints(merged))
+                } else if (!viaLan && !LanDiscovery.isPrivateLanIp(host) && !peer.has("externalEndpoint")) {
+                    peer.put("externalEndpoint", JSONObject().put("host", host).put("port", port))
+                }
+            }
+        }
+    }
+
+    internal fun recordAdvertisedEndpoints(
+        peerId: String,
+        lanEndpoints: List<LanDiscovery.Endpoint>,
+        externalEndpoint: LanDiscovery.Endpoint?,
+        hasExternalField: Boolean,
+    ) {
+        if (peerId.isEmpty()) return
+        runCatching {
+            updatePeer(peerId) { peer ->
+                val validLan = lanEndpoints.filter { LanDiscovery.isPrivateLanIp(it.host) && it.port in 1..65535 }.distinct()
+                if (validLan.isNotEmpty()) {
+                    val currentHost = peer.optString("host")
+                    val currentPort = peer.optInt("port", 0)
+                    val ordered = if (validLan.any { it.host == currentHost && it.port == currentPort }) {
+                        listOf(LanDiscovery.Endpoint(currentHost, currentPort)) +
+                            validLan.filterNot { it.host == currentHost && it.port == currentPort }
+                    } else validLan
+                    peer.put("lanEndpoints", LanProtocol.encodeEndpoints(ordered.take(8)))
+                }
+                if (hasExternalField) {
+                    if (externalEndpoint != null && externalEndpoint.host.isNotBlank() && externalEndpoint.port in 1..65535) {
+                        peer.put("externalEndpoint", JSONObject().put("host", externalEndpoint.host).put("port", externalEndpoint.port))
+                    } else {
+                        peer.remove("externalEndpoint")
+                    }
+                }
+            }
+        }
+    }
+
+    internal fun endpointObserver(peerId: String, onChanged: (() -> Unit)? = null): LanProtocol.EndpointObserver =
+        object : LanProtocol.EndpointObserver {
+            override fun onConnected(host: String, port: Int, viaLan: Boolean) {
+                recordActiveEndpoint(peerId, host, port, viaLan)
+                onChanged?.invoke()
+            }
+
+            override fun onAdvertised(
+                lanEndpoints: List<LanDiscovery.Endpoint>,
+                externalEndpoint: LanDiscovery.Endpoint?,
+                hasExternalField: Boolean,
+            ) {
+                recordAdvertisedEndpoints(peerId, lanEndpoints, externalEndpoint, hasExternalField)
+                onChanged?.invoke()
+            }
+        }
     fun forgetPeer(peerId: String) = update(false) { state ->
         state.put("peers", JSONArray(LanPeerSettings.rows(state).filterNot { it.getString("peerId") == peerId }))
         state.put("mappings", JSONArray(mappings().filterNot { it.optString("peerId") == peerId }))

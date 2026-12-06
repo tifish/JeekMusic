@@ -33,7 +33,7 @@ class GroupSyncService @Inject constructor(
     suspend fun pause(value: Boolean) { sync.pauseGroup(value);if(value)cancel();refresh() }
     suspend fun join(peer: String)=withContext(Dispatchers.IO) { gate.withLock {
         val incarnation=sync.groupJoinIncarnation(peer)
-        LanProtocol(store.connection(peer),networkPolicy).use { client ->
+        LanProtocol(store.connection(peer), networkPolicy, store.endpointObserver(peer)).use { client ->
             transport=client
             try {
                 if(client.call("capabilities").optInt("syncGroupProtocol")!=1)throw GroupSyncException("upgrade_required")
@@ -48,7 +48,8 @@ class GroupSyncService @Inject constructor(
         val local=refresh();check(local.optBoolean("joined"))
         sync.groupFrame { true }
         val incarnation=sync.groupRecoveryIncarnation()
-        LanProtocol(store.connection(local.getString("peerId")),networkPolicy).use { client ->
+        val peerId = local.getString("peerId")
+        LanProtocol(store.connection(peerId), networkPolicy, store.endpointObserver(peerId)).use { client ->
             transport=client
             try {
                 val remote=client.call("group_recover",JSONObject().put("syncGroupProtocol",1).put("groupId",local.getString("groupId")).put("incarnation",incarnation))

@@ -210,6 +210,16 @@ public sealed class CompanionUpdateServerTests
                 Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);
             }
 
+            // Configure external address to verify dual-endpoint advertisement in Diagnostics, pair, and capabilities.
+            app.LanSync.SetExternalAddress("home.example.com:49000");
+
+            var diag = app.LanSync.Diagnostics();
+            Assert.Equal(1, diag["lanFirstProtocol"]!.GetValue<int>());
+            // Bound to 127.0.0.1 -> loopback must not be advertised as a LAN endpoint.
+            Assert.Empty(diag["lanEndpoints"]!.AsArray());
+            Assert.Equal("home.example.com", diag["externalEndpoint"]!["host"]!.GetValue<string>());
+            Assert.Equal(49000, diag["externalEndpoint"]!["port"]!.GetValue<int>());
+
             // 2. Paired TLS app_release and app_apk_read on the SAME TCP port.
             var invite = app.LanSync.Invite("192.168.1.10", port);
             var invitationCode = invite.Split('/').Last();
@@ -228,6 +238,10 @@ public sealed class CompanionUpdateServerTests
                 });
                 var paired = await LanSyncService.ReadFrame(ssl);
                 token = paired["token"]!.GetValue<string>();
+                Assert.NotNull(paired["lanEndpoints"]);
+                Assert.Empty(paired["lanEndpoints"]!.AsArray());
+                Assert.Equal("home.example.com", paired["externalEndpoint"]!["host"]!.GetValue<string>());
+                Assert.Equal(49000, paired["externalEndpoint"]!["port"]!.GetValue<int>());
             }
 
             using (var tcp = new TcpClient("127.0.0.1", port))
@@ -253,6 +267,16 @@ public sealed class CompanionUpdateServerTests
 
                 var caps = await Call("capabilities", new JsonObject());
                 Assert.Equal(1, caps["appUpdateProtocol"]!.GetValue<int>());
+                Assert.Equal(1, caps["lanFirstProtocol"]!.GetValue<int>());
+                Assert.Empty(caps["lanEndpoints"]!.AsArray());
+                Assert.Equal("home.example.com", caps["externalEndpoint"]!["host"]!.GetValue<string>());
+                Assert.Equal(49000, caps["externalEndpoint"]!["port"]!.GetValue<int>());
+
+                // Clearing externalAddress removes externalEndpoint from subsequent capabilities.
+                app.LanSync.SetExternalAddress("");
+                var capsNoExt = await Call("capabilities", new JsonObject());
+                Assert.True(capsNoExt.ContainsKey("externalEndpoint"));
+                Assert.Null(capsNoExt["externalEndpoint"]);
 
                 var rel = await Call("app_release", new JsonObject());
                 Assert.True(rel["available"]!.GetValue<bool>());

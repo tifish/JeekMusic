@@ -49,7 +49,7 @@ class PairedPcUpdateBackend @Inject constructor(
             currentCoroutineContext().ensureActive()
             val peerId = peer.optString("peerId")
             try {
-                LanProtocol(peer, networkPolicy) { host, port -> persistEndpoint(peerId, host, port) }.use { client ->
+                LanProtocol(peer, networkPolicy, store.endpointObserver(peerId)).use { client ->
                     val caps = client.call("capabilities")
                     anyReachable = true
                     if (caps.optInt("appUpdateProtocol") < 1) return@use
@@ -101,7 +101,7 @@ class PairedPcUpdateBackend @Inject constructor(
         // automatic background prefetch stays bounded by SyncNetworkPolicy / Wi-Fi constraints.
         val policy = if (automatic) networkPolicy else null
 
-        LanProtocol(peer, policy) { host, port -> persistEndpoint(peerId, host, port) }.use { client ->
+        LanProtocol(peer, policy, store.endpointObserver(peerId)).use { client ->
             destination.outputStream().use { output ->
                 var offset = 0L
                 val expectedSize = info.sizeBytes
@@ -135,15 +135,6 @@ class PairedPcUpdateBackend @Inject constructor(
         return all.sortedBy { peer ->
             val idx = preferredIds.indexOf(peer.optString("peerId"))
             if (idx >= 0) idx else preferredIds.size
-        }
-    }
-
-    private fun persistEndpoint(peerId: String, host: String, port: Int) {
-        if (peerId.isEmpty() || host.isEmpty() || port !in 1..65535) return
-        runCatching {
-            store.updatePeer(peerId) { peer ->
-                peer.put("host", host).put("port", port)
-            }
         }
     }
 

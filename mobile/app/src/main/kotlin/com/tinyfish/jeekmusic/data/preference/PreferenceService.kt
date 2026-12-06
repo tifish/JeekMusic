@@ -126,7 +126,7 @@ class PreferenceService @Inject constructor(@param:ApplicationContext private va
         val peer="pc:"+connection.getString("pin")
         var upload=(store.local("upload:$peer") ?: "0").toLong()
         var pages=0
-        com.tinyfish.jeekmusic.data.sync.LanProtocol(connection, networkPolicy).use { client ->
+        com.tinyfish.jeekmusic.data.sync.LanProtocol(connection, networkPolicy, lan.endpointObserver(connection.optString("peerId"))).use { client ->
             transport=client
             com.tinyfish.jeekmusic.data.sync.LanProtocol.requirePairedCapabilities(client.call("capabilities"))
             if(includeUserData && !userData.groupStatus().optBoolean("joined")) userData.acceptLan(client.call("state",userData.exportLan(false).put("includeFeatures",false)))
@@ -178,7 +178,8 @@ class PreferenceService @Inject constructor(@param:ApplicationContext private va
     }
     private suspend fun synchronizeResults() {
         val generation=store.generation
-        com.tinyfish.jeekmusic.data.sync.LanProtocol(metadataConnection(), networkPolicy).use { client ->
+        val connection=metadataConnection()
+        com.tinyfish.jeekmusic.data.sync.LanProtocol(connection, networkPolicy, lan.endpointObserver(connection.optString("peerId"))).use { client ->
             val cursor=DesktopResultCursor(store); var pages=0
             do {
                 currentCoroutineContext().ensureActive()
@@ -234,7 +235,8 @@ class PreferenceService @Inject constructor(@param:ApplicationContext private va
     suspend fun learningAction(action: String,downloadConfirmed: Boolean=false)=withContext(Dispatchers.IO) {
         require(action in listOf("status","learn","resume","cancel"))
         if(action!="status") synchronize()
-        com.tinyfish.jeekmusic.data.sync.LanProtocol(metadataConnection(), networkPolicy).use {
+        val connection=metadataConnection()
+        com.tinyfish.jeekmusic.data.sync.LanProtocol(connection, networkPolicy, lan.endpointObserver(connection.optString("peerId"))).use {
             val response=it.call("preference_training",JSONObject().put("protocol",PreferenceStore.VERSION).put("action",action).put("downloadConfirmed",downloadConfirmed))
             val state=if(action=="status") response.optJSONObject("learning") ?: response else response
             response.optJSONArray("heads")?.let { store.setLocal("desktop-head-summaries",it.toString()) }

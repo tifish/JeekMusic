@@ -38,6 +38,7 @@ internal object LanPeerSettings {
         val peers = rows(state)
         require(peers.size <= MAX_PEERS && peers.map { it.getString("peerId") }.toSet().size == peers.size) { "Invalid peer list" }
         require(peers.all { it.getString("peerId").matches(Regex("[a-zA-Z0-9_-]{1,64}")) }) { "Invalid peer identity" }
+        for (peer in peers) seedDualEndpoints(peer)
         val primary = state.optString("primaryPeerId")
         val connection = peers.singleOrNull { it.getString("peerId") == primary }
         if (connection != null) state.put("connection", JSONObject(connection.toString())) else state.remove("connection")
@@ -47,6 +48,22 @@ internal object LanPeerSettings {
         if (connection != null && mappings != null) repeat(mappings.length()) { index ->
             val mapping = mappings.getJSONObject(index)
             if (!mapping.has("peerId")) mapping.put("peerId", primary)
+        }
+    }
+
+    /** Preserves initial LAN or external endpoint separately so switching routes never erases the other. */
+    internal fun seedDualEndpoints(peer: JSONObject) {
+        val host = peer.optString("host").trim()
+        val port = peer.optInt("port", 0)
+        if (host.isEmpty() || port !in 1..65535) return
+        if (LanDiscovery.isPrivateLanIp(host)) {
+            if (!peer.has("lanEndpoints")) {
+                peer.put("lanEndpoints", JSONArray().put(JSONObject().put("host", host).put("port", port)))
+            }
+        } else {
+            if (!peer.has("externalEndpoint")) {
+                peer.put("externalEndpoint", JSONObject().put("host", host).put("port", port))
+            }
         }
     }
 

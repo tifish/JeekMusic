@@ -158,15 +158,7 @@ class LanSyncService @Inject constructor(
         if(!different)localFileIndex.confirm(key,refreshed.revision)
         different
     }
-    private fun persistDiscoveredEndpoint(peerId: String, host: String, port: Int) {
-        if (peerId.isEmpty() || host.isEmpty() || port !in 1..65535) return
-        runCatching {
-            store.updatePeer(peerId) { peer ->
-                peer.put("host", host).put("port", port)
-            }
-            report()
-        }
-    }
+    private fun endpointObserver(peerId: String) = store.endpointObserver(peerId) { report() }
     /** Runtime checkpoints must not overwrite a pause or mapping edit made by the UI. */
     private fun saveMappingRuntime(mapping: JSONObject) {
         store.update { state ->
@@ -180,7 +172,7 @@ class LanSyncService @Inject constructor(
     }
     internal fun pollFileRevision(mapping: JSONObject): String {
         val peerId = mappingPeer(mapping)
-        LanProtocol(store.connectionFor(mapping), networkPolicy) { host, port -> persistDiscoveredEndpoint(peerId, host, port) }.use { client ->
+        LanProtocol(store.connectionFor(mapping), networkPolicy, endpointObserver(peerId)).use { client ->
             val opened=client.call("file_open",JSONObject().put("fileProtocol",3).put("rootId",mapping.getString("rootId")).put("mapping",mapping.getString("key")).put("selection",mapping.getJSONArray("selection")))
             if(opened.optBoolean("deferred") || opened.optBoolean("conflict"))throw java.io.IOException("scope_unavailable")
             return client.call("file_revision",JSONObject().put("fileProtocol",3).put("scope",opened.getString("scope"))).getString("revision")
@@ -191,7 +183,7 @@ class LanSyncService @Inject constructor(
             val connection=store.connectionFor(mapping)
             val peerId=mappingPeer(mapping)
             if (!peerReady(peerId)) return@runCatching
-            LanProtocol(connection, networkPolicy) { host, port -> persistDiscoveredEndpoint(peerId, host, port) }.use { client ->
+            LanProtocol(connection, networkPolicy, endpointObserver(peerId)).use { client ->
                 val schedule=JSONObject(value.toString()).put("paused",!mapping.optBoolean("enabled",true))
                 connection.optJSONObject("schedule")?.let { peer ->
                     schedule.put("backoffUntil",maxOf(value.optLong("backoffUntil"),peer.optLong("backoffUntil")))
@@ -240,7 +232,7 @@ class LanSyncService @Inject constructor(
             if(current.isEmpty())return
             for ((peerId,peerRows) in current.groupBy { mappingPeer(mappings.getValue(it.getString("mapping"))) }) {
               if (!peerReady(peerId)) continue
-              try { LanProtocol(store.connection(peerId), networkPolicy) { host, port -> persistDiscoveredEndpoint(peerId, host, port) }.use { client ->
+              try { LanProtocol(store.connection(peerId), networkPolicy, endpointObserver(peerId)).use { client ->
                 if(client.call("capabilities").optInt("conflictStatusProtocol")<1)return@use
                 for((scopeId,group) in peerRows.groupBy { it.getString("scope") }) {
                     fun call(op: String,args: JSONObject)=client.call(op,args.put("fileProtocol",3).put("scope",scopeId))
@@ -303,7 +295,7 @@ class LanSyncService @Inject constructor(
         return value.take(separator)+": "+context.getString(resource)
     }
     private fun protocol(peerId: String = store.selectedPeerId(), tracked: Boolean = false) =
-        LanProtocol(store.connection(peerId), networkPolicy) { host, port -> persistDiscoveredEndpoint(peerId, host, port) }.also { if(tracked)transport = it }
+        LanProtocol(store.connection(peerId), networkPolicy, endpointObserver(peerId)).also { if(tracked)transport = it }
 
     private suspend fun exchangeUserData(includeFeatures: Boolean) {
         val group=groups.refresh()
@@ -340,6 +332,11 @@ class LanSyncService @Inject constructor(
             client.close()
             require(response.optInt("protocol") == 4) { "Upgrade the PC for LAN protocol 4" }
             connection.put("token", response.getString("token")).put("name", response.optString("name", uri.host))
+            val lanEndpoints = LanProtocol.readLanEndpoints(response)
+            if (lanEndpoints.isNotEmpty()) connection.put("lanEndpoints", LanProtocol.encodeEndpoints(lanEndpoints))
+            LanProtocol.readEndpoint(response.optJSONObject("externalEndpoint"))?.let { ext ->
+                connection.put("externalEndpoint", JSONObject().put("host", ext.host).put("port", ext.port))
+            }
             store.addPeer(connection); report()
             automation.configure()
             _status.value = LanStatus(text = context.getString(R.string.lan_paired_identity, connection.getString("name"), uri.endpoint))

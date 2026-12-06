@@ -15,8 +15,32 @@ import javax.net.ssl.X509TrustManager
 internal class LanProtocol(
     private val connection: JSONObject,
     private val networkPolicy: SyncNetworkPolicy? = null,
-    private val onEndpointDiscovered: ((String, Int) -> Unit)? = null,
+    private val endpointObserver: EndpointObserver? = null,
 ) : java.io.Closeable {
+    interface EndpointObserver {
+        fun onConnected(host: String, port: Int, viaLan: Boolean) {}
+        fun onAdvertised(
+            lanEndpoints: List<LanDiscovery.Endpoint>,
+            externalEndpoint: LanDiscovery.Endpoint?,
+            hasExternalField: Boolean,
+        ) {}
+    }
+
+    constructor(
+        connection: JSONObject,
+        networkPolicy: SyncNetworkPolicy? = null,
+        onEndpointDiscovered: ((String, Int) -> Unit)?,
+    ) : this(
+        connection,
+        networkPolicy,
+        onEndpointDiscovered?.let { cb ->
+            object : EndpointObserver {
+                override fun onConnected(host: String, port: Int, viaLan: Boolean) {
+                    if (viaLan) cb(host, port)
+                }
+            }
+        },
+    )
     private var rawSocket: Socket? = null
     @Volatile var active: Socket? = null
     private var input: DataInputStream? = null
@@ -96,6 +120,17 @@ internal class LanProtocol(
                 }
             }
             if(op in setOf("plan","file_probe","file_verify","file_ack","file_finish","file_delete","file_audio_layout","file_reuse_audio")) activePlan.set(null)
+            if ((op == "capabilities" || op == "pair") && (result.has("lanEndpoints") || result.has("externalEndpoint"))) {
+                val lan = readLanEndpoints(result)
+                val ext = readEndpoint(result.optJSONObject("externalEndpoint"))
+                val hasExternal = result.has("externalEndpoint")
+                if (lan.isNotEmpty()) connection.put("lanEndpoints", encodeEndpoints(lan))
+                if (hasExternal) {
+                    if (ext != null) connection.put("externalEndpoint", JSONObject().put("host", ext.host).put("port", ext.port))
+                    else connection.remove("externalEndpoint")
+                }
+                runCatching { endpointObserver?.onAdvertised(lan, ext, hasExternal) }
+            }
             return result
         } catch (e: Exception) { if(cancelled) cancelRemotePlan(); close(); networkPolicy?.requireAllowed(); throw e }
     }
@@ -115,38 +150,66 @@ internal class LanProtocol(
     private fun connect() {
         val pin = connection.getString("pin")
         require(pin.matches(Regex("[0-9a-f]{64}"))) { "Invalid certificate fingerprint" }
-        val host = connection.getString("host")
-        val port = connection.getInt("port")
-        try {
-            connectEndpoint(host, port, pin)
-        } catch (firstError: Exception) {
-            if (cancelled ||
-                onEndpointDiscovered == null ||
-                firstError is SyncWifiRequiredException ||
-                firstError is javax.net.ssl.SSLException ||
-                firstError is java.security.cert.CertificateException ||
-                firstError !is java.io.IOException
-            ) {
-                throw firstError
+        val (lanCandidates, externalCandidates) = candidatePlan(connection)
+        require(lanCandidates.isNotEmpty() || externalCandidates.isNotEmpty()) { "Missing PC endpoint" }
+
+        val preferLan = networkPolicy?.isOnWifi ?: true
+        val isLoopbackFixture = lanCandidates.isNotEmpty() &&
+            lanCandidates.all { it.host == "127.0.0.1" } &&
+            externalCandidates.isEmpty()
+
+        val tried = LinkedHashSet<LanDiscovery.Endpoint>()
+        var firstError: Exception? = null
+
+        fun tryEndpoint(ep: LanDiscovery.Endpoint, viaLan: Boolean, timeoutMs: Int): Boolean {
+            if (!tried.add(ep)) return false
+            if (cancelled) throw firstError ?: java.io.IOException("LAN transfer cancelled")
+            return try {
+                connectEndpoint(ep.host, ep.port, pin, timeoutMs)
+                connection.put("host", ep.host).put("port", ep.port)
+                runCatching { endpointObserver?.onConnected(ep.host, ep.port, viaLan) }
+                true
+            } catch (e: Exception) {
+                close()
+                if (cancelled ||
+                    e is SyncWifiRequiredException ||
+                    e is javax.net.ssl.SSLException ||
+                    e is java.security.cert.CertificateException ||
+                    e !is java.io.IOException
+                ) {
+                    throw e
+                }
+                if (firstError == null) firstError = e
+                false
             }
-            val discovered = LanDiscovery.discoverLanEndpoints(pin, timeoutMs = 800)
-                .filterNot { it.host == host && it.port == port }
-            if (discovered.isEmpty()) throw firstError
-            for (candidate in discovered) {
-                if (cancelled) throw firstError
-                try {
-                    connectEndpoint(candidate.host, candidate.port, pin)
-                    connection.put("host", candidate.host).put("port", candidate.port)
-                    runCatching { onEndpointDiscovered?.invoke(candidate.host, candidate.port) }
-                    return
-                } catch (_: Exception) {
-                    close()
+        }
+
+        if (preferLan) {
+            for (ep in lanCandidates) {
+                if (tryEndpoint(ep, viaLan = true, timeoutMs = LAN_CONNECT_TIMEOUT_MS)) return
+            }
+            if (!isLoopbackFixture) {
+                val discovered = LanDiscovery.discoverLanEndpoints(pin, timeoutMs = LAN_DISCOVERY_TIMEOUT_MS)
+                for (ep in discovered) {
+                    if (tryEndpoint(ep, viaLan = true, timeoutMs = LAN_CONNECT_TIMEOUT_MS)) return
                 }
             }
-            throw firstError
+            for (ep in externalCandidates) {
+                if (tryEndpoint(ep, viaLan = false, timeoutMs = EXTERNAL_CONNECT_TIMEOUT_MS)) return
+            }
+        } else {
+            for (ep in externalCandidates) {
+                if (tryEndpoint(ep, viaLan = false, timeoutMs = EXTERNAL_CONNECT_TIMEOUT_MS)) return
+            }
+            for (ep in lanCandidates) {
+                if (tryEndpoint(ep, viaLan = true, timeoutMs = LAN_CONNECT_TIMEOUT_MS)) return
+            }
         }
+
+        throw firstError ?: java.io.IOException("PC is unreachable")
     }
-    private fun connectEndpoint(host: String, port: Int, pin: String) {
+
+    private fun connectEndpoint(host: String, port: Int, pin: String, connectTimeoutMs: Int = EXTERNAL_CONNECT_TIMEOUT_MS) {
         val trust = object : X509TrustManager {
             override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
             override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) { error("Client trust not used") }
@@ -161,8 +224,8 @@ internal class LanProtocol(
         rawSocket = socket
         active = socket
         try {
-            if (networkPolicy != null) networkPolicy.connect(socket, host, port)
-            else socket.connect(InetSocketAddress(host, port), 10_000)
+            if (networkPolicy != null) networkPolicy.connect(socket, host, port, connectTimeoutMs)
+            else socket.connect(InetSocketAddress(host, port), connectTimeoutMs)
             socket.soTimeout = 10_000
             val ssl = tls.socketFactory.createSocket(socket, host, port, true) as SSLSocket
             active = ssl
@@ -178,6 +241,58 @@ internal class LanProtocol(
         }
     }
     companion object {
+        internal const val LAN_CONNECT_TIMEOUT_MS = 1_500
+        internal const val EXTERNAL_CONNECT_TIMEOUT_MS = 10_000
+        internal const val LAN_DISCOVERY_TIMEOUT_MS = 450
+
+        internal fun readEndpoint(obj: JSONObject?): LanDiscovery.Endpoint? {
+            if (obj == null) return null
+            val host = obj.optString("host").trim()
+            val port = obj.optInt("port", 0)
+            if (host.isEmpty() || port !in 1..65535) return null
+            return LanDiscovery.Endpoint(host, port)
+        }
+
+        internal fun readLanEndpoints(obj: JSONObject): List<LanDiscovery.Endpoint> {
+            val arr = obj.optJSONArray("lanEndpoints") ?: return emptyList()
+            val out = LinkedHashSet<LanDiscovery.Endpoint>()
+            for (i in 0 until arr.length()) {
+                val ep = readEndpoint(arr.optJSONObject(i))
+                if (ep != null && LanDiscovery.isPrivateLanIp(ep.host)) out += ep
+            }
+            return out.toList()
+        }
+
+        internal fun encodeEndpoints(endpoints: List<LanDiscovery.Endpoint>): org.json.JSONArray {
+            val arr = org.json.JSONArray()
+            for (ep in endpoints) {
+                arr.put(JSONObject().put("host", ep.host).put("port", ep.port))
+            }
+            return arr
+        }
+
+        /** Splits a peer connection into ordered LAN candidates and external candidates without losing either. */
+        internal fun candidatePlan(connection: JSONObject): Pair<List<LanDiscovery.Endpoint>, List<LanDiscovery.Endpoint>> {
+            val lan = LinkedHashSet<LanDiscovery.Endpoint>()
+            val external = LinkedHashSet<LanDiscovery.Endpoint>()
+
+            val activeHost = connection.optString("host").trim()
+            val activePort = connection.optInt("port", 0)
+            val active = if (activeHost.isNotEmpty() && activePort in 1..65535) {
+                LanDiscovery.Endpoint(activeHost, activePort)
+            } else null
+
+            if (active != null && LanDiscovery.isPrivateLanIp(active.host)) lan += active
+            lan += readLanEndpoints(connection)
+
+            readEndpoint(connection.optJSONObject("externalEndpoint"))?.let { ep ->
+                if (LanDiscovery.isPrivateLanIp(ep.host)) lan += ep else external += ep
+            }
+            if (active != null && !LanDiscovery.isPrivateLanIp(active.host)) external += active
+
+            return lan.toList() to external.toList()
+        }
+
         internal fun retriesBusy(op: String): Boolean = op in setOf(
             "group_info","group_join","group_push","group_pull","group_snapshot","group_snapshot_rows","group_ack","group_recover",
             "roots","tree","plan","plan_status","manifest","read","capabilities","state","preference_delta","preference_results",

@@ -42,6 +42,7 @@ import com.tinyfish.jeekmusic.data.sync.LanMappingTargets
 import com.tinyfish.jeekmusic.data.sync.LanMappingBusyException
 import com.tinyfish.jeekmusic.data.sync.LanSyncService
 import com.tinyfish.jeekmusic.data.sync.LanInvitation
+import com.tinyfish.jeekmusic.data.sync.LanProtocol
 import com.tinyfish.jeekmusic.data.sync.LanRemoteException
 import com.tinyfish.jeekmusic.data.sync.WifiCandidate
 import com.tinyfish.jeekmusic.data.sync.WifiCandidateSource
@@ -106,7 +107,7 @@ fun LanSyncSettings(lan: LanSyncService) {
     Column(Modifier.fillMaxWidth()) {
         SettingsSectionHeader(stringResource(R.string.sync_connection))
         SettingSummary(stringResource(R.string.lan_intro), Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-        SettingSummary(connection?.let { stringResource(R.string.lan_paired_identity, it.optString("name", it.optString("host")), "${it.optString("host")}:${it.optInt("port")}") }
+        SettingSummary(connection?.let { stringResource(R.string.lan_paired_identity, it.optString("name", it.optString("host")), formatPeerEndpoints(it)) }
             ?: stringResource(R.string.sync_not_paired), Modifier.padding(horizontal = 16.dp, vertical = 8.dp).testTag("lan_connection"))
         for (peer in peers) {
             val id=peer.getString("peerId")
@@ -114,7 +115,7 @@ fun LanSyncSettings(lan: LanSyncService) {
             val summary=if(state?.optBoolean("cancelled")==true) stringResource(R.string.sync_cancelled)
                 else if(state?.optString("state")=="backoff") stringResource(R.string.sync_retry_waiting)
                 else if(id==selectedPeer) stringResource(R.string.sync_peer_selected) else stringResource(R.string.sync_peer_select)
-            SettingItem(peer.optString("name",peer.optString("host")), summary="${peer.optString("host")}:${peer.optInt("port")}\n$summary", enabled=!busy,
+            SettingItem(peer.optString("name",peer.optString("host")), summary="${formatPeerEndpoints(peer)}\n$summary", enabled=!busy,
                 modifier=Modifier.testTag("sync_peer_$id"),onClick={ lan.selectPeer(id);roots=null;rootsError=null })
         }
         if (paired) {
@@ -630,6 +631,19 @@ private fun targetLabel(uri: Uri): String = runCatching {
     val path = id.substringAfter(':', "").trimEnd('/')
     if (path.isNotEmpty()) path else volume
 }.getOrDefault(uri.lastPathSegment.orEmpty())
+
+@Composable
+private fun formatPeerEndpoints(peer: JSONObject): String {
+    val (lanEndpoints, externalEndpoints) = LanProtocol.candidatePlan(peer)
+    val lanText = lanEndpoints.firstOrNull()?.let { "${it.host}:${it.port}" }
+    val extText = externalEndpoints.firstOrNull()?.let { "${it.host}:${it.port}" }
+    return when {
+        lanText != null && extText != null -> stringResource(R.string.sync_endpoint_lan_and_external, lanText, extText)
+        lanText != null -> lanText
+        extText != null -> extText
+        else -> "${peer.optString("host")}:${peer.optInt("port")}"
+    }
+}
 
 private fun pairingError(e: Exception): Int = when {
     e is LanRemoteException -> if (e.code == "invitation_rejected" || e.code == "unauthorized" || e.message?.startsWith("Authorization denied") == true) R.string.lan_invitation_rejected else R.string.lan_pair_refused

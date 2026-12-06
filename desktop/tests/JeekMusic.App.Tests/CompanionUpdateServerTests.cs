@@ -347,4 +347,91 @@ public sealed class CompanionUpdateServerTests
             return 0;
         }, CancellationToken.None);
     }
+
+    [Fact]
+    public async Task CheckUpdateStillSyncsCompanionApkWhenDesktopManifestReturns404()
+    {
+        using var session = HeadlessUnitTestSession.StartNew(typeof(LayoutRenderingApplication));
+        await session.Dispatch(async () =>
+        {
+            var root = Path.Combine(Path.GetTempPath(), "jeek-check-update-decoupled-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                var androidDir = Path.Combine(root, "android");
+                Directory.CreateDirectory(androidDir);
+                var apkBytes = Encoding.UTF8.GetBytes("DECOUPLED-ANDROID-APK-V55-" + new string('M', 8192));
+                var apkSha = Convert.ToHexStringLower(SHA256.HashData(apkBytes));
+
+                var handler = new MockHttpHandler(req =>
+                {
+                    var path = req.RequestUri!.AbsolutePath;
+                    if (path.EndsWith("desktop-latest.json", StringComparison.Ordinal))
+                        return new HttpResponseMessage(HttpStatusCode.NotFound);
+                    if (path.EndsWith("android-latest.json", StringComparison.Ordinal))
+                    {
+                        var manifest = new JsonObject
+                        {
+                            ["version"] = 55,
+                            ["displayVersion"] = "v55",
+                            ["tag"] = "latest",
+                            ["file"] = "JeekMusic-android.apk",
+                            ["size"] = apkBytes.Length,
+                            ["sha256"] = apkSha,
+                            ["notes"] = "Android only release",
+                        };
+                        return new HttpResponseMessage(HttpStatusCode.OK)
+                        {
+                            Content = new StringContent(manifest.ToJsonString(), Encoding.UTF8, "application/json"),
+                        };
+                    }
+                    if (path.EndsWith("JeekMusic-android.apk", StringComparison.Ordinal))
+                        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(apkBytes) };
+                    return new HttpResponseMessage(HttpStatusCode.NotFound);
+                });
+
+                var settings = new SettingsStore(Path.Combine(root, "settings.json"));
+                using var app = new AppServices(settings, new LibraryDb(":memory:"),
+                    source => new PlayerService(source, o => new OutputModeSwitchTests.FakeEngine(o), new OutputModeSwitchTests.FakeEndpointVolume()),
+                    owner => new LanSyncService(owner, null, Path.Combine(root, "lan.json"), false));
+
+                var desktopClient = new AppUpdateClient(
+                    new UpdateOptions
+                    {
+                        Sources = [new UpdateSource("Test", "https://example.test/desktop-latest.json", "https://example.test/JeekMusic-desktop-win-x64.zip")],
+                        AppExeName = "JeekMusic.exe",
+                        StagingRoot = Path.Combine(root, "update"),
+                        CurrentVersion = 0,
+                    },
+                    () => new HttpClient(handler, disposeHandler: false));
+                var companionSync = new CompanionPackageSync(
+                    new CompanionPackageSyncOptions
+                    {
+                        Sources = [new UpdateSource("Test", "https://example.test/android-latest.json", "https://example.test/JeekMusic-android.apk")],
+                        Directory = androidDir,
+                        ApplicationId = "com.tinyfish.jeekmusic",
+                        ApkFileName = "JeekMusic-android.apk",
+                    },
+                    () => new HttpClient(handler, disposeHandler: false));
+                app.Updates = new UpdateService(settings, desktopClient, companionSync);
+
+                var tools = new McpTools(app);
+                var result = await tools.CallAsync("check_update", new JsonObject());
+
+                Assert.False(result["available"]!.GetValue<bool>());
+                Assert.Contains("404", result["desktopError"]!.GetValue<string>());
+                var companion = result["companionPackage"]!.AsObject();
+                Assert.True(companion["available"]!.GetValue<bool>());
+                Assert.True(companion["downloaded"]!.GetValue<bool>());
+                Assert.Equal(55L, companion["versionCode"]!.GetValue<long>());
+                Assert.Equal(apkSha, companion["sha256"]!.GetValue<string>());
+                Assert.Null(companion["error"]);
+            }
+            finally
+            {
+                if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+            }
+            return 0;
+        }, CancellationToken.None);
+    }
 }

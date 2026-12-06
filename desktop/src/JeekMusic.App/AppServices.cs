@@ -15,7 +15,7 @@ public sealed class AppServices : IDisposable, IAsyncDisposable
     public static AppServices Current { get; private set; } = null!;
 
     public SettingsStore Settings { get; }
-    internal Update.UpdateService Updates { get; }
+    internal Update.UpdateService Updates { get; set; }
     public LibraryDb Db { get; }
     public LibraryService Library { get; }
     public Analysis.SmartTagService SmartTags { get; }

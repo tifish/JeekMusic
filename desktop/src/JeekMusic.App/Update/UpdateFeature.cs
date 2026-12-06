@@ -46,7 +46,7 @@ public sealed class UpdateFeature : IFeature
         }
     }
 
-    async Task Check(Shell shell, bool manual, Action<string>? status = null)
+    async Task Check(Shell shell, bool manual, Action<string>? status = null, Action? onCompanionUpdated = null)
     {
         if (_checking || _service is null) return;
         _checking = true;
@@ -54,8 +54,38 @@ public sealed class UpdateFeature : IFeature
         {
             status?.Invoke(L.T("正在检查…"));
             var companionTask = TrySyncCompanionApkAsync();
-            var info = await _service.CheckAsync(manual);
+            UpdateInfo? info = null;
+            Exception? desktopError = null;
+            try
+            {
+                info = await _service.CheckAsync(manual);
+            }
+            catch (Exception e) when (e is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
+            {
+                Log.Warn("update", "检查 PC 端更新失败", e);
+                desktopError = e;
+            }
+
             var companion = await companionTask;
+            onCompanionUpdated?.Invoke();
+
+            if (desktopError is not null)
+            {
+                var summary = companion switch
+                {
+                    { Downloaded: true } => L.F($"PC 端检查更新失败；手机端安装包已更新到 {companion.Release.VersionName}"),
+                    { Release: var rel } => L.F($"PC 端检查更新失败；本地手机端安装包已是最新 {rel.VersionName}"),
+                    _ => L.T("检查更新失败"),
+                };
+                status?.Invoke(summary);
+                if (manual)
+                {
+                    var toast = companion is not null ? summary : L.T("检查更新失败：") + desktopError.Message;
+                    shell.Main.ViewModel.ShowToast(toast);
+                }
+                return;
+            }
+
             if (info is null)
             {
                 var summary = companion switch
@@ -70,12 +100,6 @@ public sealed class UpdateFeature : IFeature
             }
             status?.Invoke(L.F($"发现新版本 {info.VersionName}"));
             await Prompt(shell, info);
-        }
-        catch (Exception e) when (e is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
-        {
-            Log.Warn("update", "检查更新失败", e);
-            status?.Invoke(L.T("检查更新失败"));
-            if (manual) shell.Main.ViewModel.ShowToast(L.T("检查更新失败：") + e.Message);
         }
         finally { _checking = false; }
     }
@@ -142,6 +166,10 @@ public sealed class UpdateFeature : IFeature
 
     static string Trim(string notes) => notes.Length > 1200 ? notes[..1200] + "…" : notes;
 
+    static string FormatCompanionPackageNote(CompanionPackageRelease? companion) => companion is not null
+        ? L.F($"本地手机端安装包：{companion.VersionName}（{companion.Size / (1024.0 * 1024.0):0.0} MB），可供手机扫码安装与已配对手机直接更新。")
+        : L.T("本地手机端安装包将自动下载并保持最新，供手机扫码安装与已配对手机直接更新。");
+
     static string FormatSpeed(double bytesPerSecond) => bytesPerSecond >= 1024 * 1024
         ? $"{bytesPerSecond / (1024 * 1024):0.0} MB/s"
         : $"{bytesPerSecond / 1024:0} KB/s";
@@ -150,15 +178,19 @@ public sealed class UpdateFeature : IFeature
     {
         var panel = new StackPanel { Spacing = 6 };
         var status = new TextBlock { Opacity = 0.65, VerticalAlignment = VerticalAlignment.Center };
+        var companionNote = SettingsWindow.Note(FormatCompanionPackageNote(_service!.CompanionApk.Current()));
         panel.Children.Add(new TextBlock { Text = L.F($"Jeek Music 桌面端 {UpdateService.CurrentVersionName}"), FontSize = 16, FontWeight = FontWeight.SemiBold });
-        panel.Children.Add(SettingsWindow.Row(SettingsWindow.Action(L.T("检查更新"), () => _ = Check(shell, manual: true, s => status.Text = s)), status));
+        panel.Children.Add(SettingsWindow.Row(
+            SettingsWindow.Action(L.T("检查更新"), () => _ = Check(
+                shell,
+                manual: true,
+                s => status.Text = s,
+                () => companionNote.Text = FormatCompanionPackageNote(_service!.CompanionApk.Current()))),
+            status));
         panel.Children.Add(SettingsWindow.Toggle(L.T("每天自动检查一次新版本"), c.S.AutoUpdateCheck, v => { c.S.AutoUpdateCheck = v; c.Save("update"); }));
         panel.Children.Add(SettingsWindow.Note(L.T("检查更新只请求版本信息（GitHub / CNB 镜像），不发送任何其他数据。除此之外，默认不联网（在线歌词、封面要自己开启）。")));
         panel.Children.Add(SettingsWindow.SubHeading(L.T("源代码与下载")));
-        var companion = _service!.CompanionApk.Current();
-        panel.Children.Add(SettingsWindow.Note(companion is not null
-            ? L.F($"本地手机端安装包：{companion.VersionName}（{companion.Size / (1024.0 * 1024.0):0.0} MB），可供手机扫码安装与已配对手机直接更新。")
-            : L.T("本地手机端安装包将自动下载并保持最新，供手机扫码安装与已配对手机直接更新。")));
+        panel.Children.Add(companionNote);
         panel.Children.Add(SettingsWindow.Row(
             SettingsWindow.Action(L.T("下载手机端"), () => MobileDownloadWindow.ShowFor(c.Window, _app!)),
             SettingsWindow.Action("GitHub", () => Open("https://github.com/tifish/JeekMusic")),

@@ -202,7 +202,7 @@ Windows 客户端内置 MCP 服务，Debug、Release 和 Native AOT 发布包使
 
 ### 桌面版更新检查
 
-`check_update` 接受空对象 `{}`。它通过与“设置 → 关于 → 检查更新”相同的服务（基于公共库 `JeekTools.Update`）并行查询 CNB 与 GitHub 固定 `latest` 发行版中的 `desktop-latest.json` 清单，并同步检查/更新本机缓存的最新手机端 APK（即使 PC 端自身没有更新也保证本地手机安装包为最新）。返回 `currentVersion`（开发版含构建时间）、`currentVersionNumber`、`buildTime`、`releasesPage`、`mirrorReleasesPage`、`preferredSource`、`available`、`update` 以及 `companionPackage`（本机缓存手机端 APK 的版本、大小、SHA-256 及是否刚触发下载）。`get_diagnostics` 同步提供 `displayVersion` 与 `buildTime` 字段。
+`check_update` 接受空对象 `{}`。它通过与“设置 → 关于 → 检查更新”相同的服务（基于公共库 `JeekTools.Update`）并行查询 CNB 与 GitHub 固定 `latest` 发行版中的 `desktop-latest.json` 清单，并独立并行同步本机缓存的最新手机端 APK（即使 PC 端自身没有更新或桌面端清单检查失败，也不会阻断手机端安装包同步）。返回 `currentVersion`（开发版含构建时间）、`currentVersionNumber`、`buildTime`、`releasesPage`、`mirrorReleasesPage`、`preferredSource`、`available`、`desktopError`、`update` 以及 `companionPackage`（本机缓存手机端 APK 的版本、大小、SHA-256 及是否刚触发下载）。`get_diagnostics` 同步提供 `displayVersion` 与 `buildTime` 字段。
 
 ### 手机端扫码下载（PC 本机服务）
 

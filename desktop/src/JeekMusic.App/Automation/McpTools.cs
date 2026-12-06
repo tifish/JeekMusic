@@ -33,7 +33,7 @@ public sealed class McpTools
     internal JsonArray Catalog { get; } = BuildCatalog();
 
     internal static JsonArray BuildCatalog() => new(
-        Tool("check_update", "Check CNB and GitHub fixed 'latest' manifests for a newer published Windows x64 ZIP through the same service as Settings (powered by JeekTools.Update), and ensure the PC's cached Android companion APK is also synced to the latest release even when the desktop itself has no update. Takes no arguments. Returns current version, release pages, preferred mirror, desktop update metadata, and local Android companionPackage status.", "", [], openWorld: true),
+        Tool("check_update", "Check CNB and GitHub fixed 'latest' manifests for a newer published Windows x64 ZIP through the same service as Settings (powered by JeekTools.Update), and independently sync the PC's cached Android companion APK to the latest release even when the desktop check has no update or fails. Takes no arguments. Returns current version, release pages, preferred mirror, desktop update metadata or desktopError, and local Android companionPackage status.", "", [], openWorld: true),
         Tool("get_mobile_download", "Return the PC-hosted Android APK QR download info used by the desktop Mobile Download dialog (served directly by this PC's LAN service at /download or temporary /d/{token} link). Pass sync=true (default false when probe=false, otherwise syncs if local APK is missing or when sync=true) to check/download the latest Android APK from CNB/GitHub into the PC's local cache before returning serverEnabled, port, bindAddress, downloadUrl, lanUrls, externalUrl, localPackage metadata, and qrPngBase64.", "\"sync\":{\"type\":\"boolean\"},\"probe\":{\"type\":\"boolean\"}", [], readOnly: false, openWorld: true),
         Tool("sync_backups", "List, restore or purge durable backups for one outgoing Windows mappingId. List pages at most 100 retained receipts. Restore/purge requires paused mapping and receipt, checks native directory identity, and reuses conditional file recovery; restore refuses a live file edited since this backup. Purge requires an acknowledged transaction. Never deletes music during unbind. Production and development share this service.", """
         "action":{"type":"string","enum":["list","restore","purge"]},"mappingId":{"type":"string","minLength":32,"maxLength":32},"receipt":{"type":"string","minLength":64,"maxLength":64},"offset":{"type":"integer","minimum":0}
@@ -262,11 +262,16 @@ public sealed class McpTools
         if (name == "check_update")
         {
             McpSession.Validate(a, Catalog.OfType<JsonObject>().Single(t => t["name"]!.GetValue<string>() == name)["inputSchema"]!.AsObject());
-            var info = await app.Updates.CheckAsync(manual: true);
-            JeekTools.Update.CompanionSyncResult? companionSync = null;
-            string? companionError = null;
-            try { companionSync = await app.Updates.SyncCompanionApkAsync(); }
-            catch (Exception ex) { companionError = ex.Message; }
+            var companionTask = Task.Run(async () =>
+            {
+                try { return (Result: (JeekTools.Update.CompanionSyncResult?)await app.Updates.SyncCompanionApkAsync(), Error: (string?)null); }
+                catch (Exception ex) { return (Result: (JeekTools.Update.CompanionSyncResult?)null, Error: ex.Message); }
+            });
+            Update.UpdateInfo? info = null;
+            string? desktopError = null;
+            try { info = await app.Updates.CheckAsync(manual: true); }
+            catch (Exception ex) { desktopError = ex.Message; }
+            var (companionSync, companionError) = await companionTask;
             var localApk = companionSync?.Release ?? app.Updates.CompanionApk.Current();
             JsonArray? sourcesArray = null;
             if (info is not null)
@@ -291,6 +296,7 @@ public sealed class McpTools
                 ["mirrorReleasesPage"] = Update.UpdateService.MirrorReleasesPage,
                 ["preferredSource"] = app.Updates.PreferredSourceName,
                 ["available"] = info is not null,
+                ["desktopError"] = desktopError,
                 ["update"] = info is null ? null : new JsonObject
                 {
                     ["version"] = info.VersionName,

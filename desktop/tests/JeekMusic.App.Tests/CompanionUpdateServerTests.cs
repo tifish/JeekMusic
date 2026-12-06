@@ -298,6 +298,38 @@ public sealed class CompanionUpdateServerTests
                     offset += chunk.Length;
                 }
                 Assert.Equal(apkBytes, ms.ToArray());
+
+                // Rapid back-to-back 512 KB reads exceeding 16 MB/s must pace smoothly instead of returning busy.
+                var largeApk = new byte[18 * 1024 * 1024];
+                new Random(12345).NextBytes(largeApk);
+                File.WriteAllBytes(Path.Combine(androidDir, "JeekMusic-android.apk"), largeApk);
+                File.WriteAllText(Path.Combine(androidDir, "output-metadata.json"), """
+                    {
+                      "version": 3,
+                      "applicationId": "com.tinyfish.jeekmusic",
+                      "elements": [
+                        {
+                          "versionCode": 43,
+                          "versionName": "v43",
+                          "outputFile": "JeekMusic-android.apk",
+                          "notes": "Large APK transfer budget test"
+                        }
+                      ]
+                    }
+                    """);
+                long largeOffset = 0;
+                while (largeOffset < largeApk.Length)
+                {
+                    var chunkResp = await Call("app_apk_read", new JsonObject
+                    {
+                        ["versionCode"] = 43L,
+                        ["offset"] = largeOffset,
+                        ["length"] = 524288,
+                    });
+                    Assert.False(chunkResp.ContainsKey("error"), $"Unexpected error at offset {largeOffset}: {chunkResp}");
+                    largeOffset += chunkResp["length"]!.GetValue<int>();
+                }
+                Assert.Equal(largeApk.Length, largeOffset);
             }
 
             // 3. Manual Stop persists enabled=false across reloads.
@@ -310,7 +342,7 @@ public sealed class CompanionUpdateServerTests
             var mobileInfo = await tools.CallAsync("get_mobile_download", new JsonObject { ["sync"] = false });
             Assert.Equal("pc_server", mobileInfo["mode"]!.GetValue<string>());
             Assert.False(mobileInfo["serverEnabled"]!.GetValue<bool>());
-            Assert.Equal(42L, mobileInfo["localPackage"]!["versionCode"]!.GetValue<long>());
+            Assert.Equal(43L, mobileInfo["localPackage"]!["versionCode"]!.GetValue<long>());
 
             return 0;
         }, CancellationToken.None);

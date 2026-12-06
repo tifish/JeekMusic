@@ -73,7 +73,7 @@ internal class LanProtocol(
             try { return callOnce(op,args) }
             catch(e: LanRemoteException) {
                 if(e.code != "busy" || !retriesBusy(op) || attempt == 2) throw e
-                close(); pause(if(op.startsWith("group_") || op=="preference_delta")600L*(attempt+1) else 30_000)
+                close(); pause(busyRetryDelayMs(op, attempt))
             }
         }
         error("LAN retry budget exhausted")
@@ -95,7 +95,7 @@ internal class LanProtocol(
             args.put("op", op).put("deviceId", connection.getString("deviceId"))
             if (op != "pair") args.put("token", connection.getString("token"))
             if (op == "state" || op == "preference_delta") pause(550) // Bound legitimate paginated uploads across one connection.
-            if (op == "read") pause(20)
+            if (op == "read" || op == "app_apk_read") pause(20)
             val bytes = args.toString().toByteArray(Charsets.UTF_8)
             require(bytes.size <= requestLimit(op)) { "User data exceeds operation budget; split the selection or upgrade both clients" }
             requestCount++
@@ -301,6 +301,12 @@ internal class LanProtocol(
             "file_begin","file_chunk","file_finish","file_delete","file_upload_status","file_read","file_abort",
             "file_fingerprint","file_rename",
             "file_conflict","file_conflict_choose","file_conflict_clear","file_conflict_status")
+
+        internal fun busyRetryDelayMs(op: String, attempt: Int): Long = when {
+            op.startsWith("group_") || op == "preference_delta" -> 600L * (attempt + 1)
+            op == "app_apk_read" || op == "app_release" -> 1_100L * (attempt + 1)
+            else -> 30_000L
+        }
         private val remoteCancellation = java.util.concurrent.ThreadPoolExecutor(1,1,0L,java.util.concurrent.TimeUnit.MILLISECONDS,
             java.util.concurrent.ArrayBlockingQueue<Runnable>(4),java.util.concurrent.ThreadFactory { task -> Thread(task,"LAN plan cancellation").apply { isDaemon=true } },java.util.concurrent.ThreadPoolExecutor.AbortPolicy())
         private val pacingGate = Any()

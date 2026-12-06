@@ -217,6 +217,10 @@ public sealed partial class LanSyncService
             if (offset < 0 || offset > current.Size || requestedLength is < 1 or > 524_288)
                 throw new ArgumentException("Invalid APK read range");
 
+            var count = (int)Math.Min(requestedLength, current.Size - offset);
+            if (count > 0)
+                await WaitTransferBudgetAsync(device, count, cancel);
+
             if (!_work.Wait(0))
                 throw Busy();
 
@@ -226,12 +230,10 @@ public sealed partial class LanSyncService
                 if (input.Length != current.Size)
                     throw new IOException("Android package changed during transfer");
 
-                var count = (int)Math.Min(requestedLength, input.Length - offset);
                 var buffer = new byte[count];
                 if (count > 0)
                 {
                     input.Position = offset;
-                    TransferBudget(device, count);
                     await input.ReadExactlyAsync(buffer, cancel);
                     lock (_gate)
                     {

@@ -8,9 +8,14 @@ import org.json.JSONArray
 
 class LanProtocolTest {
     @Test fun retriesBusyForBackgroundPollingAndDurableConflictOperations() {
-        for(op in listOf("file_revision","file_schedule","file_conflict","file_conflict_choose","file_conflict_clear","file_conflict_status"))
+        for(op in listOf("file_revision","file_schedule","file_conflict","file_conflict_choose","file_conflict_clear","file_conflict_status","app_release","app_apk_read"))
             assertTrue(op, LanProtocol.retriesBusy(op))
         for(op in listOf("pair","preference_training","unknown")) assertFalse(op, LanProtocol.retriesBusy(op))
+        assertEquals(1_100L, LanProtocol.busyRetryDelayMs("app_apk_read", 0))
+        assertEquals(2_200L, LanProtocol.busyRetryDelayMs("app_apk_read", 1))
+        assertEquals(1_100L, LanProtocol.busyRetryDelayMs("app_release", 0))
+        assertEquals(600L, LanProtocol.busyRetryDelayMs("group_pull", 0))
+        assertEquals(30_000L, LanProtocol.busyRetryDelayMs("read", 0))
     }
     @Test fun pairedCapabilitiesRejectOldRestrictedServersRatherThanSilentlySkipSync() {
         val grants=JSONObject()

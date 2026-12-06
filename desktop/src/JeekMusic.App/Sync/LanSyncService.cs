@@ -412,6 +412,34 @@ public sealed partial class LanSyncService : IDisposable
             rate.Bytes += bytes; _transferBytes += bytes; _transfers[device] = rate;
         }
     }
+    async Task WaitTransferBudgetAsync(string device, int bytes, CancellationToken cancel)
+    {
+        while (true)
+        {
+            int waitMs;
+            lock (_gate)
+            {
+                var now = DateTime.UtcNow;
+                var rate = _transfers.GetValueOrDefault(device);
+                if ((now - rate.Window).TotalSeconds >= 1) rate = (now, 0);
+                if ((now - _transferWindow).TotalSeconds >= 1) { _transferWindow = now; _transferBytes = 0; }
+                var deviceOver = rate.Bytes + bytes > 16 * 1024 * 1024;
+                var globalOver = _transferBytes + bytes > 64 * 1024 * 1024;
+                if (!deviceOver && !globalOver)
+                {
+                    rate.Bytes += bytes;
+                    _transferBytes += bytes;
+                    _transfers[device] = rate;
+                    return;
+                }
+                var waitSeconds = 0.0;
+                if (deviceOver) waitSeconds = Math.Max(waitSeconds, 1.0 - (now - rate.Window).TotalSeconds);
+                if (globalOver) waitSeconds = Math.Max(waitSeconds, 1.0 - (now - _transferWindow).TotalSeconds);
+                waitMs = Math.Clamp((int)Math.Ceiling(waitSeconds * 1000) + 15, 20, 1050);
+            }
+            await Task.Delay(waitMs, cancel);
+        }
+    }
     LanBusyException Busy() { Interlocked.Increment(ref _overload); return new(); }
     JsonObject BusyResponse() { Interlocked.Increment(ref _overload); return Error("busy"); }
     sealed class LanBusyException : IOException { }

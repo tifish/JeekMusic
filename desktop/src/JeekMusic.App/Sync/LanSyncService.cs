@@ -563,22 +563,28 @@ public sealed partial class LanSyncService : IDisposable
         var preHeld = true;
         try
         {
-            var rawIp = ((IPEndPoint)client.Client.RemoteEndPoint!).Address;
+            var rawIp = ProxyProtocolV2.Normalize(((IPEndPoint)client.Client.RemoteEndPoint!).Address);
+            lease = _admission.Enter(rawIp.ToString(), DateTime.UtcNow);
+            _preAdmission.Release();
+            preHeld = false;
+            if (lease is null) { client.Dispose(); return; }
+
             Stream transport;
             IPAddress clientIp;
             bool isProxied;
             byte firstByte;
-            using (var proxyDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancel))
+            using (var initialDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancel))
             {
-                proxyDeadline.CancelAfter(TimeSpan.FromSeconds(2));
-                using var abort = proxyDeadline.Token.Register(client.Dispose);
-                (clientIp, isProxied, transport) = await ProxyProtocolV2.UnwrapAsync(client.GetStream(), rawIp, proxyDeadline.Token);
-                (firstByte, transport) = await PeekFirstByteAsync(transport, proxyDeadline.Token);
+                initialDeadline.CancelAfter(TimeSpan.FromSeconds(5));
+                using var abort = initialDeadline.Token.Register(client.Dispose);
+                (clientIp, isProxied, transport) = await ProxyProtocolV2.UnwrapAsync(client.GetStream(), rawIp, initialDeadline.Token);
+                (firstByte, transport) = await PeekFirstByteAsync(transport, initialDeadline.Token);
             }
-            lease = _admission.Enter(clientIp.ToString(), DateTime.UtcNow);
-            _preAdmission.Release();
-            preHeld = false;
-            if (lease is null) { client.Dispose(); return; }
+            if (isProxied && !_admission.ReassignSource(lease, clientIp.ToString(), DateTime.UtcNow))
+            {
+                client.Dispose();
+                return;
+            }
             if (firstByte is (byte)'G' or (byte)'H')
             {
                 await HandleHttpDownloadAsync(client, transport, clientIp, isProxied, cancel);

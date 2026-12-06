@@ -11,7 +11,7 @@ internal sealed class LanAdmission
     internal const int DeviceSessions = 4;
     internal sealed class Lease(string source)
     {
-        public string Source { get; } = source;
+        public string Source { get; internal set; } = source;
         public string? Device;
     }
     sealed class Source { public DateTime Window; public int Attempts; }
@@ -40,6 +40,26 @@ internal sealed class LanAdmission
             if (++source.Attempts > 120 || live.Count >= 24 || live.Count(l => l.Device is null) >= 8 || live.Count(l => l.Device is null && l.Source == ip) >= 4)
             { Rejected++; return null; }
             var lease = new Lease(ip); live.Add(lease); return lease;
+        }
+    }
+    public bool ReassignSource(Lease lease, string newIp, DateTime now)
+    {
+        lock (gate)
+        {
+            if (lease.Source == newIp) return true;
+            var oldIp = lease.Source;
+            if (!sources.TryGetValue(newIp, out var target))
+            {
+                foreach (var key in sources.Where(p => (now - p.Value.Window).TotalSeconds >= 60).Select(p => p.Key).ToArray()) sources.Remove(key);
+                if (sources.Count >= 1024) { Rejected++; return false; }
+                sources[newIp] = target = new Source { Window = now };
+            }
+            if ((now - target.Window).TotalSeconds >= 60) { target.Window = now; target.Attempts = 0; }
+            if (++target.Attempts > 120 || live.Count(l => !ReferenceEquals(l, lease) && l.Device is null && l.Source == newIp) >= 4)
+            { Rejected++; return false; }
+            if (sources.TryGetValue(oldIp, out var oldSource) && oldSource.Attempts > 0) oldSource.Attempts--;
+            lease.Source = newIp;
+            return true;
         }
     }
     public bool Authenticate(Lease lease, string device)

@@ -18,3 +18,5 @@ rootProject.name = "JeekMusic"
 
 include(":app")
 include(":baselineprofile")
+include(":jeektools-update")
+project(":jeektools-update").projectDir = file("../JeekTools.Android/update")

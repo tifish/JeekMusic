@@ -26,8 +26,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tinyfish.jeekmusic.BuildConfig
 import com.tinyfish.jeekmusic.R
-import com.tinyfish.jeekmusic.update.AppUpdater
-import com.tinyfish.jeekmusic.update.UpdateState
+import com.jeektools.update.AppUpdater
+import com.jeektools.update.UpdateState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 
@@ -78,8 +78,9 @@ fun UpdatePrompt(viewModel: UpdateViewModel = hiltViewModel()) {
                         prepared?.progress != null -> R.string.update_download_wifi_progress
                         else -> R.string.update_download_wifi_summary
                     }), Modifier.padding(top = 12.dp).testTag("update_preparation"), style = MaterialTheme.typography.bodySmall)
-                    if (prepared?.progress != null && !prepared.ready) {
-                        LinearProgressIndicator(progress = { prepared.progress }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+                    val preparedProgress = prepared?.progress
+                    if (preparedProgress != null && !prepared.ready) {
+                        LinearProgressIndicator(progress = { preparedProgress }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
                     }
                 }
             },

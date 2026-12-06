@@ -6,6 +6,11 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.jeektools.update.UpdateDownload
+import com.jeektools.update.UpdateFailure
+import com.jeektools.update.UpdateInfo
+import com.jeektools.update.UpdateInstaller
+import com.jeektools.update.UpdateState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay

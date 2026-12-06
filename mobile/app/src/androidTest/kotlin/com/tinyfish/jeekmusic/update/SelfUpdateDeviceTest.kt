@@ -9,6 +9,9 @@ import android.os.Bundle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
+import com.jeektools.update.UpdateFailure
+import com.jeektools.update.UpdateInfo
+import com.jeektools.update.UpdateInstaller
 import dagger.hilt.android.EntryPointAccessors
 import org.junit.Assert.*
 import org.junit.Test
@@ -142,16 +145,16 @@ class SelfUpdateDeviceTest {
             .put("info", JSONObject().put("versionCode", info.versionCode).put("versionName", info.versionName)
                 .put("notes", "").put("apkUrl", info.apkUrl).put("sizeBytes", info.sizeBytes).put("sha256", info.sha256))
             .put("sessionId", id).put("capability", "fixture-capability").put("stage", "submitted").toString())
-        val cold = UpdateInstaller(isolatedContext)
+        val cold = UpdateInstaller(isolatedContext, statusAction = UpdateModule.STATUS_ACTION, callbackScheme = UpdateModule.CALLBACK_SCHEME)
         assertEquals("session_lost", cold.diagnostics().getString("error"))
         assertEquals("failed", cold.diagnostics().getString("stage"))
-        cold.result(Intent("com.tinyfish.jeekmusic.UPDATE_STATUS")
+        cold.result(Intent(UpdateModule.STATUS_ACTION)
             .setData(android.net.Uri.parse("jeekmusic-update://result/$id/fixture-capability"))
             .putExtra(PackageInstaller.EXTRA_SESSION_ID, id)
             .putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE_ABORTED))
         assertEquals("cancelled", cold.diagnostics().getString("error"))
         assertEquals(PackageInstaller.STATUS_FAILURE_ABORTED, cold.diagnostics().getInt("status"))
-        assertEquals("cancelled", UpdateInstaller(isolatedContext).diagnostics().getString("error"))
+        assertEquals("cancelled", UpdateInstaller(isolatedContext, statusAction = UpdateModule.STATUS_ACTION, callbackScheme = UpdateModule.CALLBACK_SCHEME).diagnostics().getString("error"))
     }
 
     private fun info(source: File): UpdateInfo {

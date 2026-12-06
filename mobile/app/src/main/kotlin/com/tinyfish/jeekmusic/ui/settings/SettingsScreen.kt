@@ -8,8 +8,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.foundation.lazy.rememberLazyListState
 import com.tinyfish.jeekmusic.ui.components.verticalScrollbar
-import com.tinyfish.jeekmusic.update.AppUpdater
-import com.tinyfish.jeekmusic.update.CheckResult
+import com.jeektools.update.AppUpdater
+import com.jeektools.update.CheckResult
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer

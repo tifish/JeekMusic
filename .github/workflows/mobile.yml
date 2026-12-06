@@ -16,9 +16,10 @@ on:
       - "!mobile/**.md"
       - "!mobile/fastlane/**"
       - "shared/testcases/**"
+      - "JeekTools.Android"
       - ".github/workflows/mobile.yml"
   pull_request:
-    paths: ["mobile/**", "shared/testcases/**", ".github/workflows/mobile.yml"]
+    paths: ["mobile/**", "shared/testcases/**", "JeekTools.Android", ".github/workflows/mobile.yml"]
   workflow_dispatch: # 在 Actions 页面手动运行（也会发布）
 
 concurrency:
@@ -63,7 +64,7 @@ jobs:
           fi
           echo "LAST_RELEASE_COMMIT=$last" >> "$GITHUB_ENV"
           # Include the release pipeline itself: repairing packaging/provenance must ship a new APK.
-          if [ -n "$last" ] && [ -z "$(git diff --name-only "$last" HEAD -- ':(top)mobile' ':(top).github/workflows/mobile.yml' ':(top,exclude)mobile/docs' ':(top,exclude)mobile/fastlane' ':(top,exclude)mobile/app/src/test' ':(top,exclude,glob)mobile/**/*.md')" ]; then
+          if [ -n "$last" ] && [ -z "$(git diff --name-only "$last" HEAD -- ':(top)mobile' ':(top)JeekTools.Android' ':(top).github/workflows/mobile.yml' ':(top,exclude)mobile/docs' ':(top,exclude)mobile/fastlane' ':(top,exclude)mobile/app/src/test' ':(top,exclude,glob)mobile/**/*.md')" ]; then
             echo "自 $last 以来 App 没有变化，不发布"
             echo "PUBLISH=false" >> "$GITHUB_ENV"
           fi
@@ -81,7 +82,7 @@ jobs:
           JEEK_STOREPASSWORD: ${{ secrets.STORE_PASSWORD }}
           JEEK_KEYALIAS: ${{ secrets.KEY_ALIAS }}
           JEEK_KEYPASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew :app:lintDebug :app:testDebugUnitTest :app:assembleRelease
+        run: ./gradlew :jeektools-update:lintDebug :jeektools-update:testDebugUnitTest :app:lintDebug :app:testDebugUnitTest :app:assembleRelease
 
       - uses: actions/upload-artifact@v7
         if: always()

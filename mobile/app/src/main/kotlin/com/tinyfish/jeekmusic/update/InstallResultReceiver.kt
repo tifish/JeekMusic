@@ -3,6 +3,7 @@ package com.tinyfish.jeekmusic.update
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.jeektools.update.UpdateInstaller
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 

@@ -2,7 +2,7 @@ package com.tinyfish.jeekmusic.ui.main
 
 import com.tinyfish.jeekmusic.data.filter.SongSorter
 import com.tinyfish.jeekmusic.data.settings.SongSort
-import com.tinyfish.jeekmusic.update.AppUpdater
+import com.jeektools.update.AppUpdater
 import com.tinyfish.jeekmusic.analysis.Tag
 import com.tinyfish.jeekmusic.analysis.TagRepository
 import com.tinyfish.jeekmusic.data.filter.TagFilterRepository

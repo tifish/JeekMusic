@@ -8,6 +8,10 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.json.JSONObject
+import com.jeektools.update.UpdateFailure
+import com.jeektools.update.UpdateInfo
+import com.jeektools.update.UpdateInstaller
+import com.jeektools.update.UpdateState
 import com.tinyfish.jeekmusic.MainActivity
 import com.tinyfish.jeekmusic.R
 import dagger.hilt.android.EntryPointAccessors

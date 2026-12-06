@@ -171,20 +171,79 @@ public sealed partial class LanSyncService
         return (lanEndpoints, externalEndpoint);
     }
 
-    private static IReadOnlyList<string> DetectLanIpv4Addresses() =>
-        NetworkInterface.GetAllNetworkInterfaces()
-            .Where(n => n.OperationalStatus == OperationalStatus.Up)
-            .OrderByDescending(n => n.GetIPProperties().GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any)))
-            .SelectMany(n => n.GetIPProperties().UnicastAddresses)
-            .Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a.Address))
-            .Select(a => a.Address.ToString())
+    private static IReadOnlyList<string> DetectLanIpv4Addresses()
+    {
+        var active = NetworkInterface.GetAllNetworkInterfaces()
+            .Where(n => n.OperationalStatus == OperationalStatus.Up
+                && n.NetworkInterfaceType is not (NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel))
+            .ToArray();
+
+        static bool HasIpv4Gateway(NetworkInterface n) =>
+            n.GetIPProperties().GatewayAddresses.Any(g =>
+                g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any));
+
+        static IEnumerable<string> UnicastIpv4(NetworkInterface n) =>
+            n.GetIPProperties().UnicastAddresses
+                .Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a.Address))
+                .Select(a => a.Address.ToString());
+
+        // Prefer real LAN interfaces that have an IPv4 default gateway so virtual/tunnel adapters
+        // (e.g. sing-box, VMware, WSL, Hyper-V) are not advertised ahead of or alongside the LAN IP.
+        var gatewayIps = active
+            .Where(HasIpv4Gateway)
+            .SelectMany(UnicastIpv4)
             .Distinct(StringComparer.Ordinal)
             .ToArray();
+        if (gatewayIps.Length > 0)
+            return gatewayIps;
+
+        return active
+            .SelectMany(UnicastIpv4)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+    }
+
+    private static readonly TimeSpan CompanionAppReleaseRefreshCooldown = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan CompanionAppReleaseWaitLimit = TimeSpan.FromSeconds(3);
+
+    private async Task<CompanionPackageRelease?> EnsureFreshCompanionPackageForReleaseCheckAsync(CancellationToken cancel)
+    {
+        var sync = _app.Updates.CompanionApk;
+        var current = sync.Current();
+        var lastChecked = sync.LastCheckedAt;
+        var stale = current is null
+            || lastChecked is null
+            || DateTimeOffset.UtcNow - lastChecked.Value >= CompanionAppReleaseRefreshCooldown;
+        if (!stale)
+            return current;
+
+        var syncTask = Task.Run(async () =>
+        {
+            try { return (await _app.Updates.SyncCompanionApkAsync()).Release; }
+            catch (Exception) { return sync.Current(); }
+        });
+
+        try
+        {
+            using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+            waitCts.CancelAfter(CompanionAppReleaseWaitLimit);
+            var completed = await Task.WhenAny(syncTask, Task.Delay(Timeout.Infinite, waitCts.Token));
+            if (completed == syncTask)
+                return await syncTask ?? sync.Current();
+        }
+        catch (OperationCanceledException) when (!cancel.IsCancellationRequested)
+        {
+            // Keep sync running in the background while returning the cached release promptly.
+        }
+        return sync.Current();
+    }
 
     private async Task<JsonObject> DispatchAppUpdate(string device, string op, JsonObject a, CancellationToken cancel)
     {
         lock (_gate) _lastOperation = op;
-        var current = _app.Updates.CompanionApk.Current();
+        var current = op == "app_release"
+            ? await EnsureFreshCompanionPackageForReleaseCheckAsync(cancel)
+            : _app.Updates.CompanionApk.Current();
 
         if (op == "app_release")
         {

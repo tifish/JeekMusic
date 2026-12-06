@@ -31,6 +31,10 @@ public sealed class UpdateFeature : IFeature
             _ = SyncCompanionApkQuietlyAsync();
             if (_service.DueForAutoCheck && UpdateService.CurrentVersion > 0) _ = Check(shell, manual: false);
         }, TimeSpan.FromSeconds(5));
+
+        var periodicCompanionSync = new DispatcherTimer { Interval = TimeSpan.FromMinutes(30) };
+        periodicCompanionSync.Tick += (_, _) => _ = SyncCompanionApkQuietlyAsync();
+        periodicCompanionSync.Start();
     }
 
     async Task SyncCompanionApkQuietlyAsync()

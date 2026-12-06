@@ -185,14 +185,10 @@ internal class LanProtocol(
         }
 
         if (preferLan) {
-            for (ep in lanCandidates) {
-                if (tryEndpoint(ep, viaLan = true, timeoutMs = LAN_CONNECT_TIMEOUT_MS)) return
-            }
+            if (tryLanBatch(lanCandidates, pin, tried, { firstError = firstError ?: it })) return
             if (!isLoopbackFixture) {
                 val discovered = LanDiscovery.discoverLanEndpoints(pin, timeoutMs = LAN_DISCOVERY_TIMEOUT_MS)
-                for (ep in discovered) {
-                    if (tryEndpoint(ep, viaLan = true, timeoutMs = LAN_CONNECT_TIMEOUT_MS)) return
-                }
+                if (tryLanBatch(discovered, pin, tried, { firstError = firstError ?: it })) return
             }
             for (ep in externalCandidates) {
                 if (tryEndpoint(ep, viaLan = false, timeoutMs = EXTERNAL_CONNECT_TIMEOUT_MS)) return
@@ -201,15 +197,141 @@ internal class LanProtocol(
             for (ep in externalCandidates) {
                 if (tryEndpoint(ep, viaLan = false, timeoutMs = EXTERNAL_CONNECT_TIMEOUT_MS)) return
             }
-            for (ep in lanCandidates) {
-                if (tryEndpoint(ep, viaLan = true, timeoutMs = LAN_CONNECT_TIMEOUT_MS)) return
-            }
+            if (tryLanBatch(lanCandidates, pin, tried, { firstError = firstError ?: it })) return
         }
 
         throw firstError ?: java.io.IOException("PC is unreachable")
     }
 
+    private data class OpenedEndpoint(
+        val endpoint: LanDiscovery.Endpoint,
+        val rawSocket: Socket,
+        val sslSocket: SSLSocket,
+        val input: DataInputStream,
+        val output: DataOutputStream,
+    ) {
+        fun closeQuietly(policy: SyncNetworkPolicy?) {
+            runCatching { sslSocket.close() }
+            runCatching { policy?.release(rawSocket) ?: rawSocket.close() }
+        }
+    }
+
+    private fun tryLanBatch(
+        candidates: List<LanDiscovery.Endpoint>,
+        pin: String,
+        tried: LinkedHashSet<LanDiscovery.Endpoint>,
+        onFirstError: (Exception) -> Unit,
+    ): Boolean {
+        val pending = candidates.filter { tried.add(it) }
+        if (pending.isEmpty()) return false
+        if (cancelled) throw java.io.IOException("LAN transfer cancelled")
+        if (pending.size == 1) {
+            val ep = pending[0]
+            return try {
+                val opened = openEndpoint(ep, pin, LAN_CONNECT_TIMEOUT_MS)
+                adopt(opened, viaLan = true)
+                true
+            } catch (e: Exception) {
+                close()
+                if (isFatalConnectError(e)) throw e
+                onFirstError(e)
+                false
+            }
+        }
+
+        val winner = java.util.concurrent.atomic.AtomicReference<OpenedEndpoint?>(null)
+        val fatal = java.util.concurrent.atomic.AtomicReference<Exception?>(null)
+        val firstIo = java.util.concurrent.atomic.AtomicReference<Exception?>(null)
+        val remaining = java.util.concurrent.atomic.AtomicInteger(pending.size)
+        val done = java.util.concurrent.CountDownLatch(1)
+        val sockets = java.util.concurrent.ConcurrentHashMap.newKeySet<Socket>()
+
+        val threads = pending.map { ep ->
+            Thread({
+                var localSocket: Socket? = null
+                try {
+                    if (cancelled || winner.get() != null || fatal.get() != null) return@Thread
+                    val opened = openEndpoint(ep, pin, LAN_CONNECT_TIMEOUT_MS) { s ->
+                        localSocket = s
+                        sockets.add(s)
+                        if (cancelled || winner.get() != null || fatal.get() != null) runCatching { s.close() }
+                    }
+                    if (!cancelled && winner.compareAndSet(null, opened)) {
+                        sockets.remove(opened.rawSocket)
+                        done.countDown()
+                    } else {
+                        opened.closeQuietly(networkPolicy)
+                    }
+                } catch (e: Exception) {
+                    if (winner.get() == null) {
+                        if (isFatalConnectError(e)) {
+                            fatal.compareAndSet(null, e)
+                            done.countDown()
+                        } else {
+                            firstIo.compareAndSet(null, e)
+                        }
+                    }
+                } finally {
+                    localSocket?.let { sockets.remove(it) }
+                    if (remaining.decrementAndGet() == 0) done.countDown()
+                }
+            }, "LAN probe ${ep.host}:${ep.port}").apply {
+                isDaemon = true
+                start()
+            }
+        }
+
+        done.await()
+        val chosen = winner.get()
+        // Close losing sockets promptly so background probes don't linger.
+        sockets.forEach { s -> runCatching { networkPolicy?.release(s) ?: s.close() } }
+        if (chosen != null) {
+            if (cancelled) {
+                chosen.closeQuietly(networkPolicy)
+                throw java.io.IOException("LAN transfer cancelled")
+            }
+            adopt(chosen, viaLan = true)
+            return true
+        }
+        threads.forEach { runCatching { it.join(50) } }
+        fatal.get()?.let { throw it }
+        firstIo.get()?.let(onFirstError)
+        return false
+    }
+
+    private fun isFatalConnectError(e: Exception): Boolean =
+        cancelled ||
+            e is SyncWifiRequiredException ||
+            e is javax.net.ssl.SSLException ||
+            e is java.security.cert.CertificateException ||
+            e !is java.io.IOException
+
+    private fun adopt(opened: OpenedEndpoint, viaLan: Boolean) {
+        rawSocket = opened.rawSocket
+        active = opened.sslSocket
+        input = opened.input
+        output = opened.output
+        connection.put("host", opened.endpoint.host).put("port", opened.endpoint.port)
+        runCatching { endpointObserver?.onConnected(opened.endpoint.host, opened.endpoint.port, viaLan) }
+    }
+
     private fun connectEndpoint(host: String, port: Int, pin: String, connectTimeoutMs: Int = EXTERNAL_CONNECT_TIMEOUT_MS) {
+        val opened = openEndpoint(LanDiscovery.Endpoint(host, port), pin, connectTimeoutMs) { s ->
+            rawSocket = s
+            active = s
+        }
+        rawSocket = opened.rawSocket
+        active = opened.sslSocket
+        input = opened.input
+        output = opened.output
+    }
+
+    private fun openEndpoint(
+        ep: LanDiscovery.Endpoint,
+        pin: String,
+        connectTimeoutMs: Int,
+        onSocketCreated: ((Socket) -> Unit)? = null,
+    ): OpenedEndpoint {
         val trust = object : X509TrustManager {
             override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
             override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) { error("Client trust not used") }
@@ -221,27 +343,27 @@ internal class LanProtocol(
         val tls = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }
         val socket = Socket()
         socket.tcpNoDelay = true // Framed TLS control messages must not wait for delayed TCP acknowledgements.
-        rawSocket = socket
-        active = socket
+        onSocketCreated?.invoke(socket)
         try {
-            if (networkPolicy != null) networkPolicy.connect(socket, host, port, connectTimeoutMs)
-            else socket.connect(InetSocketAddress(host, port), connectTimeoutMs)
+            if (networkPolicy != null) networkPolicy.connect(socket, ep.host, ep.port, connectTimeoutMs)
+            else socket.connect(InetSocketAddress(ep.host, ep.port), connectTimeoutMs)
             socket.soTimeout = 10_000
-            val ssl = tls.socketFactory.createSocket(socket, host, port, true) as SSLSocket
-            active = ssl
+            val ssl = tls.socketFactory.createSocket(socket, ep.host, ep.port, true) as SSLSocket
             ssl.enabledProtocols = ssl.supportedProtocols.filter { it == "TLSv1.2" || it == "TLSv1.3" }.toTypedArray()
             ssl.startHandshake()
             ssl.soTimeout = 45_000
-            input = DataInputStream(ssl.inputStream); output = DataOutputStream(ssl.outputStream)
+            return OpenedEndpoint(ep, socket, ssl, DataInputStream(ssl.inputStream), DataOutputStream(ssl.outputStream))
         } catch (e: Exception) {
-            socket.close()
-            rawSocket = null
-            active = null
+            runCatching { networkPolicy?.release(socket) ?: socket.close() }
+            if (rawSocket === socket) {
+                rawSocket = null
+                active = null
+            }
             throw e
         }
     }
     companion object {
-        internal const val LAN_CONNECT_TIMEOUT_MS = 1_500
+        internal const val LAN_CONNECT_TIMEOUT_MS = 1_000
         internal const val EXTERNAL_CONNECT_TIMEOUT_MS = 10_000
         internal const val LAN_DISCOVERY_TIMEOUT_MS = 450
 

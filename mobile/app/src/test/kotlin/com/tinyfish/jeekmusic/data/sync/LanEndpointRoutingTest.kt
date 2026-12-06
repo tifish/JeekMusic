@@ -234,6 +234,47 @@ class LanEndpointRoutingTest {
         }
     }
 
+    @Test fun parallelLanProbeConnectsToLiveLanCandidateEvenWhenOtherLanCandidatesAreDead() {
+        val (sslContext, pin) = createTestTlsContext()
+        val liveHit = AtomicBoolean(false)
+        val deadPort1 = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+        val deadPort2 = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+        val liveServer = startOneShotServer(sslContext, liveHit) { JSONObject().put("lanFirstProtocol", 1) }
+
+        try {
+            val connection = JSONObject()
+                .put("host", "127.0.0.1")
+                .put("port", deadPort1)
+                .put("pin", pin)
+                .put("deviceId", "phone-test")
+                .put("token", "token-test")
+                .put("lanEndpoints", JSONArray()
+                    .put(JSONObject().put("host", "127.0.0.1").put("port", deadPort1))
+                    .put(JSONObject().put("host", "127.0.0.1").put("port", deadPort2))
+                    .put(JSONObject().put("host", "127.0.0.1").put("port", liveServer.localPort)))
+
+            var connectedPort: Int? = null
+            var connectedViaLan: Boolean? = null
+            val observer = object : LanProtocol.EndpointObserver {
+                override fun onConnected(host: String, port: Int, viaLan: Boolean) {
+                    connectedPort = port
+                    connectedViaLan = viaLan
+                }
+            }
+
+            LanProtocol(connection, null, observer).use { client ->
+                val caps = client.call("capabilities")
+                assertEquals(1, caps.getInt("lanFirstProtocol"))
+            }
+
+            assertTrue(liveHit.get())
+            assertEquals(liveServer.localPort, connectedPort)
+            assertEquals(true, connectedViaLan)
+        } finally {
+            runCatching { liveServer.close() }
+        }
+    }
+
     private fun startOneShotServer(
         sslContext: SSLContext,
         hitFlag: AtomicBoolean,

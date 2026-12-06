@@ -89,7 +89,18 @@ public sealed class UpdateService
     /// <summary>当前版本的提交数（AssemblyVersion.Major）；本地开发版为 0。</summary>
     public static int CurrentVersion => UpdateVersion.ReadMajor(typeof(UpdateService).Assembly);
 
-    public static DateTimeOffset? BuildTime => UpdateVersion.ReadBuildTime(typeof(UpdateService).Assembly);
+    public static DateTimeOffset? BuildTime =>
+        UpdateVersion.ReadBuildTime(typeof(UpdateService).Assembly) ?? ReadFallbackBuildTime();
+
+    static DateTimeOffset? ReadFallbackBuildTime()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "JeekMusic.dll");
+        if (!File.Exists(path))
+            path = Environment.ProcessPath;
+        return !string.IsNullOrEmpty(path) && File.Exists(path)
+            ? new DateTimeOffset(File.GetLastWriteTimeUtc(path), TimeSpan.Zero)
+            : null;
+    }
 
     public static string? BuildTimeText => UpdateVersion.FormatBuildTime(BuildTime);
 

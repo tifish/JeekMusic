@@ -20,7 +20,7 @@
     <Version>$(JeekVersion)</Version>
   </PropertyGroup>
 
-  <ItemGroup>
+  <ItemGroup Condition="'$(JeekBuildTimeUtc)' != '' or '$(JeekStageDailyPublish)' == 'true' or '$(_IsPublishing)' == 'true'">
     <AssemblyMetadata Include="BuildTimeUtc" Value="$([System.DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ'))" />
   </ItemGroup>
 

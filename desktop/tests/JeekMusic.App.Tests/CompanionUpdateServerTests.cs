@@ -164,14 +164,17 @@ public sealed class CompanionUpdateServerTests
                 source => new PlayerService(source, o => new OutputModeSwitchTests.FakeEngine(o), new OutputModeSwitchTests.FakeEndpointVolume()),
                 owner => new LanSyncService(owner, null, configPath, false));
 
-            // Inject isolated companion APK cache directory into app.Updates.
-            var testCompanion = new CompanionPackageSync(new CompanionPackageSyncOptions
-            {
-                Sources = UpdateService.AndroidDownloadSources,
-                Directory = androidDir,
-                ApplicationId = "com.tinyfish.jeekmusic",
-                ApkFileName = "JeekMusic-android.apk",
-            });
+            // Inject isolated offline companion APK cache directory into app.Updates.
+            var offlineHandler = new MockHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.NotFound));
+            var testCompanion = new CompanionPackageSync(
+                new CompanionPackageSyncOptions
+                {
+                    Sources = [new UpdateSource("Test", "https://example.test/android-latest.json", "https://example.test/JeekMusic-android.apk")],
+                    Directory = androidDir,
+                    ApplicationId = "com.tinyfish.jeekmusic",
+                    ApkFileName = "JeekMusic-android.apk",
+                },
+                () => new HttpClient(offlineHandler, disposeHandler: false));
             app.Updates.CompanionApk = testCompanion;
 
             // Fresh config defaults to enabled=true and bindAddress=0.0.0.0.

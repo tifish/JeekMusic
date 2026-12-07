@@ -205,9 +205,9 @@ internal class LanFileSynchronizer(private val context: Context,private val db: 
         if(row!=null) { db.confirmed(row);row.optString("part").takeIf { it.matches(Regex("[0-9a-f]{64}\\.part")) }?.let { val file=File(partials,it);if(file.delete() || !file.exists())android.util.AtomicFile(File(file.path+".metadata")).delete() } }
         return result
     }
-    private fun issue(mapping: JSONObject,scope: String,path: String,baseline: JSONObject?,effective: FileReconciliation.Baseline?,local: JSONObject,remote: JSONObject,reason: String,plan: String): JSONObject {
+    private fun conflictRow(mapping: JSONObject,scope: String,path: String,baseline: JSONObject?,effective: FileReconciliation.Baseline?,local: JSONObject,remote: JSONObject,reason: String,plan: String): JSONObject {
         val fingerprint=listOf(mapping.getString("key"),scope,path,baseline?.optString("version").orEmpty(),meta(local).orEmpty(),meta(remote).orEmpty()).joinToString("\n")
-        return JSONObject().put("id",LanProtocol.sha(fingerprint.toByteArray())).put("mapping",mapping.getString("key")).put("scope",scope).put("rootId",mapping.getString("rootId")).put("path",path).put("baselineVersion",baseline?.optString("version").orEmpty()).put("localVersion",meta(local) ?: JSONObject.NULL).put("remoteVersion",meta(remote) ?: JSONObject.NULL).put("localChange",change(effective,state(local))).put("remoteChange",change(effective,state(remote))).put("reason",reason).put("plan",plan).also(db::issue)
+        return JSONObject().put("id",LanProtocol.sha(fingerprint.toByteArray())).put("mapping",mapping.getString("key")).put("scope",scope).put("rootId",mapping.getString("rootId")).put("path",path).put("baselineVersion",baseline?.optString("version").orEmpty()).put("localVersion",meta(local) ?: JSONObject.NULL).put("remoteVersion",meta(remote) ?: JSONObject.NULL).put("localChange",change(effective,state(local))).put("remoteChange",change(effective,state(remote))).put("reason",reason).put("plan",plan)
     }
     suspend fun synchronize(mapping: JSONObject,client: LanProtocol,onPinned: ()->Unit,progress: (String,LanFileReport)->Unit,beforeChange: (String,JSONObject?,Boolean)->Unit,afterChange: suspend ()->Unit,phase: (String,Int,Int)->Unit={ _,_,_-> }): LanFileReport {
         val report=LanFileReport();val key=mapping.getString("key")
@@ -265,6 +265,11 @@ internal class LanFileSynchronizer(private val context: Context,private val db: 
                 val postponed=mutableListOf<String>()
                 for(path in paths) {
                         currentCoroutineContext().ensureActive();notifyProgress(path,report)
+                        var unpersistedConflict: JSONObject?=null
+                        fun persistConflict(row: JSONObject) {
+                            db.issue(row)
+                            if(sharedConflicts && row.optBoolean("shared"))db.updateIssue(row)
+                        }
                         try {
                             if(db.held(key,path))throw LanLocalDeferred("local_recovery_required")
                             val inside=selected(path,selection)
@@ -321,21 +326,32 @@ internal class LanFileSynchronizer(private val context: Context,private val db: 
                                 else->FileReconciliation.Decision("conflict","initial_different_content")
                             }
                             var resolve=decision.reason in setOf("newer_file_mtime","newer_edit_time")
+                            var sharedConflictActive=false
                             if(decision.action=="conflict") {
-                                val conflict=issue(mapping,scope,path,baseline,effective,local,remote,decision.reason!!,planId)
+                                val conflict=conflictRow(mapping,scope,path,baseline,effective,local,remote,decision.reason!!,planId)
+                                val existing=db.issue(conflict.getString("id"))
                                 if(sharedConflicts) {
-                                    val shared=call(client,scope,"file_conflict",JSONObject(conflict.toString()))
+                                    sharedConflictActive=true
+                                    val shared=try { call(client,scope,"file_conflict",JSONObject(conflict.toString())) }
+                                    catch(e: Exception) { if(existing==null)db.issue(conflict);throw e }
                                     val queued=db.issue(conflict.getString("id"))?.optString("choice")
                                     if(queued in setOf("local","remote") && shared.optString("choice") !in setOf("local","remote")) {
-                                        val chosen=call(client,scope,"file_conflict_choose",JSONObject().put("id",conflict.getString("id")).put("choice",queued))
+                                        val chosen=try { call(client,scope,"file_conflict_choose",JSONObject().put("id",conflict.getString("id")).put("choice",queued)) }
+                                        catch(e: Exception) { if(existing==null)db.issue(conflict);throw e }
                                         shared.put("choice",chosen.getString("choice"))
                                     }
                                     for(field in listOf("local","remote","choice","localChange","remoteChange","reportedAt"))conflict.put(field,shared.opt(field) ?: JSONObject.NULL)
-                                    conflict.put("shared",true);db.updateIssue(conflict)
+                                    conflict.put("shared",true)
                                 }
-                                val choice=if(sharedConflicts)conflict.optString("choice") else db.issue(conflict.getString("id"))?.optString("choice")
-                                if(choice in setOf("local","remote") && inside) { resolve=true;decision=if(choice=="local")FileReconciliation.Decision(if(meta(local)==null) "delete_remote" else "upload") else FileReconciliation.Decision(if(meta(remote)==null) "delete_local" else "download") }
-                                else { report.conflict(conflict);if(!cues)db.hold(key,path);report.processed++;continue }
+                                val choice=if(sharedConflicts)conflict.optString("choice") else existing?.optString("choice")
+                                if(choice in setOf("local","remote") && inside) {
+                                    if(existing!=null && sharedConflicts)db.updateIssue(conflict)
+                                    else if(existing==null)unpersistedConflict=conflict
+                                    resolve=true;decision=if(choice=="local")FileReconciliation.Decision(if(meta(local)==null) "delete_remote" else "upload") else FileReconciliation.Decision(if(meta(remote)==null) "delete_local" else "download")
+                                } else {
+                                    persistConflict(conflict)
+                                    report.conflict(conflict);if(!cues)db.hold(key,path);report.processed++;continue
+                                }
                             }
                             if(decision.action=="defer")throw LanLocalDeferred(decision.reason!!)
                             if(!allowDeletes && decision.action in setOf("delete_local","delete_remote")) { postponed+=path;continue }
@@ -393,14 +409,14 @@ internal class LanFileSynchronizer(private val context: Context,private val db: 
                                 report.actions[decision.action]=(report.actions[decision.action] ?: 0)+1
                             }
                             if(cues && decision.action!="none" && meta(local)!=null)beforeChange(path,remote,false)
-                            if(sharedConflicts && db.issueForPath(key,path)!=null)call(client,scope,"file_conflict_clear",JSONObject().put("path",path).put("localVersion",meta(local) ?: JSONObject.NULL).put("remoteVersion",meta(remote) ?: JSONObject.NULL))
+                            if(sharedConflicts && (sharedConflictActive || db.issueForPath(key,path)!=null))call(client,scope,"file_conflict_clear",JSONObject().put("path",path).put("localVersion",meta(local) ?: JSONObject.NULL).put("remoteVersion",meta(remote) ?: JSONObject.NULL))
                             db.resolved(key,path)
                             if(decision.action!="none")afterChange()
-                        } catch(e: kotlinx.coroutines.CancellationException) { throw e }
-                        catch(e: LanRemoteFileConflict) { report.defer("$path: ${e.reason}; refresh the snapshot");if(!cues)db.hold(key,path) }
-                        catch(e: LanLocalDeferred) { android.util.Log.w("LanFileSync","$path: ${e.reason}");report.defer("$path: ${e.reason}");if(!cues)db.hold(key,path) }
-                        catch(e: SyncWifiRequiredException) { throw e }
-                        catch(e: IOException) { android.util.Log.w("LanFileSync","$path: peer_or_local_file_unavailable",e);report.defer("$path: peer_or_local_file_unavailable");if(!cues)db.hold(key,path) }
+                        } catch(e: kotlinx.coroutines.CancellationException) { unpersistedConflict?.let(::persistConflict);throw e }
+                        catch(e: LanRemoteFileConflict) { unpersistedConflict?.let(::persistConflict);report.defer("$path: ${e.reason}; refresh the snapshot");if(!cues)db.hold(key,path) }
+                        catch(e: LanLocalDeferred) { unpersistedConflict?.let(::persistConflict);android.util.Log.w("LanFileSync","$path: ${e.reason}");report.defer("$path: ${e.reason}");if(!cues)db.hold(key,path) }
+                        catch(e: SyncWifiRequiredException) { unpersistedConflict?.let(::persistConflict);throw e }
+                        catch(e: IOException) { unpersistedConflict?.let(::persistConflict);android.util.Log.w("LanFileSync","$path: peer_or_local_file_unavailable",e);report.defer("$path: peer_or_local_file_unavailable");if(!cues)db.hold(key,path) }
                         report.processed++
                 }
                 return postponed

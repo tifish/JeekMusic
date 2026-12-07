@@ -59,8 +59,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.pluralStringResource
 import androidx.activity.compose.ReportDrawnWhen
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -137,7 +143,6 @@ import kotlinx.coroutines.launch
 fun JeekMusicApp(viewModel: MainViewModel) {
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
     val syncOffer by viewModel.sync.offer.collectAsStateWithLifecycle()
-    val syncStatus by viewModel.sync.status.collectAsStateWithLifecycle()
     val playbackStatus by viewModel.playbackStatus.collectAsStateWithLifecycle()
     // 提示放在最外层收集：设置、搜索等页面发出的提示（比如"已是最新版本"）也要显示，
     // 以前只在主界面收集，其他页面打开时的提示都丢了
@@ -146,11 +151,15 @@ fun JeekMusicApp(viewModel: MainViewModel) {
     LaunchedEffect(Unit) {
         launch { viewModel.messages.collect { snackbar.showSnackbar(resources.getString(it.res, it.arg)) } }
         launch { viewModel.playbackErrors.collect { snackbar.showSnackbar(resources.getString(R.string.playback_error, it)) } }
+        launch {
+            viewModel.sync.status.collect { status ->
+                if (status.isNotEmpty() && status != resources.getString(R.string.sync_done)) {
+                    snackbar.showSnackbar(status)
+                }
+            }
+        }
     }
     JeekTheme(themeMode = themeMode) {
-        LaunchedEffect(syncStatus) {
-            if (syncStatus.isNotEmpty() && syncStatus != resources.getString(R.string.sync_done)) snackbar.showSnackbar(syncStatus)
-        }
         if (syncOffer) androidx.compose.material3.AlertDialog(
             onDismissRequest = viewModel.sync::dismissRestore,
             title = { androidx.compose.material3.Text(stringResource(R.string.sync_restore_title)) },
@@ -337,15 +346,19 @@ private fun MainScreen(viewModel: MainViewModel) {
                         }
                     }
                 }
-                (scanState as? ScanState.Running)?.let { running ->
-                    LinearProgressIndicator(
-                        progress = { if (running.total > 0) running.done.toFloat() / running.total else 0f },
-                        modifier = Modifier.fillMaxWidth().testTag("scan_progress"),
-                    )
-                }
                 val conflictCount by viewModel.lan.conflictCount.collectAsStateWithLifecycle()
                 val pendingConflictCount by viewModel.lan.pendingConflictCount.collectAsStateWithLifecycle()
+                var shownConflictCount by remember { mutableIntStateOf(conflictCount) }
+                var shownPendingConflictCount by remember { mutableIntStateOf(pendingConflictCount) }
                 if (conflictCount > 0) {
+                    shownConflictCount = conflictCount
+                    shownPendingConflictCount = pendingConflictCount
+                }
+                AnimatedVisibility(
+                    visible = conflictCount > 0,
+                    enter = expandVertically(tween(180)) + fadeIn(tween(180)),
+                    exit = shrinkVertically(tween(180)) + fadeOut(tween(180)),
+                ) {
                     Surface(
                         onClick = { viewModel.open(TopRoute.SyncConflicts) },
                         shape = RoundedCornerShape(12.dp),
@@ -354,14 +367,38 @@ private fun MainScreen(viewModel: MainViewModel) {
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).testTag("sync_conflict_notice"),
                     ) {
                         Box(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                            SyncConflictSummary(conflictCount, pendingConflictCount)
+                            SyncConflictSummary(shownConflictCount, shownPendingConflictCount)
                         }
                     }
                 }
+                var showScanProgress by remember { mutableStateOf(false) }
+                val scanning = scanState is ScanState.Running
+                LaunchedEffect(scanning) {
+                    if (scanning) {
+                        delay(150)
+                        showScanProgress = true
+                    } else {
+                        showScanProgress = false
+                    }
+                }
                 // 只组合当前页，避免固定标签很多时拖慢启动和滑动（docs/design.md §5.1）
-                HorizontalPager(state = pagerState, beyondViewportPageCount = 0, key = { tabs.getOrNull(it)?.key ?: it }) { page ->
-                    val tab = tabs.getOrNull(page) ?: return@HorizontalPager
-                    TabContent(tab = tab, viewModel = viewModel, onFirstContent = { firstContentShown = true })
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    HorizontalPager(
+                        state = pagerState,
+                        beyondViewportPageCount = 0,
+                        key = { tabs.getOrNull(it)?.key ?: it },
+                        modifier = Modifier.fillMaxSize().testTag("main_pager"),
+                    ) { page ->
+                        val tab = tabs.getOrNull(page) ?: return@HorizontalPager
+                        TabContent(tab = tab, viewModel = viewModel, onFirstContent = { firstContentShown = true })
+                    }
+                    val running = scanState as? ScanState.Running
+                    if (showScanProgress && running != null) {
+                        LinearProgressIndicator(
+                            progress = { if (running.total > 0) running.done.toFloat() / running.total else 0f },
+                            modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().testTag("scan_progress"),
+                        )
+                    }
                 }
             }
         }

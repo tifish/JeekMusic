@@ -158,69 +158,72 @@ class LibraryScanner @Inject constructor(
         val directoryCache = ConcurrentHashMap<String, List<DocumentTree.Child>>()
         val staleIds = Collections.synchronizedList(mutableListOf<Long>())
 
-        _state.value = ScanState.Running(0, toParse.size)
+        if (toParse.isNotEmpty()) _state.value = ScanState.Running(0, toParse.size)
         val done = AtomicInteger()
         var added = 0
         var updated = 0
 
-        // 5-7. 分批解析和写入；整轨文件可能展开成多条 CUE 虚拟歌曲
-        for (chunk in toParse.chunked(BATCH_SIZE)) {
-            val built = coroutineScope {
-                chunk.map { (audio, folder) ->
-                    async {
-                        val tags = tagReader.read(MediaStoreSource.contentUri(audio.volumeName, audio.mediaStoreId), config.legacyCharset)
-                        val old = existing[audio.fileKey].orEmpty()
-                        val idsByKey = old.associate { it.trackKey to it.id }
-                        val explicitCues = lan.cues(audio.fileKey)
-                        val cue = if (tags?.cueSheet != null || cueResolver.isCandidate(audio) || explicitCues.isNotEmpty()) {
-                            runCatching { cueResolver.resolve(folder, audio, tags?.cueSheet, directoryCache, explicitCues) }.getOrNull()
-                        } else {
-                            null
+        try {
+            // 5-7. 分批解析和写入；整轨文件可能展开成多条 CUE 虚拟歌曲
+            for (chunk in toParse.chunked(BATCH_SIZE)) {
+                val built = coroutineScope {
+                    chunk.map { (audio, folder) ->
+                        async {
+                            val tags = tagReader.read(MediaStoreSource.contentUri(audio.volumeName, audio.mediaStoreId), config.legacyCharset)
+                            val old = existing[audio.fileKey].orEmpty()
+                            val idsByKey = old.associate { it.trackKey to it.id }
+                            val explicitCues = lan.cues(audio.fileKey)
+                            val cue = if (tags?.cueSheet != null || cueResolver.isCandidate(audio) || explicitCues.isNotEmpty()) {
+                                runCatching { cueResolver.resolve(folder, audio, tags?.cueSheet, directoryCache, explicitCues) }.getOrNull()
+                            } else {
+                                null
+                            }
+                            val tracks = if (cue != null) {
+                                factory.buildCue(audio, folder.id, tags, cue, idsByKey)
+                            } else {
+                                listOf(factory.build(audio, folder.id, tags, idsByKey[audio.fileKey] ?: 0))
+                            }
+                            // 原来的虚拟歌曲在新结果中不存在了（比如删掉了 .cue），要删除
+                            val keys = tracks.map { it.entity.trackKey }.toSet()
+                            old.filter { it.trackKey !in keys }.forEach { staleIds += it.id }
+                            _state.value = ScanState.Running(done.incrementAndGet(), toParse.size)
+                            tracks
                         }
-                        val tracks = if (cue != null) {
-                            factory.buildCue(audio, folder.id, tags, cue, idsByKey)
-                        } else {
-                            listOf(factory.build(audio, folder.id, tags, idsByKey[audio.fileKey] ?: 0))
-                        }
-                        // 原来的虚拟歌曲在新结果中不存在了（比如删掉了 .cue），要删除
-                        val keys = tracks.map { it.entity.trackKey }.toSet()
-                        old.filter { it.trackKey !in keys }.forEach { staleIds += it.id }
-                        _state.value = ScanState.Running(done.incrementAndGet(), toParse.size)
-                        tracks
-                    }
-                }.awaitAll().flatten()
+                    }.awaitAll().flatten()
+                }
+                db.withTransaction {
+                    val (updates, inserts) = built.partition { it.entity.id != 0L }
+                    trackDao.update(updates.map { it.entity })
+                    val insertedIds = trackDao.insert(inserts.map { it.entity })
+                    val withIds = updates.map { it.entity.id to it.artists } +
+                        inserts.mapIndexed { i, b -> insertedIds[i] to b.artists }
+                    writeArtistLinks(withIds)
+                    added += inserts.size
+                    updated += updates.size
+                }
             }
+
             db.withTransaction {
-                val (updates, inserts) = built.partition { it.entity.id != 0L }
-                trackDao.update(updates.map { it.entity })
-                val insertedIds = trackDao.insert(inserts.map { it.entity })
-                val withIds = updates.map { it.entity.id to it.artists } +
-                    inserts.mapIndexed { i, b -> insertedIds[i] to b.artists }
-                writeArtistLinks(withIds)
-                added += inserts.size
-                updated += updates.size
+                // Recheck after parsing too: a sync commit may have started during MediaStore enumeration.
+                val deferred = lan.pendingFileKeys()
+                val protectedIds = existing.filterKeys { it in deferred }.values.flatten().map { it.id }.toSet()
+                (removedIds + staleIds).filterNot { it in protectedIds }.chunked(BATCH_SIZE).forEach { trackDao.delete(it) }
+                artistDao.deleteOrphans()
+                artistDao.updateTrackCounts()
             }
-        }
+            if (onlyFiles == null) settings.setUnsupportedFileCount(unsupported)
 
-        db.withTransaction {
-            // Recheck after parsing too: a sync commit may have started during MediaStore enumeration.
-            val deferred = lan.pendingFileKeys()
-            val protectedIds = existing.filterKeys { it in deferred }.values.flatten().map { it.id }.toSet()
-            (removedIds + staleIds).filterNot { it in protectedIds }.chunked(BATCH_SIZE).forEach { trackDao.delete(it) }
-            artistDao.deleteOrphans()
-            artistDao.updateTrackCounts()
+            val result = ScanResult(added, updated, removedIds.size, unsupported, System.currentTimeMillis() - start)
+            if (added + updated > 0) {
+                analysisScheduler.get().schedule()
+                onlineFetch.get().scheduleAuto()
+            }
+            Log.i(TAG, "scan(full=$full) $result")
+            _lastResult.value = result
+            result
+        } finally {
+            _state.value = ScanState.Idle
         }
-        if (onlyFiles == null) settings.setUnsupportedFileCount(unsupported)
-
-        val result = ScanResult(added, updated, removedIds.size, unsupported, System.currentTimeMillis() - start)
-        if (added + updated > 0) {
-            analysisScheduler.get().schedule()
-            onlineFetch.get().scheduleAuto()
-        }
-        Log.i(TAG, "scan(full=$full) $result")
-        _lastResult.value = result
-        _state.value = ScanState.Idle
-        result
     }
 
     /** 修改艺术家拆分或文件名推断设置后，用库里已存的字段重新计算，不重新解析文件。 */

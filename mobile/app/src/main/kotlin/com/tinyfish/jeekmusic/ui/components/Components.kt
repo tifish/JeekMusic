@@ -18,6 +18,8 @@ import androidx.compose.runtime.collectAsState
 import com.tinyfish.jeekmusic.playback.ArtworkVersions
 import com.tinyfish.jeekmusic.data.settings.SongSort
 import com.tinyfish.jeekmusic.data.settings.TagFilter
+import com.tinyfish.jeekmusic.analysis.AnalysisState
+import com.tinyfish.jeekmusic.analysis.AnalysisStatus
 import com.tinyfish.jeekmusic.analysis.Tag
 import com.tinyfish.jeekmusic.analysis.TagDimension
 import android.net.Uri
@@ -509,3 +511,28 @@ fun sourceName(source: OnlineSource): String = stringResource(
         OnlineSource.LRCLIB -> R.string.source_lrclib
     },
 )
+
+/** 智能标签分析的状态文案：在设置页和筛选菜单共用。 */
+@Composable
+fun analysisStatusText(pending: Int, status: AnalysisStatus): String {
+    val pendingLabel = if (pending > 0) pluralStringResource(R.plurals.mood_pending, pending, pending) else null
+    return when (status.state) {
+        AnalysisState.STARTING ->
+            if (pendingLabel != null) stringResource(R.string.mood_analysis_starting, pendingLabel)
+            else stringResource(R.string.mood_analysis_starting_no_count)
+        AnalysisState.RUNNING -> when {
+            status.done > 0 && pendingLabel != null -> stringResource(R.string.mood_analysis_running_progress, status.done, pendingLabel)
+            status.done > 0 -> stringResource(R.string.mood_analysis_running_finishing, status.done)
+            pendingLabel != null -> stringResource(R.string.mood_analysis_running, pendingLabel)
+            else -> stringResource(R.string.mood_analysis_running_generic)
+        }
+        AnalysisState.WAITING_BATTERY ->
+            if (pendingLabel != null) stringResource(R.string.mood_analysis_waiting_battery, pendingLabel)
+            else stringResource(R.string.mood_all_analyzed)
+        AnalysisState.WAITING_CHARGING ->
+            if (pendingLabel != null) stringResource(R.string.mood_analysis_waiting_charging, pendingLabel)
+            else stringResource(R.string.mood_all_analyzed)
+        AnalysisState.IDLE ->
+            pendingLabel ?: stringResource(R.string.mood_all_analyzed)
+    }
+}

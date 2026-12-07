@@ -270,6 +270,20 @@
         <item quantity="other">%d songs not analyzed yet</item>
     </plurals>
     <string name="mood_analyze_now">Analyze now</string>
+    <string name="mood_analyze_stop">Stop analysis</string>
+    <string name="mood_all_analyzed">All songs analyzed</string>
+    <string name="mood_analysis_started">Smart tag analysis started</string>
+    <string name="mood_analysis_already_running">Smart tag analysis is already running</string>
+    <string name="mood_analysis_stopped">Smart tag analysis stopped</string>
+    <string name="mood_analysis_waiting_battery_toast">Battery is low; analysis will start once battery recovers</string>
+    <string name="mood_analysis_starting">Starting analysis… · %1$s</string>
+    <string name="mood_analysis_starting_no_count">Starting analysis…</string>
+    <string name="mood_analysis_running">Analyzing… · %1$s</string>
+    <string name="mood_analysis_running_progress">Analyzing (done: %1$d) · %2$s</string>
+    <string name="mood_analysis_running_finishing">Analyzing (done: %1$d), finishing up…</string>
+    <string name="mood_analysis_running_generic">Analyzing…</string>
+    <string name="mood_analysis_waiting_charging">%1$s · waiting for charging</string>
+    <string name="mood_analysis_waiting_battery">Battery low, waiting to start · %1$s</string>
     <string name="settings_moods">Smart tags</string>
     <string name="settings_analysis_mode">When to analyze</string>
     <string name="analysis_charging">Only while charging (recommended)</string>

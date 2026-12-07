@@ -9,7 +9,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -50,7 +49,7 @@ internal fun LazyListScope.settingsHome(
     coversEnabled: Boolean,
     lyricsStatus: String?,
     coversStatus: String?,
-    pendingAnalysis: Int,
+    analysisSummary: String,
     deviceSummary: String,
     version: String,
     checkingUpdate: Boolean,
@@ -79,7 +78,7 @@ internal fun LazyListScope.settingsHome(
                 SettingsPage.LYRICS -> lyricsStatus ?: stringResource(if (lyricsEnabled) R.string.settings_group_online_on else R.string.settings_group_online_off)
                 SettingsPage.COVERS -> coversStatus ?: stringResource(if (coversEnabled) R.string.settings_group_online_on else R.string.settings_group_online_off)
                 SettingsPage.PREFERENCE -> stringResource(R.string.preference_home_summary)
-                else -> pluralStringResource(R.plurals.settings_group_pending, pendingAnalysis, pendingAnalysis)
+                else -> analysisSummary
             }
         }
     }

@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material3.FilterChip
 import com.tinyfish.jeekmusic.analysis.Tag
 import com.tinyfish.jeekmusic.analysis.TagDimension
+import com.tinyfish.jeekmusic.ui.components.analysisStatusText
 import com.tinyfish.jeekmusic.ui.components.dimensionLabel
 import com.tinyfish.jeekmusic.ui.components.filterLabel
 import com.tinyfish.jeekmusic.ui.components.tagLabel
@@ -56,7 +57,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.TabRowDefaults
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.res.pluralStringResource
 import androidx.activity.compose.ReportDrawnWhen
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -74,6 +74,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -610,10 +611,24 @@ private fun TagFilterButton(viewModel: MainViewModel) {
                 DropdownMenuItem(text = { Text(stringResource(R.string.filter_clear)) }, onClick = { viewModel.clearFilter(); open = false })
             }
             val pending by viewModel.pendingAnalysis.collectAsStateWithLifecycle()
-            if (pending > 0) {
+            val analysisStatus by viewModel.analysisStatus.collectAsStateWithLifecycle()
+            if (pending > 0 || analysisStatus.cancellable) {
                 HorizontalDivider()
-                DropdownMenuItem(text = { Text(pluralStringResource(R.plurals.mood_pending, pending, pending)) }, onClick = {}, enabled = false)
-                DropdownMenuItem(text = { Text(stringResource(R.string.mood_analyze_now)) }, onClick = { viewModel.analyzeNow(); open = false })
+                DropdownMenuItem(
+                    text = { Text(analysisStatusText(pending, analysisStatus)) },
+                    leadingIcon = if (analysisStatus.active) ({ CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp) }) else null,
+                    onClick = {},
+                    enabled = false,
+                    modifier = Modifier.testTag("filter_analysis_status"),
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(if (analysisStatus.cancellable) R.string.mood_analyze_stop else R.string.mood_analyze_now)) },
+                    onClick = {
+                        if (analysisStatus.cancellable) viewModel.stopAnalysis() else viewModel.analyzeNow()
+                        open = false
+                    },
+                    modifier = Modifier.testTag("filter_analyze_action"),
+                )
             }
         }
     }

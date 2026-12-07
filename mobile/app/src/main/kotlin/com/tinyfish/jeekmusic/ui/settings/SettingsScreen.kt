@@ -10,11 +10,13 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import com.tinyfish.jeekmusic.ui.components.verticalScrollbar
 import com.jeektools.update.AppUpdater
 import com.jeektools.update.CheckResult
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
@@ -23,7 +25,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -62,12 +66,16 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.tinyfish.jeekmusic.ui.navigation.MessageBus
 import com.tinyfish.jeekmusic.ui.navigation.UiMessage
 import com.tinyfish.jeekmusic.analysis.AnalysisScheduler
+import com.tinyfish.jeekmusic.analysis.AnalysisStartResult
+import com.tinyfish.jeekmusic.analysis.AnalysisState
+import com.tinyfish.jeekmusic.analysis.AnalysisStatus
 import com.tinyfish.jeekmusic.analysis.TagRepository
 import com.tinyfish.jeekmusic.data.lyrics.LyricsRepository
 import com.tinyfish.jeekmusic.data.settings.AnalysisMode
 import com.tinyfish.jeekmusic.data.settings.CoverSaveMode
 import com.tinyfish.jeekmusic.data.settings.OnlineSource
 import com.tinyfish.jeekmusic.data.online.SourceCheck
+import com.tinyfish.jeekmusic.ui.components.analysisStatusText
 import com.tinyfish.jeekmusic.ui.components.sourceName
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
@@ -176,14 +184,27 @@ class SettingsViewModel @Inject constructor(
     val pendingAnalysis: StateFlow<Int> = tags.pendingCount()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
 
+    val analysisStatus: StateFlow<AnalysisStatus> = analysis.status()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AnalysisStatus())
+
     fun setAnalysisMode(mode: AnalysisMode) = viewModelScope.launch {
         settingsRepository.setAnalysisMode(mode)
         analysis.modeChanged()
     }
 
+    fun analyzeNow() = viewModelScope.launch {
+        val message = when (analysis.runNow()) {
+            AnalysisStartResult.STARTED -> R.string.mood_analysis_started
+            AnalysisStartResult.WAITING_BATTERY -> R.string.mood_analysis_waiting_battery_toast
+            AnalysisStartResult.ALREADY_RUNNING -> R.string.mood_analysis_already_running
+        }
+        messages.post(UiMessage(message))
+    }
 
-
-    fun analyzeNow() = viewModelScope.launch { analysis.runNow() }
+    fun stopAnalysis() = viewModelScope.launch {
+        analysis.cancel()
+        messages.post(UiMessage(R.string.mood_analysis_stopped))
+    }
 
     fun setOnlineLyrics(enabled: Boolean) = viewModelScope.launch {
         settingsRepository.setOnlineLyrics(enabled)
@@ -238,6 +259,7 @@ fun SettingsScreen(onBack: () -> Unit, viewModel: SettingsViewModel = hiltViewMo
     val addFolder = rememberAddFolder()
     val navigator = LocalNavigator.current
     val pendingAnalysis by viewModel.pendingAnalysis.collectAsStateWithLifecycle()
+    val analysisStatus by viewModel.analysisStatus.collectAsStateWithLifecycle()
     val coverProgress by viewModel.coverProgress.collectAsStateWithLifecycle()
     val lyricsProgress by viewModel.lyricsProgress.collectAsStateWithLifecycle()
     val sourceCheckState by viewModel.sourceCheckState.collectAsStateWithLifecycle()
@@ -283,6 +305,7 @@ fun SettingsScreen(onBack: () -> Unit, viewModel: SettingsViewModel = hiltViewMo
                 else pluralStringResource(R.plurals.settings_group_library_summary, folders.size, folders.size)
             val lyricsStatus = fetchSummary(lyricsProgress)
             val coversStatus = fetchSummary(coverProgress)
+            val analysisSummary = analysisHomeSummary(pendingAnalysis, analysisStatus)
             val deviceSummary = when {
                 lanStatus.running && !lanStatus.quiet -> stringResource(R.string.settings_group_sync_running)
                 paired && selectedPeer != null -> {
@@ -312,7 +335,7 @@ fun SettingsScreen(onBack: () -> Unit, viewModel: SettingsViewModel = hiltViewMo
                         coversEnabled = settings.onlineCovers,
                         lyricsStatus = lyricsStatus,
                         coversStatus = coversStatus,
-                        pendingAnalysis = pendingAnalysis,
+                        analysisSummary = analysisSummary,
                         deviceSummary = deviceSummary,
                         version = BuildConfig.VERSION_NAME,
                         checkingUpdate = checkingUpdate,
@@ -579,11 +602,11 @@ fun SettingsScreen(onBack: () -> Unit, viewModel: SettingsViewModel = hiltViewMo
                 }
                 if (page == SettingsPage.ANALYSIS) {
                     item {
-                        SettingAction(
-                            title = stringResource(R.string.mood_analyze_now),
-                            summary = pluralStringResource(R.plurals.mood_pending, pendingAnalysis, pendingAnalysis),
-                            onClick = viewModel::analyzeNow,
-                            modifier = Modifier.testTag("settings_analyze_now"),
+                        AnalysisActionSection(
+                            pending = pendingAnalysis,
+                            status = analysisStatus,
+                            onStart = viewModel::analyzeNow,
+                            onStop = viewModel::stopAnalysis,
                         )
                     }
                     item { SettingsSectionHeader(stringResource(R.string.settings_analysis_mode)) }
@@ -752,6 +775,57 @@ private fun fetchSummary(progress: FetchProgress?): String? = when {
     progress.checking -> stringResource(R.string.settings_group_fetch_checking)
     progress.running -> stringResource(R.string.settings_group_fetching, progress.done, progress.total)
     else -> null
+}
+
+@Composable
+private fun analysisHomeSummary(pending: Int, status: AnalysisStatus): String = when {
+    status.state == AnalysisState.RUNNING -> pluralStringResource(R.plurals.settings_group_analysis_running, pending, pending)
+    status.state == AnalysisState.STARTING -> pluralStringResource(R.plurals.settings_group_analysis_starting, pending, pending)
+    status.state == AnalysisState.WAITING_BATTERY && pending > 0 ->
+        pluralStringResource(R.plurals.settings_group_analysis_waiting_battery, pending, pending)
+    pending > 0 -> pluralStringResource(R.plurals.settings_group_pending, pending, pending)
+    else -> stringResource(R.string.settings_group_analysis_done)
+}
+
+@Composable
+private fun AnalysisActionSection(
+    pending: Int,
+    status: AnalysisStatus,
+    onStart: () -> Unit,
+    onStop: () -> Unit,
+) {
+    val cancellable = status.cancellable
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        OutlinedButton(
+            onClick = if (cancellable) onStop else onStart,
+            enabled = cancellable || pending > 0,
+            modifier = Modifier.testTag("settings_analyze_now").heightIn(min = 48.dp),
+        ) {
+            if (status.active) {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(stringResource(if (cancellable) R.string.mood_analyze_stop else R.string.mood_analyze_now))
+        }
+        if (status.active) {
+            val progressModifier = Modifier.fillMaxWidth().testTag("settings_analysis_progress")
+            if (status.state == AnalysisState.RUNNING && status.total > 0 && status.done > 0) {
+                LinearProgressIndicator(
+                    progress = { (status.done.toFloat() / status.total).coerceIn(0f, 1f) },
+                    modifier = progressModifier,
+                )
+            } else {
+                LinearProgressIndicator(modifier = progressModifier)
+            }
+        }
+        SettingSummary(
+            analysisStatusText(pending, status),
+            Modifier.testTag("settings_analysis_status"),
+        )
+    }
 }
 
 @Composable

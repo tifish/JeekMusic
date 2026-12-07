@@ -264,6 +264,20 @@
         <item quantity="other">还有 %d 首未分析</item>
     </plurals>
     <string name="mood_analyze_now">立即分析</string>
+    <string name="mood_analyze_stop">停止分析</string>
+    <string name="mood_all_analyzed">所有歌曲都已分析</string>
+    <string name="mood_analysis_started">已开始分析智能标签</string>
+    <string name="mood_analysis_already_running">正在分析智能标签</string>
+    <string name="mood_analysis_stopped">已停止智能标签分析</string>
+    <string name="mood_analysis_waiting_battery_toast">当前电量偏低，电量恢复后将自动开始分析</string>
+    <string name="mood_analysis_starting">正在启动分析… · %1$s</string>
+    <string name="mood_analysis_starting_no_count">正在启动分析…</string>
+    <string name="mood_analysis_running">正在分析… · %1$s</string>
+    <string name="mood_analysis_running_progress">正在分析 · 已完成 %1$d 首，%2$s</string>
+    <string name="mood_analysis_running_finishing">正在分析 · 已完成 %1$d 首，正在整理标签…</string>
+    <string name="mood_analysis_running_generic">正在分析…</string>
+    <string name="mood_analysis_waiting_charging">%1$s · 等待充电时自动分析</string>
+    <string name="mood_analysis_waiting_battery">电量偏低，等待电量恢复后开始分析 · %1$s</string>
     <string name="settings_moods">智能标签</string>
     <string name="settings_analysis_mode">分析时机</string>
     <string name="analysis_charging">仅充电时（推荐）</string>

@@ -17,7 +17,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.tinyfish.jeekmusic.R
 import com.tinyfish.jeekmusic.analysis.AnalysisScheduler
+import com.tinyfish.jeekmusic.analysis.AnalysisStartResult
+import com.tinyfish.jeekmusic.analysis.AnalysisStatus
 import com.tinyfish.jeekmusic.data.online.OnlineFetchScheduler
 import com.tinyfish.jeekmusic.data.library.EmbedDownloadedScheduler
 import com.tinyfish.jeekmusic.data.scanner.LibraryObserver
@@ -67,7 +70,7 @@ class MainViewModel @Inject constructor(
     private val updater: AppUpdater,
     val languageAnalysis: com.tinyfish.jeekmusic.analysis.LanguageAnalysisService,
     languages: com.tinyfish.jeekmusic.data.filter.LanguageRepository,
-    messageBus: MessageBus,
+    private val messageBus: MessageBus,
 ) : ViewModel(), Navigator {
 
     /** 全局的智能标签筛选（需求 M-6）。 */
@@ -75,6 +78,7 @@ class MainViewModel @Inject constructor(
 
     /** 还没分析的歌曲数；只在筛选菜单打开时订阅，避免启动时查询。 */
     val pendingAnalysis: StateFlow<Int> = tags.pendingCount().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+    val analysisStatus: StateFlow<AnalysisStatus> = analysis.status().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AnalysisStatus())
     val languageCoverage = languages.coverage.map { it as com.tinyfish.jeekmusic.data.filter.LanguageCoverage? }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
@@ -94,7 +98,19 @@ class MainViewModel @Inject constructor(
     fun setSort(sort: SongSort) = viewModelScope.launch { settingsRepository.setSongSort(sort) }
     fun reverseSort() = viewModelScope.launch { settingsRepository.setSortReversed(!sortReversed.value) }
 
-    fun analyzeNow() = viewModelScope.launch { analysis.runNow() }
+    fun analyzeNow() = viewModelScope.launch {
+        val message = when (analysis.runNow()) {
+            AnalysisStartResult.STARTED -> R.string.mood_analysis_started
+            AnalysisStartResult.WAITING_BATTERY -> R.string.mood_analysis_waiting_battery_toast
+            AnalysisStartResult.ALREADY_RUNNING -> R.string.mood_analysis_already_running
+        }
+        messageBus.post(UiMessage(message))
+    }
+
+    fun stopAnalysis() = viewModelScope.launch {
+        analysis.cancel()
+        messageBus.post(UiMessage(R.string.mood_analysis_stopped))
+    }
 
     /** 启动快照读完之前保持启动画面（docs/design.md §9.2）。 */
     private val _ready = MutableStateFlow(false)

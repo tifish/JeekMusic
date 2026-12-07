@@ -18,6 +18,16 @@
     <plurals name="settings_group_pending">
         <item quantity="other">%1$d 首待分析 · 本地分析</item>
     </plurals>
+    <string name="settings_group_analysis_done">全部已分析 · 本地分析</string>
+    <plurals name="settings_group_analysis_starting">
+        <item quantity="other">正在启动分析 · 还有 %1$d 首待分析</item>
+    </plurals>
+    <plurals name="settings_group_analysis_running">
+        <item quantity="other">正在分析 · 还有 %1$d 首待分析</item>
+    </plurals>
+    <plurals name="settings_group_analysis_waiting_battery">
+        <item quantity="other">电量偏低，等待恢复 · %1$d 首待分析</item>
+    </plurals>
     <string name="settings_group_devices">同步</string>
     <string name="settings_group_device_summary">连接电脑并选择要同步的音乐</string>
     <string name="settings_group_device_paired">已配对电脑 · 同步目录与状态</string>

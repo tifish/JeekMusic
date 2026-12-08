@@ -393,7 +393,7 @@
                     </StackPanel>
                 </Grid>
                 <!-- 播放控制和进度 -->
-                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="16,0" Spacing="2">
+                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="16,0" Spacing="4">
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="8">
                         <ToggleButton Classes="icon" Content="{x:Static ui:Icons.Shuffle}" IsChecked="{Binding Shuffle, Mode=OneWay}" Command="{Binding ToggleShuffleCommand}" AutomationProperties.Name="{ui:Tr &apos;随机播放&apos;}" ToolTip.Tip="{ui:Tr &apos;随机播放&apos;}" />
                         <Button Classes="icon" Content="{x:Static ui:Icons.Previous}" Command="{Binding PreviousCommand}" AutomationProperties.Name="{ui:Tr &apos;上一首（Z）&apos;}" ToolTip.Tip="{ui:Tr &apos;上一首（Z）&apos;}" />
@@ -404,7 +404,7 @@
                     <Grid ColumnDefinitions="Auto,*,Auto">
                         <TextBlock Text="{Binding PositionText}" Classes="secondary" FontSize="11" VerticalAlignment="Center" MinWidth="40" TextAlignment="Right" />
                         <Slider Grid.Column="1" x:Name="Progress" Classes="player-slider" Minimum="0" Maximum="{Binding DurationSeconds}" Value="{Binding PositionSeconds, Mode=OneWay}"
-                                Margin="10,-8" VerticalAlignment="Center" />
+                                Margin="10,0" VerticalAlignment="Center" />
                         <TextBlock Grid.Column="2" Text="{Binding DurationText}" Classes="secondary" FontSize="11" VerticalAlignment="Center" MinWidth="40" />
                     </Grid>
                 </StackPanel>

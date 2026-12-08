@@ -284,24 +284,127 @@
         <Setter Property="Foreground" Value="{DynamicResource ArtistAccentBrush}" />
     </Style>
 
-    <!-- 精致播放进度 / 音量滑块 -->
-    <Style Selector="Slider.player-slider:horizontal /template/ RepeatButton#PART_DecreaseButton">
-        <Setter Property="Height" Value="4" />
-        <Setter Property="CornerRadius" Value="2,0,0,2" />
+    <!-- 精致播放进度 / 音量滑块：统一可点击区域与定位区域高度（20 DIP），避免过高的透明命中区和过窄的轨道点击区 -->
+    <Style Selector="Slider.player-slider:horizontal">
+        <Setter Property="Height" Value="20" />
+        <Setter Property="MinHeight" Value="20" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="Background" Value="{DynamicResource SliderTrackFill}" />
+        <Setter Property="Foreground" Value="{DynamicResource SliderTrackValueFill}" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Template">
+            <ControlTemplate>
+                <Border Name="SliderContainer" Background="Transparent" Height="20" ClipToBounds="False">
+                    <Track Name="PART_Track"
+                           Height="20"
+                           VerticalAlignment="Center"
+                           IsDirectionReversed="{TemplateBinding IsDirectionReversed}"
+                           Maximum="{TemplateBinding Maximum}"
+                           Minimum="{TemplateBinding Minimum}"
+                           Orientation="Horizontal"
+                           Value="{TemplateBinding Value, Mode=TwoWay}">
+                        <Track.DecreaseButton>
+                            <RepeatButton Name="PART_DecreaseButton"
+                                          Background="{TemplateBinding Foreground}"
+                                          BorderThickness="0"
+                                          CornerRadius="2,0,0,2"
+                                          Focusable="False"
+                                          HorizontalAlignment="Stretch"
+                                          VerticalAlignment="Stretch"
+                                          Padding="0">
+                                <RepeatButton.Template>
+                                    <ControlTemplate>
+                                        <Border Background="Transparent">
+                                            <Border Name="TrackBackground"
+                                                    Height="4"
+                                                    VerticalAlignment="Center"
+                                                    Background="{TemplateBinding Background}"
+                                                    CornerRadius="{TemplateBinding CornerRadius}" />
+                                        </Border>
+                                    </ControlTemplate>
+                                </RepeatButton.Template>
+                            </RepeatButton>
+                        </Track.DecreaseButton>
+                        <Track.IncreaseButton>
+                            <RepeatButton Name="PART_IncreaseButton"
+                                          Background="{TemplateBinding Background}"
+                                          BorderThickness="0"
+                                          CornerRadius="0,2,2,0"
+                                          Focusable="False"
+                                          HorizontalAlignment="Stretch"
+                                          VerticalAlignment="Stretch"
+                                          Padding="0">
+                                <RepeatButton.Template>
+                                    <ControlTemplate>
+                                        <Border Background="Transparent">
+                                            <Border Name="TrackBackground"
+                                                    Height="4"
+                                                    VerticalAlignment="Center"
+                                                    Background="{TemplateBinding Background}"
+                                                    CornerRadius="{TemplateBinding CornerRadius}" />
+                                        </Border>
+                                    </ControlTemplate>
+                                </RepeatButton.Template>
+                            </RepeatButton>
+                        </Track.IncreaseButton>
+                        <Thumb Name="thumb"
+                               Width="13"
+                               Height="20"
+                               VerticalAlignment="Center"
+                               Background="{DynamicResource SliderThumbBackground}"
+                               ClipToBounds="False">
+                            <Thumb.Template>
+                                <ControlTemplate>
+                                    <Border Background="Transparent" ClipToBounds="False">
+                                        <Border Name="ThumbVisual"
+                                                Width="13"
+                                                Height="13"
+                                                CornerRadius="6.5"
+                                                HorizontalAlignment="Center"
+                                                VerticalAlignment="Center"
+                                                Background="{TemplateBinding Background}" />
+                                    </Border>
+                                </ControlTemplate>
+                            </Thumb.Template>
+                        </Thumb>
+                    </Track>
+                </Border>
+            </ControlTemplate>
+        </Setter>
     </Style>
-    <Style Selector="Slider.player-slider:horizontal /template/ RepeatButton#PART_IncreaseButton">
-        <Setter Property="Height" Value="4" />
-        <Setter Property="CornerRadius" Value="0,2,2,0" />
+    <Style Selector="Slider.player-slider:horizontal:pointerover">
+        <Setter Property="Background" Value="{DynamicResource SliderTrackFillPointerOver}" />
+        <Setter Property="Foreground" Value="{DynamicResource SliderTrackValueFillPointerOver}" />
     </Style>
-    <Style Selector="Slider.player-slider /template/ Thumb">
-        <Setter Property="Width" Value="13" />
-        <Setter Property="Height" Value="13" />
-        <Setter Property="CornerRadius" Value="7" />
+    <Style Selector="Slider.player-slider:horizontal:pointerover /template/ Thumb#thumb">
+        <Setter Property="Background" Value="{DynamicResource SliderThumbBackgroundPointerOver}" />
     </Style>
-    <Style Selector="Slider.player-slider:pointerover /template/ Thumb">
+    <Style Selector="Slider.player-slider:horizontal:pointerover /template/ Thumb#thumb /template/ Border#ThumbVisual">
         <Setter Property="Width" Value="15" />
         <Setter Property="Height" Value="15" />
-        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="CornerRadius" Value="7.5" />
+        <Setter Property="Margin" Value="-1,0" />
+    </Style>
+    <Style Selector="Slider.player-slider:horizontal:pressed">
+        <Setter Property="Background" Value="{DynamicResource SliderTrackFillPressed}" />
+        <Setter Property="Foreground" Value="{DynamicResource SliderTrackValueFillPressed}" />
+    </Style>
+    <Style Selector="Slider.player-slider:horizontal:pressed /template/ Thumb#thumb">
+        <Setter Property="Background" Value="{DynamicResource SliderThumbBackgroundPressed}" />
+    </Style>
+    <Style Selector="Slider.player-slider:horizontal:pressed /template/ Thumb#thumb /template/ Border#ThumbVisual">
+        <Setter Property="Width" Value="15" />
+        <Setter Property="Height" Value="15" />
+        <Setter Property="CornerRadius" Value="7.5" />
+        <Setter Property="Margin" Value="-1,0" />
+    </Style>
+    <Style Selector="Slider.player-slider:horizontal:disabled">
+        <Setter Property="Background" Value="{DynamicResource SliderTrackFillDisabled}" />
+        <Setter Property="Foreground" Value="{DynamicResource SliderTrackValueFillDisabled}" />
+        <Setter Property="Cursor" Value="Arrow" />
+    </Style>
+    <Style Selector="Slider.player-slider:horizontal:disabled /template/ Thumb#thumb">
+        <Setter Property="Background" Value="{DynamicResource SliderThumbBackgroundDisabled}" />
     </Style>
 
     <Style Selector="TextBlock.glyph">

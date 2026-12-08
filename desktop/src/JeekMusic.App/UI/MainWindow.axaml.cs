@@ -46,9 +46,21 @@ public partial class MainWindow : Window
         InitPlayingVisibility();
         _vm.Navigated += OnSongsNavigated;
 
-        Progress.AddHandler(PointerPressedEvent, (_, _) => _vm.Player.BeginSeek(), RoutingStrategies.Tunnel, handledEventsToo: true);
-        Progress.AddHandler(PointerReleasedEvent, (_, _) => _vm.Player.EndSeek(Progress.Value), RoutingStrategies.Tunnel, handledEventsToo: true);
-        Progress.AddHandler(PointerCaptureLostEvent, (_, _) => _vm.Player.EndSeek(Progress.Value), RoutingStrategies.Bubble, handledEventsToo: true);
+        var progressSeeking = false;
+        Progress.AddHandler(PointerPressedEvent, (_, e) =>
+        {
+            if (!e.GetCurrentPoint(Progress).Properties.IsLeftButtonPressed) return;
+            progressSeeking = true;
+            _vm.Player.BeginSeek();
+        }, RoutingStrategies.Tunnel, handledEventsToo: true);
+        void FinishProgressSeek()
+        {
+            if (!progressSeeking) return;
+            progressSeeking = false;
+            _vm.Player.EndSeek(Progress.Value);
+        }
+        Progress.AddHandler(PointerReleasedEvent, (_, _) => FinishProgressSeek(), RoutingStrategies.Tunnel, handledEventsToo: true);
+        Progress.AddHandler(PointerCaptureLostEvent, (_, _) => FinishProgressSeek(), RoutingStrategies.Bubble, handledEventsToo: true);
 
         FilterButton.Click += (_, _) => ShowFilterMenu();
         SearchClearButton.Click += (_, _) => { _vm.SearchText = ""; SearchBox.Focus(); };

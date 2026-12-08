@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using JeekMusic.Automation;
 using JeekMusic.Core.Sync;
+using JeekTools.Sync;
 using JeekMusic.Sync;
 
 namespace JeekMusic.App.Tests;
@@ -13,11 +14,11 @@ public sealed class MeshSyncTests
         var meshKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         var nonce = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
         var serverPin = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        var proof = MeshTrust.ComputeAuthProof(meshKey, nonce, "phone-alpha-01", serverPin);
+        var proof = MeshTrust.ComputeAuthProof(meshKey, nonce, "phone-alpha-01", serverPin, service: "jeekmusic");
         Assert.Equal(64, proof.Length);
-        Assert.True(MeshTrust.VerifyAuthProof([meshKey], nonce, "phone-alpha-01", serverPin, proof));
-        Assert.False(MeshTrust.VerifyAuthProof([meshKey], nonce, "phone-other", serverPin, proof));
-        Assert.False(MeshTrust.VerifyAuthProof(["1111111111111111111111111111111111111111111111111111111111111111"], nonce, "phone-alpha-01", serverPin, proof));
+        Assert.True(MeshTrust.VerifyAuthProof([meshKey], nonce, "phone-alpha-01", serverPin, proof, service: "jeekmusic"));
+        Assert.False(MeshTrust.VerifyAuthProof([meshKey], nonce, "phone-other", serverPin, proof, service: "jeekmusic"));
+        Assert.False(MeshTrust.VerifyAuthProof(["1111111111111111111111111111111111111111111111111111111111111111"], nonce, "phone-alpha-01", serverPin, proof, service: "jeekmusic"));
     }
 
     [Fact]

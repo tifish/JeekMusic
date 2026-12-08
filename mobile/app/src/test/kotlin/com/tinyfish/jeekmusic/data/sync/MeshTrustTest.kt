@@ -1,5 +1,6 @@
 package com.tinyfish.jeekmusic.data.sync
 
+import com.jeektools.sync.MeshTrust
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -11,10 +12,10 @@ class MeshTrustTest {
         val meshKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
         val nonce = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
         val serverPin = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-        val proof = MeshTrust.computeAuthProof(meshKey, nonce, "phone-alpha-01", serverPin)
+        val proof = MeshTrust.computeAuthProof(meshKey, nonce, "phone-alpha-01", serverPin, service = "jeekmusic")
         assertEquals(64, proof.length)
-        assertTrue(MeshTrust.verifyAuthProof(listOf(meshKey), nonce, "phone-alpha-01", serverPin, proof))
-        assertFalse(MeshTrust.verifyAuthProof(listOf(meshKey), nonce, "phone-other", serverPin, proof))
+        assertTrue(MeshTrust.verifyAuthProof(listOf(meshKey), nonce, "phone-alpha-01", serverPin, proof, service = "jeekmusic"))
+        assertFalse(MeshTrust.verifyAuthProof(listOf(meshKey), nonce, "phone-other", serverPin, proof, service = "jeekmusic"))
     }
 
     @Test

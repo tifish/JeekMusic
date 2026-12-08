@@ -1,5 +1,6 @@
 package com.tinyfish.jeekmusic.data.sync
 
+import com.jeektools.sync.MeshTrust
 import org.json.JSONObject
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -99,7 +100,7 @@ internal class LanProtocol(
         require(MeshTrust.isValidHex64(nonce)) { "Upgrade the PC for mesh authorization" }
         close()
 
-        val proof = MeshTrust.computeAuthProof(provider.meshKey, nonce, deviceId, pin)
+        val proof = MeshTrust.computeAuthProof(provider.meshKey, nonce, deviceId, pin, service = "jeekmusic")
         connect()
         send(
             JSONObject()

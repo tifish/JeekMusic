@@ -9,6 +9,7 @@ import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import android.system.Os
 import android.util.Base64
+import com.jeektools.sync.MeshTrust
 import com.tinyfish.jeekmusic.R
 import com.tinyfish.jeekmusic.data.db.JeekDatabase
 import com.tinyfish.jeekmusic.data.db.LibraryFolderEntity

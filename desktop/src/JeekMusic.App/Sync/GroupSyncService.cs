@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using Avalonia.Threading;
 using JeekMusic.Core.Sync;
+using JeekTools.Sync;
 
 namespace JeekMusic.Sync;
 
@@ -255,7 +256,7 @@ public sealed partial class GroupSyncService
     {
         if (peers.IsRevoked(clientDeviceId)) return false;
         var (_, _, allKeys) = peers.MeshIdentity();
-        return MeshTrust.VerifyAuthProof(allKeys, nonce, clientDeviceId, serverPin, proof);
+        return MeshTrust.VerifyAuthProof(allKeys, nonce, clientDeviceId, serverPin, proof, service: "jeekmusic");
     }
 
     internal bool IsRevoked(string deviceId) => peers.IsRevoked(deviceId);

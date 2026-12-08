@@ -9,6 +9,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text.Json.Nodes;
 using Avalonia.Threading;
 using JeekMusic.Core.Sync;
+using JeekTools.Sync;
 using JeekMusic.Infrastructure;
 using JeekMusic.Library;
 

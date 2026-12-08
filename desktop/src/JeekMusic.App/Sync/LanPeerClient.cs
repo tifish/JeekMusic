@@ -7,6 +7,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json.Nodes;
 using JeekMusic.Core.Sync;
+using JeekTools.Sync;
 
 namespace JeekMusic.Sync;
 
@@ -170,7 +171,7 @@ internal sealed class LanPeerClient(JsonObject connection, MeshClientAuth? meshA
         Cancel();
 
         // Step 2: submit HMAC proof and receive a durable per-peer protocol-4 token.
-        var proof = MeshTrust.ComputeAuthProof(meshAuth.MeshKey, nonce, deviceId, pin);
+        var proof = MeshTrust.ComputeAuthProof(meshAuth.MeshKey, nonce, deviceId, pin, service: "jeekmusic");
         var request = new JsonObject
         {
             ["op"] = "mesh_auth",

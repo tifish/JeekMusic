@@ -2,6 +2,7 @@ package com.tinyfish.jeekmusic.data.sync
 
 import android.content.Context
 import android.util.AtomicFile
+import com.jeektools.sync.MeshTrust
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow

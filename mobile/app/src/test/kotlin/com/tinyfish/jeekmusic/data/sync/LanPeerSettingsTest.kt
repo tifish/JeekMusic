@@ -87,4 +87,85 @@ class LanPeerSettingsTest {
         LanPeerSettings.add(state,connection('b'))
         assertEquals("unbound",state.getJSONArray("mappings").getJSONObject(0).getString("peerId"))
     }
+
+    @Test fun peerBackoffOnlyActiveUntilExpiryAndWhenNotCancelled() {
+        val now = 1_000_000L
+        val active = JSONObject().put("schedule", JSONObject().put("state", "backoff").put("backoffUntil", now + 30_000L))
+        assertTrue(LanPeerSettings.isPeerInBackoff(active, now))
+
+        val expired = JSONObject().put("schedule", JSONObject().put("state", "backoff").put("backoffUntil", now - 1L))
+        assertFalse(LanPeerSettings.isPeerInBackoff(expired, now))
+
+        val cancelled = JSONObject().put("schedule", JSONObject().put("state", "backoff").put("backoffUntil", now + 30_000L).put("cancelled", true))
+        assertFalse(LanPeerSettings.isPeerInBackoff(cancelled, now))
+
+        val idle = JSONObject().put("schedule", JSONObject().put("state", "idle").put("backoffUntil", now + 30_000L))
+        assertFalse(LanPeerSettings.isPeerInBackoff(idle, now))
+    }
+
+    @Test fun repairingClearsStaleBackoffStateWhilePreservingCancellation() {
+        val state = migrated()
+        LanPeerSettings.rows(state).single().put(
+            "schedule",
+            JSONObject().put("state", "backoff").put("failures", 3).put("backoffUntil", 9_999_999L).put("lastError", "SocketTimeoutException"),
+        )
+        LanPeerSettings.add(state, connection('a', 40001).put("token", "repaired-token"))
+        val schedule = LanPeerSettings.rows(state).single().getJSONObject("schedule")
+        assertEquals("idle", schedule.getString("state"))
+        assertEquals(0, schedule.getInt("failures"))
+        assertEquals(0L, schedule.getLong("backoffUntil"))
+        assertFalse(schedule.has("lastError"))
+    }
+
+    @Test fun connectionFailureClassificationSeparatesNetworkErrorsFromFilePending() {
+        assertTrue(LanSyncService.isConnectionFailure(java.net.SocketTimeoutException("timed out")))
+        assertTrue(LanSyncService.isConnectionFailure(java.net.ConnectException("refused")))
+        assertTrue(LanSyncService.isConnectionFailure(javax.net.ssl.SSLHandshakeException("tls")))
+        assertTrue(LanSyncService.isConnectionFailure(SyncWifiRequiredException("wifi")))
+        assertTrue(LanSyncService.isConnectionFailure(LanRemoteException("unauthorized", "revoked")))
+        assertTrue(LanSyncService.isConnectionFailure(LanRemoteException("upgrade_required", "upgrade")))
+
+        assertFalse(LanSyncService.isConnectionFailure(java.io.IOException("file_pending")))
+        assertFalse(LanSyncService.isConnectionFailure(java.io.IOException("scope_unavailable")))
+        assertFalse(LanSyncService.isConnectionFailure(LanRemoteException("busy", "busy")))
+
+        assertEquals("file_pending", LanSyncService.errorCode(java.io.IOException("file_pending")))
+        assertEquals("scope_unavailable", LanSyncService.errorCode(java.io.IOException("scope_unavailable")))
+        assertEquals("unauthorized", LanSyncService.errorCode(LanRemoteException("unauthorized", "revoked")))
+    }
+
+    @Test fun peerRowAndRetrySummaryNeverAskToCheckConnectionWhenLiveConnected() {
+        val now = 2_000_000L
+        val peerId = "a".repeat(64)
+        val connectedLan = LanConnectionRoute.Connected(viaLan = true, host = "192.168.1.10", port = 39843)
+        val offline = LanConnectionRoute.Offline("timeout")
+
+        val activeBackoffPeer = JSONObject()
+            .put("peerId", peerId)
+            .put("schedule", JSONObject().put("state", "backoff").put("backoffUntil", now + 30_000L))
+        assertEquals(
+            com.tinyfish.jeekmusic.R.string.sync_retry_waiting_connected,
+            com.tinyfish.jeekmusic.ui.settings.peerRowSummaryRes(activeBackoffPeer, peerId, connectedLan, now),
+        )
+        assertEquals(
+            com.tinyfish.jeekmusic.R.string.sync_retry_waiting,
+            com.tinyfish.jeekmusic.ui.settings.peerRowSummaryRes(activeBackoffPeer, peerId, offline, now),
+        )
+        assertEquals(
+            com.tinyfish.jeekmusic.R.string.sync_retry_waiting_connected,
+            com.tinyfish.jeekmusic.ui.settings.retryWaitingStringRes(connectedLan),
+        )
+        assertEquals(
+            com.tinyfish.jeekmusic.R.string.sync_retry_waiting,
+            com.tinyfish.jeekmusic.ui.settings.retryWaitingStringRes(offline),
+        )
+
+        val expiredBackoffPeer = JSONObject()
+            .put("peerId", peerId)
+            .put("schedule", JSONObject().put("state", "backoff").put("backoffUntil", now - 1L))
+        assertEquals(
+            com.tinyfish.jeekmusic.R.string.sync_peer_selected,
+            com.tinyfish.jeekmusic.ui.settings.peerRowSummaryRes(expiredBackoffPeer, peerId, connectedLan, now),
+        )
+    }
 }

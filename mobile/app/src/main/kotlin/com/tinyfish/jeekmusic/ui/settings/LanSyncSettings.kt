@@ -43,6 +43,7 @@ import com.tinyfish.jeekmusic.data.sync.LanConnectionRoute
 import com.tinyfish.jeekmusic.data.sync.LanMappingTargets
 import com.tinyfish.jeekmusic.data.sync.LanMappingBusyException
 import com.tinyfish.jeekmusic.data.sync.LanPeerRoute
+import com.tinyfish.jeekmusic.data.sync.LanPeerSettings
 import com.tinyfish.jeekmusic.data.sync.LanSyncService
 import com.tinyfish.jeekmusic.data.sync.SyncNetworkPolicy
 import com.tinyfish.jeekmusic.data.sync.LanInvitation
@@ -53,6 +54,7 @@ import com.tinyfish.jeekmusic.data.sync.WifiCandidateSource
 import com.tinyfish.jeekmusic.data.sync.WifiSyncHelper
 import com.tinyfish.jeekmusic.data.sync.isWifiSsidExcluded
 import com.tinyfish.jeekmusic.data.sync.normalizeWifiSsid
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
@@ -74,6 +76,8 @@ fun LanSyncSettings(lan: LanSyncService) {
     var wifiLocationGranted by remember { mutableStateOf(WifiSyncHelper.hasWifiSsidPermission(context)) }
     var localNetworkGranted by remember { mutableStateOf(SyncNetworkPolicy.hasLocalNetworkPermission(context)) }
     var managingExcludedWifis by remember { mutableStateOf(false) }
+    var resumeCount by remember { mutableIntStateOf(0) }
+    var clockTick by remember { mutableIntStateOf(0) }
     val localNetworkPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         localNetworkGranted = allowed || SyncNetworkPolicy.hasLocalNetworkPermission(context)
     }
@@ -81,6 +85,7 @@ fun LanSyncSettings(lan: LanSyncService) {
         mtimeAllowed = Environment.isExternalStorageManager()
         wifiLocationGranted = WifiSyncHelper.hasWifiSsidPermission(context)
         localNetworkGranted = SyncNetworkPolicy.hasLocalNetworkPermission(context)
+        resumeCount++
         onPauseOrDispose {}
     }
     val peers = remember(revision, storeRevision) { lan.store.peers() }
@@ -88,9 +93,25 @@ fun LanSyncSettings(lan: LanSyncService) {
     val mappings = remember(revision, storeRevision) { lan.store.mappings().filter { it.optString("peerId") == selectedPeer } }
     val connection = peers.singleOrNull { it.getString("peerId") == selectedPeer }
     val paired = connection != null
-    LaunchedEffect(selectedPeer, network.wifiConnected, network.blockedWifiSsid, localNetworkGranted) {
+    val nowMs = remember(clockTick, revision, storeRevision, schedule.backoffUntil) { System.currentTimeMillis() }
+    val nextBackoffExpiry = remember(peers, schedule.backoffUntil, nowMs) {
+        buildList {
+            if (schedule.backoffUntil > nowMs) add(schedule.backoffUntil)
+            for (peer in peers) {
+                val until = peer.optJSONObject("schedule")?.optLong("backoffUntil") ?: 0L
+                if (until > nowMs) add(until)
+            }
+        }.minOrNull()
+    }
+    LaunchedEffect(nextBackoffExpiry) {
+        val target = nextBackoffExpiry ?: return@LaunchedEffect
+        val waitMs = (target - System.currentTimeMillis()).coerceAtLeast(0L) + 50L
+        delay(waitMs)
+        clockTick++
+    }
+    LaunchedEffect(selectedPeer, network.wifiConnected, network.blockedWifiSsid, localNetworkGranted, resumeCount) {
         if (selectedPeer.isNotEmpty()) {
-            lan.probeConnection(selectedPeer, showChecking = liveRoutes[selectedPeer] == null || localNetworkGranted)
+            lan.probeConnection(selectedPeer, showChecking = liveRoutes[selectedPeer] == null)
         }
     }
     var scanning by remember { mutableStateOf(false) }
@@ -170,11 +191,9 @@ fun LanSyncSettings(lan: LanSyncService) {
         }
         for (peer in peers) {
             val id=peer.getString("peerId")
-            val state=peer.optJSONObject("schedule")
-            val summary=if(state?.optBoolean("cancelled")==true) stringResource(R.string.sync_cancelled)
-                else if(state?.optString("state")=="backoff") stringResource(R.string.sync_retry_waiting)
-                else if(id==selectedPeer) stringResource(R.string.sync_peer_selected) else stringResource(R.string.sync_peer_select)
-            SettingItem(peer.optString("name",peer.optString("host")), summary="${formatPeerEndpoints(peer, liveRoutes[id])}\n$summary", enabled=!busy,
+            val peerLiveRoute = liveRoutes[id]
+            val summary = stringResource(peerRowSummaryRes(peer, selectedPeer, peerLiveRoute, nowMs))
+            SettingItem(peer.optString("name",peer.optString("host")), summary="${formatPeerEndpoints(peer, peerLiveRoute)}\n$summary", enabled=!busy,
                 modifier=Modifier.testTag("sync_peer_$id"),onClick={ lan.selectPeer(id);roots=null;rootsError=null })
         }
         if (paired) {
@@ -285,6 +304,7 @@ fun LanSyncSettings(lan: LanSyncService) {
         }
         SettingSummary(stringResource(if(schedule.cancelled) R.string.lan_auto_cancelled else R.string.lan_auto_help), Modifier.padding(horizontal = 16.dp, vertical = 8.dp).testTag("lan_auto_status"))
         val blockedWifi = network.blockedWifiSsid
+        val selectedLiveRoute = liveRoutes[selectedPeer]
         val scheduleSummary = when {
             !blockedWifi.isNullOrBlank() -> stringResource(R.string.sync_wifi_excluded_waiting, blockedWifi)
             network.waitingForWifi -> stringResource(R.string.sync_wifi_waiting)
@@ -293,7 +313,7 @@ fun LanSyncSettings(lan: LanSyncService) {
             !enabledMappings -> stringResource(R.string.sync_no_enabled_folders)
             schedule.cancelled -> stringResource(R.string.sync_cancelled)
             schedule.state=="waiting_for_background" -> stringResource(R.string.lan_background_waiting)
-            schedule.backoffUntil > System.currentTimeMillis() -> stringResource(R.string.sync_retry_waiting)
+            schedule.backoffUntil > nowMs -> stringResource(retryWaitingStringRes(selectedLiveRoute))
             schedule.watchFailed -> stringResource(R.string.sync_watch_limited)
             schedule.foreground && schedule.watchDirectories > 0 -> stringResource(R.string.sync_watching)
             else -> stringResource(R.string.sync_waiting)
@@ -850,4 +870,22 @@ private fun pairingError(e: Exception): Int = when {
     e.message == "Remove existing mappings before pairing another PC" -> R.string.lan_pair_mappings
     e.message == "Cancel sync first" -> R.string.lan_pair_busy
     else -> R.string.lan_invalid_invitation
+}
+
+internal fun retryWaitingStringRes(liveRoute: LanConnectionRoute?): Int =
+    if (liveRoute is LanConnectionRoute.Connected) R.string.sync_retry_waiting_connected else R.string.sync_retry_waiting
+
+internal fun peerRowSummaryRes(
+    peer: JSONObject,
+    selectedPeerId: String,
+    liveRoute: LanConnectionRoute?,
+    nowMs: Long = System.currentTimeMillis(),
+): Int {
+    val state = peer.optJSONObject("schedule")
+    return when {
+        state?.optBoolean("cancelled") == true -> R.string.sync_cancelled
+        LanPeerSettings.isPeerInBackoff(peer, nowMs) -> retryWaitingStringRes(liveRoute)
+        peer.optString("peerId") == selectedPeerId -> R.string.sync_peer_selected
+        else -> R.string.sync_peer_select
+    }
 }

@@ -81,6 +81,7 @@
     <string name="sync_no_enabled_folders">No active folders. Choose a folder or enable an existing mapping.</string>
     <string name="sync_cancelled">Cancelled · automatic sync is held</string>
     <string name="sync_retry_waiting">Waiting to retry · check the computer connection and issues below</string>
+    <string name="sync_retry_waiting_connected">Waiting to retry · check issues below</string>
     <string name="sync_watch_limited">Folder monitoring is limited; periodic checks remain scheduled.</string>
     <string name="sync_watching">Monitoring folder changes in the foreground</string>
     <string name="sync_waiting">Waiting for changes · Android may delay background checks</string>

@@ -46,7 +46,14 @@ internal class LanAutoSync(private val context: Context,private val scope: Corou
             })
         }
         scope.launch(Dispatchers.IO) {
+            var previousNetwork: SyncNetworkState? = null
             service.networkPolicy.state.collect { network ->
+                val recoveredNetwork = previousNetwork != null && !network.waitingForWifi && (
+                    previousNetwork!!.waitingForWifi ||
+                        (!previousNetwork!!.wifiConnected && network.wifiConnected) ||
+                        (network.currentWifiSsid != null && network.currentWifiSsid != previousNetwork!!.currentWifiSsid)
+                    )
+                previousNetwork = network
                 synchronized(lock) {
                     _state.value=_state.value.copy(wifiOnly=network.wifiOnly,waitingForWifi=network.waitingForWifi)
                     if(network.waitingForWifi) {
@@ -54,6 +61,7 @@ internal class LanAutoSync(private val context: Context,private val scope: Corou
                         _state.value=_state.value.copy(state="waiting_for_wifi")
                     } else { failures=0;_state.value=_state.value.copy(backoffUntil=0) }
                 }
+                if (recoveredNetwork) service.clearConnectionBackoffForAllPeers()
                 if(!network.waitingForWifi && foreground)hint("network_available")
             }
         }
@@ -183,6 +191,23 @@ internal class LanAutoSync(private val context: Context,private val scope: Corou
         failures=(failures+1).coerceAtMost(6)
         _state.value=_state.value.copy(state=reason,backoffUntil=System.currentTimeMillis()+minOf(900_000L,30_000L*(1L shl (failures-1))))
     } }
+    fun clearOfflineBackoff(nowMs: Long = System.currentTimeMillis()): Boolean = synchronized(lock) {
+        val current = _state.value
+        val shouldClear = (current.state == "offline_or_unavailable" && (current.backoffUntil > 0L || failures > 0)) ||
+            (current.backoffUntil in 1..nowMs)
+        if (!shouldClear) return false
+        failures = 0
+        _state.value = current.copy(
+            backoffUntil = 0L,
+            state = when {
+                current.cancelled -> "cancelled"
+                current.waitingForWifi -> "waiting_for_wifi"
+                current.running -> current.state
+                else -> "idle"
+            },
+        )
+        true
+    }
     fun cancel() { synchronized(lock) {
         service.store.update { it.put("autoCancelled",true) };timer?.cancel();firstHint=0
         _state.value=_state.value.copy(dirty=false,cancelled=true,state="cancelled")

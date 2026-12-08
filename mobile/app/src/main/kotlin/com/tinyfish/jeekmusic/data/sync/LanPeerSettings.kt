@@ -92,7 +92,14 @@ internal object LanPeerSettings {
         require(index >= 0 || peers.size < MAX_PEERS) { "Too many paired computers" }
         val peer = JSONObject(connection.toString()).put("peerId", id)
         if (index >= 0) {
-            peers[index].optJSONObject("schedule")?.let { peer.put("schedule", JSONObject(it.toString())) }
+            peers[index].optJSONObject("schedule")?.let { oldSchedule ->
+                val nextSchedule = JSONObject(oldSchedule.toString())
+                if (nextSchedule.optString("state") == "backoff") {
+                    nextSchedule.put("failures", 0).put("backoffUntil", 0).remove("lastError")
+                    nextSchedule.put("state", if (nextSchedule.optBoolean("cancelled")) "cancelled" else "idle")
+                }
+                peer.put("schedule", nextSchedule)
+            }
             peers[index] = peer
         } else peers.add(peer)
         if (peers.size == 1 && state.optString("primaryPeerId").isEmpty()) state.put("primaryPeerId", id)
@@ -103,4 +110,10 @@ internal object LanPeerSettings {
 
     fun sameMapping(left: JSONObject, right: JSONObject) =
         left.optString("peerId") == right.optString("peerId") && left.getString("rootId") == right.getString("rootId")
+
+    internal fun isPeerInBackoff(peer: JSONObject, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val schedule = peer.optJSONObject("schedule") ?: return false
+        if (schedule.optBoolean("cancelled")) return false
+        return schedule.optString("state") == "backoff" && schedule.optLong("backoffUntil") > nowMs
+    }
 }

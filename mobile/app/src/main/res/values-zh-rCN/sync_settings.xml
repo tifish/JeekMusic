@@ -81,6 +81,7 @@
     <string name="sync_no_enabled_folders">暂无启用的目录，请选择目录或启用已有映射。</string>
     <string name="sync_cancelled">已取消，自动同步保持停止</string>
     <string name="sync_retry_waiting">等待重试，请检查电脑连接和下方问题提示</string>
+    <string name="sync_retry_waiting_connected">等待重试，请查看下方问题提示</string>
     <string name="sync_watch_limited">目录监控受限，仍会按计划定期检查。</string>
     <string name="sync_watching">正在前台监控目录变化</string>
     <string name="sync_waiting">等待文件变化，Android 可能延迟后台检查</string>

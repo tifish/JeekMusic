@@ -77,18 +77,81 @@ class LanSyncService @Inject constructor(
         return schedule?.optBoolean("cancelled") != true && (schedule?.optLong("backoffUntil") ?: 0) <= System.currentTimeMillis()
     }
     private fun resumePeer(peerId: String) = store.updatePeer(peerId) {
-        val state=it.optJSONObject("schedule") ?: JSONObject().also { value -> it.put("schedule",value) }
-        state.put("cancelled",false).put("backoffUntil",0)
+        val state = it.optJSONObject("schedule") ?: JSONObject().also { value -> it.put("schedule", value) }
+        state.put("cancelled", false).put("failures", 0).put("backoffUntil", 0).put("state", "idle").remove("lastError")
+    }
+    private fun hasPendingFileIssues(peerId: String): Boolean =
+        store.mappings().any { LanMappingTargets.isCurrent(it) && it.optBoolean("enabled", true) && mappingPeer(it) == peerId && fileDatabase.pendingIssueCount(it.getString("key")) > 0 }
+    internal fun clearPeerBackoff(peerId: String, allowFilePending: Boolean = false, nowMs: Long = System.currentTimeMillis()): Boolean {
+        var cleared = false
+        store.updatePeer(peerId) { peer ->
+            val schedule = peer.optJSONObject("schedule") ?: return@updatePeer
+            val inBackoff = schedule.optString("state") == "backoff"
+            val hasBackoffTime = schedule.optLong("backoffUntil") > 0L
+            val hasFailures = schedule.optInt("failures") > 0
+            if (!inBackoff && !hasBackoffTime && !hasFailures) return@updatePeer
+            val activeFilePending = !allowFilePending &&
+                schedule.optString("lastError") == "file_pending" &&
+                schedule.optLong("backoffUntil") > nowMs &&
+                hasPendingFileIssues(peerId)
+            if (activeFilePending) return@updatePeer
+            cleared = true
+            schedule.put("failures", 0).put("backoffUntil", 0).remove("lastError")
+            schedule.put("state", if (schedule.optBoolean("cancelled")) "cancelled" else "idle")
+        }
+        if (cleared) report()
+        return cleared
+    }
+    internal fun clearConnectionBackoffForAllPeers(): Boolean {
+        var anyCleared = false
+        for (peer in store.peers()) {
+            val id = peer.optString("peerId")
+            if (id.isNotEmpty() && clearPeerBackoff(id, allowFilePending = false)) anyCleared = true
+        }
+        return anyCleared
+    }
+    private fun clearStaleConnectionProblems(peerId: String) {
+        if (isSyncRunning()) return
+        val peerName = runCatching { store.connection(peerId).optString("name", peerId.take(8)) }.getOrNull() ?: return
+        val retryWaiting = context.getString(R.string.sync_retry_waiting)
+        val retryWaitingConnected = context.getString(R.string.sync_retry_waiting_connected)
+        val networkError = context.getString(R.string.lan_network_error)
+        val staleEntries = setOf(
+            "$peerName: $retryWaiting",
+            "$peerName: $retryWaitingConnected",
+            "$peerName: $networkError",
+            networkError,
+        )
+        val issuesText = context.getString(R.string.lan_issues)
+        val failedText = context.getString(R.string.lan_failed)
+        _status.update { current ->
+            if (current.running) current
+            else {
+                val remaining = current.problems.filterNot { it in staleEntries }
+                if (remaining.size == current.problems.size) current
+                else current.copy(
+                    problems = remaining,
+                    text = if (remaining.isEmpty() && current.fileConflicts.isEmpty() &&
+                        (current.text == issuesText || current.text == failedText)
+                    ) "" else current.text,
+                )
+            }
+        }
     }
     private fun peerOutcome(peerId: String, error: Exception? = null) {
         store.updatePeer(peerId) { peer ->
             val schedule = peer.optJSONObject("schedule") ?: JSONObject().also { peer.put("schedule", it) }
-            if (error == null) schedule.put("failures", 0).put("backoffUntil", 0).put("lastSuccess", System.currentTimeMillis()).put("state", "idle").remove("lastError")
-            else {
+            if (error == null) {
+                schedule.put("failures", 0).put("backoffUntil", 0).put("lastSuccess", System.currentTimeMillis())
+                    .put("state", if (schedule.optBoolean("cancelled")) "cancelled" else "idle").remove("lastError")
+            } else {
                 val failures = (schedule.optInt("failures") + 1).coerceAtMost(6)
                 schedule.put("failures", failures).put("backoffUntil", System.currentTimeMillis() + minOf(900_000L, 30_000L * (1L shl (failures - 1))))
-                    .put("state", "backoff").put("lastError", if (error is LanRemoteException) error.code else error.javaClass.simpleName)
+                    .put("state", "backoff").put("lastError", errorCode(error))
             }
+        }
+        if (error != null && isConnectionFailure(error)) {
+            store.recordConnectionOffline(peerId, problem(error))
         }
         report()
     }
@@ -122,16 +185,26 @@ class LanSyncService @Inject constructor(
         var needed=store.read().optBoolean("manualPending")
         gate.withLock {
             if(isSyncRunning())return false
+            val succeededPeers = mutableSetOf<String>()
+            val neededPeers = mutableSetOf<String>()
+            val failedPeers = mutableSetOf<String>()
             for(mapping in readyMappings()) {
-                if (!peerReady(mappingPeer(mapping))) continue
+                val peerId = mappingPeer(mapping)
+                if (!peerReady(peerId) || peerId in failedPeers) continue
                 try {
                 mediaChanges.check(mapping)
                 var mappingNeeded=mapping.optString("directoryIdentity").isEmpty() || mapping.optBoolean("syncPending",true) || fileDatabase.pendingIssueCount(mapping.getString("key"))>0
                 if(!mappingNeeded && localChanges(mapping))mappingNeeded=true
                 if(pollFileRevision(mapping)!=mapping.optString("remoteRevision"))mappingNeeded=true
-                if(mappingNeeded)needed=true
+                if(mappingNeeded) { needed=true; neededPeers += peerId }
+                else succeededPeers += peerId
                 } catch (e: CancellationException) { throw e }
-                catch (e: Exception) { peerOutcome(mappingPeer(mapping), e) }
+                catch (e: Exception) { failedPeers += peerId; peerOutcome(peerId, e) }
+            }
+            for (peerId in succeededPeers - neededPeers - failedPeers) {
+                if (clearPeerBackoff(peerId, allowFilePending = true)) {
+                    clearStaleConnectionProblems(peerId)
+                }
             }
         }
         currentCoroutineContext().ensureActive()
@@ -169,6 +242,14 @@ class LanSyncService @Inject constructor(
         try {
             LanProtocol(peer, networkPolicy, endpointObserver(peerId)).use { client ->
                 client.call("capabilities")
+            }
+            val clearedPeer = clearPeerBackoff(peerId, allowFilePending = false)
+            val clearedAuto = automation.clearOfflineBackoff()
+            if (clearedPeer || clearedAuto) {
+                clearStaleConnectionProblems(peerId)
+                if (peerReady(peerId) && !store.read().optBoolean("autoCancelled")) {
+                    automation.hint("connection_restored")
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -325,6 +406,14 @@ class LanSyncService @Inject constructor(
                 if(group.optBoolean("joined"))groups.synchronize(client)
                 else sync.acceptLan(client.call("state", sync.exportLan(includeFeatures).put("includeFeatures", includeFeatures)))
             }
+            if (clearPeerBackoff(peerId, allowFilePending = false)) {
+                clearStaleConnectionProblems(peerId)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isConnectionFailure(e)) store.recordConnectionOffline(peerId, problem(e))
+            throw e
         } finally { if (transport === client) transport = null }
         if(group.optBoolean("joined") && !group.optBoolean("paused"))preferences.synchronize(includeUserData=false,captureFeedback=false,fetchResults=false)
     }
@@ -470,8 +559,8 @@ class LanSyncService @Inject constructor(
     fun start() = start(null)
     fun start(peerId: String?) {
         if (peerId != null) store.connection(peerId)
-        for (peer in store.peers().filter { peerId == null || it.getString("peerId") == peerId }) store.updatePeer(peer.getString("peerId")) {
-            val schedule=it.optJSONObject("schedule") ?: JSONObject().also { value -> it.put("schedule",value) };schedule.put("cancelled",false).put("backoffUntil",0)
+        for (peer in store.peers().filter { peerId == null || it.getString("peerId") == peerId }) {
+            resumePeer(peer.getString("peerId"))
         }
         store.update { it.put("manualPending",true);if(peerId==null)it.remove("manualPeerId") else it.put("manualPeerId",peerId) }
         automation.hint("manual",manual=true);report()
@@ -565,11 +654,21 @@ class LanSyncService @Inject constructor(
                     }
                     ensureActive()
                     fileRoundCompleted=true
+                    val nowMs = System.currentTimeMillis()
                     val waitingPeers=store.mappings().filter { LanMappingTargets.isCurrent(it) && it.optBoolean("enabled",true) }
-                        .map(::mappingPeer).distinct().filter { store.connection(it).optJSONObject("schedule")?.optString("state")=="backoff" }
+                        .map(::mappingPeer).distinct().filter { LanPeerSettings.isPeerInBackoff(store.connection(it), nowMs) }
                     if(waitingPeers.isNotEmpty()) {
                         peerFailures=true
-                        for(peer in waitingPeers.filterNot { it in failedPeers }) problems+=store.connection(peer).optString("name",peer.take(8))+": "+context.getString(R.string.sync_retry_waiting)
+                        for(peer in waitingPeers.filterNot { it in failedPeers }) {
+                            val peerObj = store.connection(peer)
+                            val connected = store.liveRoutes.value[peer] is LanConnectionRoute.Connected
+                            val retryRes = if (connected || peerObj.optJSONObject("schedule")?.optString("lastError") == "file_pending") {
+                                R.string.sync_retry_waiting_connected
+                            } else {
+                                R.string.sync_retry_waiting
+                            }
+                            problems += peerObj.optString("name", peer.take(8)) + ": " + context.getString(retryRes)
+                        }
                     }
                     store.update { it.remove("manualPeerId");if(!includeUserData)it.remove("manualPending") }
                     if(includeUserData) {
@@ -712,5 +811,21 @@ class LanSyncService @Inject constructor(
             }
         }
         scanner.refreshFiles(paths.map { m.getString("volume") + ":" + m.getString("relative") + it }.toSet())
+    }
+
+    companion object {
+        internal fun isConnectionFailure(error: Exception): Boolean =
+            error is SyncWifiRequiredException ||
+                error is javax.net.ssl.SSLException ||
+                error is java.security.cert.CertificateException ||
+                (error is LanRemoteException && (error.code == "unauthorized" || error.code == "upgrade_required")) ||
+                (error is java.io.IOException && error !is LanRemoteException && error.message != "file_pending" && error.message != "scope_unavailable")
+
+        internal fun errorCode(error: Exception): String = when {
+            error is LanRemoteException -> error.code
+            error.message == "file_pending" -> "file_pending"
+            error.message == "scope_unavailable" -> "scope_unavailable"
+            else -> error.javaClass.simpleName
+        }
     }
 }

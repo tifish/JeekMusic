@@ -4,6 +4,8 @@
 
 A clean, restrained **Windows & Android local music player**: organize your library around the folders you choose, focus on bit-accurate playback that avoids unnecessary **SRC (Sample Rate Conversion)** and DSP interference, with zero tracking or telemetry. Built-in offline AI smart tags, peer-to-peer multi-device sync, and a native Windows MCP server.
 
+**Download**: On Windows, click **[Download install.cmd](https://github.com/tifish/JeekMusic/releases/download/latest/install.cmd)** and run it to automatically install from the faster mirror (GitHub or Tencent CNB); on Android, click **[Download JeekMusic-android.apk](https://github.com/tifish/JeekMusic/releases/download/latest/JeekMusic-android.apk)** (more options under [Downloads & Updates](#downloads--updates)).
+
 ## Key Features
 
 ### Avoid SRC Resampling, Lossless & Transparent Output

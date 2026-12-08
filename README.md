@@ -4,6 +4,8 @@
 
 简洁克制的 **Windows / Android 双端本地音乐播放器**：围绕你选择的音乐文件夹组织曲库，专注无损直出、避免不必要的 **SRC（采样率转换）** 与音效干扰，不做任何统计或追踪；内置本地 AI 智能标签、多设备点对点同步与 Windows MCP 接口。
 
+**立即下载**：Windows 点击 **[下载 install.cmd](https://cnb.cool/tifish-dev/JeekMusic/-/releases/download/latest/install.cmd)** 运行即可自动测速安装（自动选择腾讯 CNB 或 GitHub 较快镜像）；Android 点击 **[下载 JeekMusic-android.apk](https://cnb.cool/tifish-dev/JeekMusic/-/releases/download/latest/JeekMusic-android.apk)**（更多方式见[下载与更新](#下载与更新)）。
+
 ## 核心特色
 
 ### 避免 SRC 重采样，不损音质、链路透明

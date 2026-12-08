@@ -53,8 +53,9 @@ Android 端：
 
 ## 下载与更新
 
-- **Windows x64**：打开 GitHub 桌面版发布列表，在最新版本的 Assets 中下载 `JeekMusic-desktop-*-win-x64.zip`。将整个文件夹解压到可写目录后运行 `JeekMusic.exe`，无需安装 .NET。客户端默认每天检查更新，也可以在“设置 → 关于”手动检查。[下载 Windows 桌面版](https://github.com/tifish/JeekMusic/releases?q=desktop-v1.0)
-- **Android**：在 GitHub 最新发布的 Assets 中下载 APK，也可以在应用内检查更新。[下载 Android 版](https://github.com/tifish/JeekMusic/releases/latest)
+- **Windows x64（一键自动安装，推荐）**：点击 **[下载 install.cmd](https://cnb.cool/tifish-dev/JeekMusic/-/releases/download/latest/install.cmd)**（腾讯 CNB 镜像），下载后双击运行即可自动测速选择较快镜像（腾讯 CNB 或 GitHub），自动下载、校验完整性、安装到 `%LOCALAPPDATA%\Programs\JeekMusic` 并创建快捷方式，无需安装 .NET；再次运行可保留 `data/` 数据原地更新。
+- **Windows x64（手动解压绿色版）**：也可前往 [腾讯 CNB 最新版](https://cnb.cool/tifish-dev/JeekMusic/-/releases/tag/latest) 或 [GitHub 最新版](https://github.com/tifish/JeekMusic/releases/tag/latest) 下载 `JeekMusic-desktop-win-x64.zip`，解压到可写目录后运行 `JeekMusic.exe`。客户端默认每天检查更新，也可以在“设置 → 关于”手动检查。
+- **Android**：前往 [腾讯 CNB 最新版](https://cnb.cool/tifish-dev/JeekMusic/-/releases/tag/latest) 或 [GitHub 最新版](https://github.com/tifish/JeekMusic/releases/tag/latest) 下载 `JeekMusic-android.apk`，也可以在应用内检查更新。
 
 ## 目录结构
 

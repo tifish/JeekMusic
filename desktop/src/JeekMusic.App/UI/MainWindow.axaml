@@ -364,7 +364,7 @@
         </Grid>
 
         <!-- 播放栏（需求 W-5） -->
-        <Border Grid.Row="3" x:Name="PlayerBar" Padding="16,10" Background="{DynamicResource SurfaceCardBrush}"
+        <Border Grid.Row="3" x:Name="PlayerBar" Padding="16,10,16,8" Background="{DynamicResource SurfaceCardBrush}"
                 BorderThickness="0,1,0,0" BorderBrush="{DynamicResource SurfaceBorderSubtleBrush}">
             <Grid ColumnDefinitions="288,*,348" DataContext="{Binding Player}" x:DataType="vm:PlayerViewModel">
                 <!-- 封面、标题、艺术家 -->
@@ -393,7 +393,7 @@
                     </StackPanel>
                 </Grid>
                 <!-- 播放控制和进度 -->
-                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="16,0" Spacing="4">
+                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="16,0" Spacing="2">
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="8">
                         <ToggleButton Classes="icon" Content="{x:Static ui:Icons.Shuffle}" IsChecked="{Binding Shuffle, Mode=OneWay}" Command="{Binding ToggleShuffleCommand}" AutomationProperties.Name="{ui:Tr &apos;随机播放&apos;}" ToolTip.Tip="{ui:Tr &apos;随机播放&apos;}" />
                         <Button Classes="icon" Content="{x:Static ui:Icons.Previous}" Command="{Binding PreviousCommand}" AutomationProperties.Name="{ui:Tr &apos;上一首（Z）&apos;}" ToolTip.Tip="{ui:Tr &apos;上一首（Z）&apos;}" />

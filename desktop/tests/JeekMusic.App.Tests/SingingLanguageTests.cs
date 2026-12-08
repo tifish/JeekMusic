@@ -209,4 +209,93 @@ public sealed class SingingLanguageTests
             Assert.Equal(0L,db.Scalar("SELECT count(*) FROM track_language"));
         } finally { File.Delete(path); }
     }
+    [Fact]
+    public void BatchLanguageImportHandlesDuplicateDurationVariantsAndStaysFastOnLargeLibrary()
+    {
+        using var db=new LibraryDb(":memory:");
+        var folder=db.AddFolder("test","\\","Z:\\","fixture");
+        var refs=new Dictionary<string,string>(StringComparer.Ordinal);
+        using(var tx=db.Begin()) {
+            for(var i=0;i<1500;i++) {
+                var file=$"song-{i:D4}.mp3";
+                db.ReplaceFile(tx,folder,"",file,[new() { FolderId=folder,TrackKey=file,Title=file,FileName=file,Dir="",ArtistDisplay="Artist",Mtime=100,Size=50000+i,DurationMs=200000 }]);
+                refs[file]="collection:c1/"+file;
+            }
+            tx.Commit();
+        }
+        var reverse=refs.ToDictionary(p=>p.Value,p=>p.Key,StringComparer.Ordinal);
+        var inputs=new List<JsonObject>();
+        for(var i=0;i<200;i++) {
+            var reference="collection:c1/"+$"song-{i:D4}.mp3";
+            // Simulate two AUTO cache entries for the same track with slight duration difference (PC vs mobile decoder).
+            inputs.Add(new JsonObject { ["version"]=1,["items"]=new JsonObject { [reference]=new JsonArray((JsonNode)new JsonObject {
+                ["source"]="AUTO",["state"]="known",["languages"]=new JsonArray("zh"),["confidence"]=0.92,["updated_at"]=1000L,["size"]=50000L+i,["duration_ms"]=200000L,["start_ms"]=0L }) } });
+            inputs.Add(new JsonObject { ["version"]=1,["items"]=new JsonObject { [reference]=new JsonArray((JsonNode)new JsonObject {
+                ["source"]="AUTO",["state"]="known",["languages"]=new JsonArray("en"),["confidence"]=0.95,["updated_at"]=2000L,["size"]=50000L+i,["duration_ms"]=200026L,["start_ms"]=0L }) } });
+        }
+        var sw=System.Diagnostics.Stopwatch.StartNew();
+        Assert.True(db.ImportLanguagesBatch(inputs,r=>reverse.GetValueOrDefault(r)));
+        sw.Stop();
+        Assert.True(sw.ElapsedMilliseconds<3000,$"Batch import took {sw.ElapsedMilliseconds}ms");
+        var exported=db.ExportLanguages(refs);
+        Assert.Equal(200,exported["items"]!.AsObject().Count);
+        var subsetRows=db.ExportLanguageRows(["song-0000.mp3","song-0001.mp3"]);
+        Assert.Equal(2,subsetRows.Count);
+        Assert.All(subsetRows,r=>Assert.Equal("known",SingingLanguage.Parse(r.Data,r.Source).State));
+        Assert.Equal("en",SingingLanguage.Parse(subsetRows.Single(r=>r.TrackKey=="song-0000.mp3").Data,"AUTO").Languages.Single());
+    }
+    [Fact]
+    public async Task GroupSyncHandlesCachePushOffUiThreadAndProjectsKeysEquivalently()
+    {
+        using var session=HeadlessUnitTestSession.StartNew(typeof(LayoutRenderingApplication));
+        await session.Dispatch(()=> {
+            using var h=new PlayingVisibilityTests.Harness();
+            var sync=new JeekMusic.Sync.SyncFeature();
+            sync.AttachForTests(h.App,"pc-test-1");
+            var uiThreadId=Environment.CurrentManagedThreadId;
+            static T RunOnBackgroundThread<T>(int uiThread,Func<T> action)
+            {
+                T result=default!; Exception? error=null;
+                var thread=new Thread(()=> {
+                    try { Assert.NotEqual(uiThread,Environment.CurrentManagedThreadId); result=action(); }
+                    catch(Exception ex) { error=ex; }
+                }) { IsBackground=true };
+                thread.Start(); thread.Join();
+                if(error is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error).Throw();
+                return result;
+            }
+            var created=RunOnBackgroundThread(uiThreadId,()=>h.App.GroupSync.Create());
+            var groupId=created["groupId"]!.GetValue<string>();
+            var joinReq=new JsonObject { ["syncGroupProtocol"]=1,["incarnation"]="phone-inc-1" };
+            RunOnBackgroundThread(uiThreadId,()=>h.App.GroupSync.Handle("group_join","phone-1",joinReq,commit=>commit()));
+            var context=sync.PrepareGroupContext(h.App.GroupSync.Bindings());
+            var mutations=new JsonArray();
+            long seq=1;
+            for(var i=0;i<150;i++) {
+                var track=h.Track(i);
+                var reference=context.References[track.TrackKey];
+                var payload=JeekMusic.Core.Sync.GroupUserData.Canonical(new JsonObject {
+                    ["source"]="AUTO",["state"]="known",["languages"]=new JsonArray("zh"),["confidence"]=0.95,
+                    ["size"]=track.Size,["duration_ms"]=track.DurationMs+25,["start_ms"]=track.StartMs??0L });
+                var key=JeekMusic.Core.Sync.GroupUserData.TupleKey("language",reference,$"AUTO:{track.Size}:{track.DurationMs+25}:{track.StartMs??0L}");
+                var mutation=new JeekMusic.Core.Sync.GroupMutation(groupId,1,key,new(new(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+i,0),"phone-1","phone-inc-1",seq++),payload);
+                mutations.Add((JsonNode)JeekMusic.Core.Sync.GroupSyncContract.WriteMutation(mutation));
+            }
+            var pushReq=new JsonObject { ["syncGroupProtocol"]=1,["incarnation"]="phone-inc-1",["mutations"]=mutations };
+            var sw=System.Diagnostics.Stopwatch.StartNew();
+            var reply=RunOnBackgroundThread(uiThreadId,()=>h.App.GroupSync.Handle("group_push","phone-1",pushReq,commit=>commit()));
+            sw.Stop();
+            Assert.Equal(150,reply["receipts"]!.AsArray().Count);
+            Assert.True(sw.ElapsedMilliseconds<5000,$"Background group_push took {sw.ElapsedMilliseconds}ms");
+            var full=sync.GroupProjection(context);
+            var sampleMutations=mutations.OfType<JsonObject>().Take(20).Select(JeekMusic.Core.Sync.GroupSyncContract.ReadMutation).ToArray();
+            var partial=sync.GroupProjectionForKeys(context,sampleMutations);
+            foreach(var m in sampleMutations)
+                Assert.Equal(full.GetValueOrDefault(m.Key),partial.GetValueOrDefault(m.Key));
+            var langs=h.App.Db.Languages([h.Track(0),h.Track(149)]);
+            Assert.True(langs[h.Track(0).TrackKey].Matches("CHINESE"));
+            Assert.True(langs[h.Track(149).TrackKey].Matches("CHINESE"));
+            h.Pump();
+        },default);
+    }
 }

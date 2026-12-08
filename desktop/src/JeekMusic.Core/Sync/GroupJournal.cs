@@ -126,20 +126,35 @@ public sealed class GroupJournal(IGroupRows rows, Func<long> now)
     {
         var meta = Meta;
         Check(current.Count <= MaximumKeys, "register_limit");
-        var candidates = new SortedDictionary<string,GroupSeed>(current.ToDictionary(p=>p.Key,p=>p.Value),StringComparer.Ordinal);
+        var existing = new Dictionary<string, string>(StringComparer.Ordinal);
+        var changed = new SortedDictionary<string, GroupSeed>(StringComparer.Ordinal);
         // Missing user-owned registers are explicit deletions only after a known local projection.
         string after = "";
         while (true)
         {
             var page = rows.Scan(Kind(meta,"projection"),after);
             foreach (var row in page)
-                if (!current.ContainsKey(row.Key) && GroupUserData.DeletesWhenMissing(row.Key)) candidates[row.Key] = new(null);
+            {
+                existing[row.Key] = row.Value;
+                if (!current.ContainsKey(row.Key) && GroupUserData.DeletesWhenMissing(row.Key))
+                {
+                    var projected = JsonNode.Parse(row.Value)!.AsObject();
+                    if (projected["payload"] is not null) changed[row.Key] = new(null);
+                }
+            }
             if (page.Count == 0) break; after = page[^1].Key;
         }
-        foreach (var (key, seed) in candidates)
+        foreach (var (key, seed) in current)
         {
-            var projected = Read(Kind(meta,"projection"),key);
-            if (projected is not null && (projected["payload"] is null ? null : S(projected["payload"])) == seed.Payload) continue;
+            if (existing.TryGetValue(key, out var raw))
+            {
+                var projected = JsonNode.Parse(raw)!.AsObject();
+                if ((projected["payload"] is null ? null : S(projected["payload"])) == seed.Payload) continue;
+            }
+            changed[key] = seed;
+        }
+        foreach (var (key, seed) in changed)
+        {
             if (seed.Payload is { } payload) Check(Encoding.UTF8.GetByteCount(payload) <= MaximumPayloadBytes, "payload_limit");
             long sequence = N(meta["nextOrigin"]) + 1;
             Check(sequence <= GroupSyncContract.MaxInteger, "origin_exhausted");
@@ -321,13 +336,23 @@ public sealed class GroupJournal(IGroupRows rows, Func<long> now)
     }
 
     public IReadOnlyList<GroupMutation> PendingApply() { var meta=Meta;return rows.Scan(Kind(meta,"apply")).Select(r=>GroupSyncContract.ReadMutation(JsonNode.Parse(r.Value)!.AsObject()) with { Generation=N(meta["generation"]) }).ToArray(); }
-    public void ReapplyCaches()
+    public void ReapplyCaches(IReadOnlyDictionary<string,GroupSeed>? currentProjection=null)
     {
         var meta=Meta;string after="";
         while(true)
         {
             var page=rows.Scan(Kind(meta,"register"),after);
-            foreach(var row in page)if(GroupUserData.IsCache(row.Key))rows.Put(Kind(meta,"apply"),row.Key,row.Value,row.Cursor);
+            foreach(var row in page)
+            {
+                if(!GroupUserData.IsCache(row.Key))continue;
+                if(currentProjection is not null && currentProjection.TryGetValue(row.Key,out var local))
+                {
+                    var node=JsonNode.Parse(row.Value)?.AsObject();
+                    var payload=node?["payload"] is null?null:S(node["payload"]);
+                    if(local.Payload==payload)continue;
+                }
+                rows.Put(Kind(meta,"apply"),row.Key,row.Value,row.Cursor);
+            }
             if(page.Count==0)break;after=page[^1].Key;
         }
     }

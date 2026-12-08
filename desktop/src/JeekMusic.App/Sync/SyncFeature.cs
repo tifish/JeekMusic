@@ -21,9 +21,11 @@ public sealed partial class SyncFeature : IFeature
     JsonObject _device = null!;
     DispatcherTimer _timer = null!;
     readonly SemaphoreSlim _mergeGate = new(1,1);
-    bool _running, _again, _applying, _stopped, _restoreDeclined;
+    bool _running, _again, _stopped, _restoreDeclined;
+    volatile bool _applying;
     readonly Dictionary<string, string> _lastWritten = new(StringComparer.OrdinalIgnoreCase);
     readonly Lock _fileGate = new();
+    readonly Lock _refGate = new();
     readonly Dictionary<string, string> _lastFeatures = new(StringComparer.OrdinalIgnoreCase);
     int _referenceVersion = -1;
     int _referenceRootsVersion = -1;
@@ -98,17 +100,20 @@ public sealed partial class SyncFeature : IFeature
 
     Dictionary<string, string> References()
     {
-        if (_referenceVersion == _app.Library.Snapshot.Version && _referenceRootsVersion == _app.LanSync.RootRevision && _references is not null && _references.TryGetTarget(out var cached)) return cached;
-        var refs = new Dictionary<string, string>();
-        if (_app.Db.GetValue("sync_references") is { } text)
-            foreach (var p in JsonNode.Parse(text)!.AsObject()) refs[p.Key] = Str(p.Value);
-        var snapshot = _app.Library.Snapshot;
-        var candidates = snapshot.ByKey.Values.Select(t => (t, reference: t.RelativePath.Replace('\\', '/') + (t.CueTrackNo is { } n ? $"#{n:00}" : ""))).ToList();
-        var duplicates = candidates.GroupBy(x => x.reference, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (var (t, reference) in candidates)
-            refs[t.TrackKey] = _app.LanSync.Reference(t.FolderId, reference) ?? (duplicates.Contains(reference) ? snapshot.Folder(t.FolderId)!.DisplayName + "/" + reference : reference);
-        _referenceVersion = snapshot.Version; _referenceRootsVersion = _app.LanSync.RootRevision; _references = new(refs);
-        return refs;
+        lock (_refGate)
+        {
+            if (_referenceVersion == _app.Library.Snapshot.Version && _referenceRootsVersion == _app.LanSync.RootRevision && _references is not null && _references.TryGetTarget(out var cached)) return cached;
+            var refs = new Dictionary<string, string>();
+            if (_app.Db.GetValue("sync_references") is { } text)
+                foreach (var p in JsonNode.Parse(text)!.AsObject()) refs[p.Key] = Str(p.Value);
+            var snapshot = _app.Library.Snapshot;
+            var candidates = snapshot.ByKey.Values.Select(t => (t, reference: t.RelativePath.Replace('\\', '/') + (t.CueTrackNo is { } n ? $"#{n:00}" : ""))).ToList();
+            var duplicates = candidates.GroupBy(x => x.reference, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var (t, reference) in candidates)
+                refs[t.TrackKey] = _app.LanSync.Reference(t.FolderId, reference) ?? (duplicates.Contains(reference) ? snapshot.Folder(t.FolderId)!.DisplayName + "/" + reference : reference);
+            _referenceVersion = snapshot.Version; _referenceRootsVersion = _app.LanSync.RootRevision; _references = new(refs);
+            return refs;
+        }
     }
 
     JsonObject Capture(Dictionary<string, string> refs)
@@ -195,7 +200,7 @@ public sealed partial class SyncFeature : IFeature
         if (_app.GroupSync.Active)
         {
             if(incoming is not null)throw new GroupSyncException("upgrade_required");
-            _app.GroupSync.CaptureLocal();return;
+            await Task.Run(_app.GroupSync.CaptureLocal, cancel);return;
         }
         if (_running && incoming is null) { _again = true; return; }
         await _mergeGate.WaitAsync(cancel);
@@ -211,7 +216,7 @@ public sealed partial class SyncFeature : IFeature
             if(_app.GroupSync.Active)
             {
                 if(incoming is not null)throw new GroupSyncException("upgrade_required");
-                _app.GroupSync.CaptureLocal();return;
+                await Task.Run(_app.GroupSync.CaptureLocal, cancel);return;
             }
             _devices = LatestPerDevice(files, Str(_device["id"]));
             var refs = References();
@@ -424,7 +429,7 @@ public sealed partial class SyncFeature : IFeature
         name.LostFocus += (_, _) => { if (!string.IsNullOrWhiteSpace(name.Text)) { _device["name"] = name.Text.Trim(); File.WriteAllText(AppPaths.Device, _device.ToJsonString()); _lastWritten.Clear(); Schedule(); } };
         panel.Children.Add(Labeled(L.T("本机名称"), name));
         var status = Note(Status); panel.Children.Add(status);
-        void Update() => status.Text = Status;
+        void Update() => Dispatcher.UIThread.Post(() => status.Text = Status);
         Changed += Update; status.DetachedFromVisualTree += (_, _) => Changed -= Update;
         panel.Children.Add(SettingsWindow.Action(L.T("立即同步"), () => _ = Synchronize()));
         foreach (var file in _devices) panel.Children.Add(Note(Str(file["device"]?["name"]) + " — " + DateTimeOffset.FromUnixTimeMilliseconds(Number(file["written_at"])).ToLocalTime().ToString("g")));

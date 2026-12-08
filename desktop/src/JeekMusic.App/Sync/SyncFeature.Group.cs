@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Text.Json.Nodes;
+using Avalonia.Threading;
 using JeekMusic.Core.Library;
 using JeekMusic.Core.Sync;
 using static JeekMusic.Core.Sync.SyncMerge;
@@ -7,6 +9,18 @@ namespace JeekMusic.Sync;
 
 public sealed partial class SyncFeature
 {
+    readonly record struct LanguageSeedCache(string RawData, long Size, long DurationMs, long StartMs, string Suffix, string CanonicalPayload);
+    readonly record struct FeatureSeedCache(string Signature, int AnalyzerVersion, string RawData, long Size, long DurationMs, long StartMs, bool Complete, string? Suffix, string? CanonicalPayload);
+    readonly Lock _seedCacheGate = new();
+    readonly Dictionary<(string TrackKey, string Source), LanguageSeedCache> _languageSeedCache = new();
+    readonly Dictionary<string, FeatureSeedCache> _featureSeedCache = new(StringComparer.Ordinal);
+
+    internal void AttachForTests(AppServices app,string deviceId)
+    {
+        _app=app;
+        _device=new JsonObject { ["id"]=deviceId,["name"]="test-pc",["platform"]="windows" };
+        app.GroupSync.Bind(this);
+    }
     internal sealed record GroupContext(Dictionary<string,string> References,Func<string,string> Canonical,Func<string,string?> Match);
     internal GroupContext PrepareGroupContext(IReadOnlyDictionary<string,string> bindings)
     {
@@ -45,7 +59,7 @@ public sealed partial class SyncFeature
         _applying=true;
         try
         {
-            Apply(new(CaptureGroupState(context),[],[]),context.Match,prune:false);
+            Apply(new(NormalizeReferences(Capture(context.References),context.Canonical),[],[]),context.Match,prune:false);
             foreach(var key in oldKeys.Where(k=>context.Match(context.Canonical(k[8..])) is not null || context.Canonical(k[8..])!=k[8..]))
             {
                 _app.Db.Exec("DELETE FROM tag_override WHERE track_key=$key",null,("$key",key));
@@ -55,25 +69,41 @@ public sealed partial class SyncFeature
         finally { _applying=false; }
         return true;
     }
+    long NewestLocalTimestamp()
+    {
+        var newest=Math.Max(_app.Db.MaxUserDataUpdatedAt(),Math.Max(_app.Db.NavUpdatedAt,_app.Settings.Current.RulesUpdatedAt));
+        if(_app.Db.GetValue("group_pending_rules") is { } pendingRules)
+            newest=Math.Max(newest,Number(JsonNode.Parse(pendingRules)?["updated_at"]));
+        return newest;
+    }
     internal void ApplyGroupRegisters(GroupContext context,IReadOnlyList<GroupMutation> mutations)
     {
-        var local=CaptureGroupState(context);
-        var newest=GroupUserData.Flatten(local).Values.Select(s=>s.EditedAtMs).DefaultIfEmpty(0).Max();
+        if(mutations.Count==0)return;
+        var newest=NewestLocalTimestamp();
         if(newest==long.MaxValue)throw new GroupSyncException("clock_exhausted");
         var stamp=Math.Max(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),newest+1);
-        var changes=GroupUserData.Materialize(mutations.Where(m=>!GroupUserData.IsCache(m.Key)),stamp);
-        foreach(var mutation in mutations.Where(m=>GroupUserData.IsCache(m.Key)))
+        var nonCache=new List<GroupMutation>();
+        var languageInputs=new List<JsonObject>();
+        foreach(var mutation in mutations)
         {
+            if(!GroupUserData.IsCache(mutation.Key)) { nonCache.Add(mutation);continue; }
             var cache=GroupUserData.Materialize([mutation],stamp);
-            if(cache["vocal_languages"] is JsonObject languages)_app.Db.ImportLanguages(languages,context.Match);
+            if(cache["vocal_languages"] is JsonObject languages)languageInputs.Add(languages);
             foreach(var entry in Objects(cache["analysis_cache"]))
             {
                 if(Number(entry["analyzer_version"])!=Analysis.AnalysisFeature.AnalyzerVersion || context.Match(Str(entry["reference"])) is not { } key || _app.Library.ByKey(key) is not { } track ||
-                    Number(entry["size"])!=track.Size || Number(entry["duration_ms"])!=track.DurationMs || Number(entry["start_ms"])!=(track.StartMs??0L) || entry["features"] is not JsonObject data || Analysis.FeaturesData.Parse(data.ToJsonString())?.Complete!=true)continue;
-                if(_app.Db.Features(key) is { Failed:false } old && old.AnalyzerVersion==Analysis.AnalysisFeature.AnalyzerVersion && old.Signature==Analysis.AnalysisFeature.Signature(track) && Analysis.FeaturesData.Parse(old.Data)?.Complete==true)continue;
-                _app.Db.SaveFeatures(new Library.FeaturesRow(key,Analysis.AnalysisFeature.Signature(track),Analysis.AnalysisFeature.AnalyzerVersion,data.ToJsonString(),false));
+                    Number(entry["size"])!=track.Size || Number(entry["duration_ms"])!=track.DurationMs || Number(entry["start_ms"])!=(track.StartMs??0L) || entry["features"] is not JsonObject data)continue;
+                var json=data.ToJsonString();
+                if(Analysis.FeaturesData.Parse(json)?.Complete!=true)continue;
+                var signature=Analysis.AnalysisFeature.Signature(track);
+                if(_app.Db.Features(key) is { Failed:false } old && old.AnalyzerVersion==Analysis.AnalysisFeature.AnalyzerVersion && old.Signature==signature && Analysis.FeaturesData.Parse(old.Data)?.Complete==true)continue;
+                _app.Db.SaveFeatures(new Library.FeaturesRow(key,signature,Analysis.AnalysisFeature.AnalyzerVersion,json,false));
             }
         }
+        if(languageInputs.Count>0)_app.Db.ImportLanguagesBatch(languageInputs,context.Match);
+        if(nonCache.Count==0)return;
+        var local=NormalizeReferences(Capture(context.References),context.Canonical);
+        var changes=GroupUserData.Materialize(nonCache,stamp);
         changes["format"]=2;changes["device"]=new JsonObject { ["id"]="group-projection",["name"]="同步组" };changes["written_at"]=stamp;
         var merged=Merge(local,[changes],DeviceId,stamp,retainTombstones:true);
         // Rules live in a JSON settings file. Persist intent inside the DB transaction, then apply after commit.
@@ -90,6 +120,7 @@ public sealed partial class SyncFeature
     internal void ApplyPendingGroupRules()
     {
         var text=_app.Db.GetValue("group_pending_rules");if(text is null)return;
+        if(!Dispatcher.UIThread.CheckAccess()) { Dispatcher.UIThread.Post(ApplyPendingGroupRules);return; }
         var rules=JsonNode.Parse(text)!.AsObject();var value=rules["value"]!;
         var settings=_app.Settings.Current;
         settings.ArtistSeparators=ReadStrings(value["artist_separators"]);settings.ArtistExceptions=ReadStrings(value["artist_exceptions"]);
@@ -98,14 +129,104 @@ public sealed partial class SyncFeature
         settings.RulesUpdatedAt=Number(rules["updated_at"]);_app.Settings.Save("sync-rules");_app.Settings.WriteNow();
         _app.Db.SetValue("group_pending_rules",null);
     }
-    internal Dictionary<string,GroupSeed> GroupProjection(GroupContext context)
+    void AddLanguageSeeds(GroupContext context,Dictionary<string,GroupSeed> result,IReadOnlyCollection<string>? trackKeys)
     {
-        var state=CaptureGroupState(context);
+        foreach(var row in _app.Db.ExportLanguageRows(trackKeys))
+        {
+            if(!context.References.TryGetValue(row.TrackKey,out var reference))continue;
+            string suffix,canonical;
+            lock(_seedCacheGate)
+            {
+                if(_languageSeedCache.TryGetValue((row.TrackKey,row.Source),out var cached) &&
+                    cached.RawData==row.Data && cached.Size==row.Size && cached.DurationMs==row.DurationMs && cached.StartMs==row.StartMs)
+                {
+                    suffix=cached.Suffix;canonical=cached.CanonicalPayload;
+                }
+                else
+                {
+                    var value=Library.SingingLanguage.Parse(row.Data,row.Source);
+                    var payload=new JsonObject {
+                        ["source"]=value.Source,["state"]=value.State,["languages"]=new JsonArray(value.Languages.Select(l=>(JsonNode?)JsonValue.Create(l)).ToArray()),
+                        ["confidence"]=value.Confidence,["size"]=row.Size,["duration_ms"]=row.DurationMs,["start_ms"]=row.StartMs };
+                    suffix=string.Create(CultureInfo.InvariantCulture,$"{value.Source}:{row.Size}:{row.DurationMs}:{row.StartMs}");
+                    canonical=GroupUserData.Canonical(payload);
+                    _languageSeedCache[(row.TrackKey,row.Source)]=new(row.Data,row.Size,row.DurationMs,row.StartMs,suffix,canonical);
+                }
+            }
+            result[GroupUserData.TupleKey("language",reference,suffix)]=new(canonical,row.UpdatedAt);
+        }
+    }
+    void AddFeatureSeeds(GroupContext context,Dictionary<string,GroupSeed> result,IReadOnlyCollection<string>? trackKeys)
+    {
+        var rows=trackKeys is null?_app.Db.AllFeatures():_app.Db.FeaturesForTracks(trackKeys);
+        foreach(var row in rows)
+        {
+            if(row.Failed || row.AnalyzerVersion!=Analysis.AnalysisFeature.AnalyzerVersion || row.Data is null)continue;
+            if(!context.References.TryGetValue(row.TrackKey,out var reference) || _app.Library.ByKey(row.TrackKey) is not { } track)continue;
+            var signature=Analysis.AnalysisFeature.Signature(track);
+            if(row.Signature!=signature)continue;
+            var startMs=track.StartMs??0L;
+            bool complete;string? suffix,canonical;
+            lock(_seedCacheGate)
+            {
+                if(_featureSeedCache.TryGetValue(row.TrackKey,out var cached) &&
+                    cached.Signature==signature && cached.AnalyzerVersion==row.AnalyzerVersion && cached.RawData==row.Data &&
+                    cached.Size==track.Size && cached.DurationMs==track.DurationMs && cached.StartMs==startMs)
+                {
+                    complete=cached.Complete;suffix=cached.Suffix;canonical=cached.CanonicalPayload;
+                }
+                else
+                {
+                    complete=Analysis.FeaturesData.Parse(row.Data)?.Complete==true;
+                    if(complete)
+                    {
+                        var payload=new JsonObject { ["analyzer_version"]=row.AnalyzerVersion,["size"]=track.Size,["duration_ms"]=track.DurationMs,["start_ms"]=startMs,["features"]=JsonNode.Parse(row.Data) };
+                        suffix=string.Create(CultureInfo.InvariantCulture,$"{row.AnalyzerVersion}:{track.Size}:{track.DurationMs}:{startMs}");
+                        canonical=GroupUserData.Canonical(payload);
+                    }
+                    else { suffix=null;canonical=null; }
+                    _featureSeedCache[row.TrackKey]=new(signature,row.AnalyzerVersion,row.Data,track.Size,track.DurationMs,startMs,complete,suffix,canonical);
+                }
+            }
+            if(complete)result[GroupUserData.TupleKey("features",reference,suffix!)]=new(canonical!,0);
+        }
+    }
+    Dictionary<string,GroupSeed> FlattenUserData(GroupContext context)
+    {
+        var state=NormalizeReferences(Capture(context.References),context.Canonical);
         if(_app.Db.GetValue("group_pending_rules") is { } rules)state["rules"]=JsonNode.Parse(rules);
         return GroupUserData.Flatten(state);
     }
+    internal Dictionary<string,GroupSeed> GroupProjection(GroupContext context)
+    {
+        var result=FlattenUserData(context);
+        AddLanguageSeeds(context,result,null);
+        AddFeatureSeeds(context,result,null);
+        return result;
+    }
+    internal Dictionary<string,GroupSeed> GroupProjectionForKeys(GroupContext context,IReadOnlyList<GroupMutation> mutations)
+    {
+        bool hasNonCache=false;
+        HashSet<string>? languageTracks=null;
+        HashSet<string>? featureTracks=null;
+        foreach(var mutation in mutations)
+        {
+            if(!GroupUserData.IsCache(mutation.Key)) { hasNonCache=true;continue; }
+            if(GroupUserData.TryParseCacheKey(mutation.Key) is not { } parsed)continue;
+            if(context.Match(parsed.Reference) is not { } trackKey)continue;
+            if(parsed.Kind=="language") (languageTracks??=new(StringComparer.Ordinal)).Add(trackKey);
+            else (featureTracks??=new(StringComparer.Ordinal)).Add(trackKey);
+        }
+        var result=hasNonCache?FlattenUserData(context):new Dictionary<string,GroupSeed>(StringComparer.Ordinal);
+        if(languageTracks is not null)AddLanguageSeeds(context,result,languageTracks);
+        if(featureTracks is not null)AddFeatureSeeds(context,result,featureTracks);
+        return result;
+    }
     internal void GroupProjectionChanged()
     {
-        _app.Playlists.Invalidate();Analysis.AnalysisFeature.Current.Invalidate();Changed?.Invoke();
+        _app.Playlists.Invalidate();
+        Analysis.AnalysisFeature.Current?.Invalidate();
+        if(Dispatcher.UIThread.CheckAccess())Changed?.Invoke();
+        else Dispatcher.UIThread.Post(()=>Changed?.Invoke());
     }
 }

@@ -41,7 +41,7 @@ internal static class CollectionSyncSettings
         {
             panel.Children.Add(folderChoice);
             var name=new TextBox { PlaceholderText=L.T("集合名称"),MaxLength=200,MinWidth=300 };AutomationProperties.SetAutomationId(name,"collection-name");panel.Children.Add(name);
-            var create=Action(L.T("将此曲库创建为集合"),async ()=>await Run(()=> { if(folderChoice.SelectedIndex<0)throw new ArgumentException("Select library folder");group.CreateCollection(folders[folderChoice.SelectedIndex].Id,name.Text??"");return Task.CompletedTask; }));
+            var create=Action(L.T("将此曲库创建为集合"),async ()=>await Run(()=> { if(folderChoice.SelectedIndex<0)throw new ArgumentException("Select library folder");var folderId=folders[folderChoice.SelectedIndex].Id;var collectionName=name.Text??"";return Task.Run(()=>group.CreateCollection(folderId,collectionName)); }));
             AutomationProperties.SetAutomationId(create,"collection-create");panel.Children.Add(create);
             foreach(var collection in group.Collections()["collections"]!.AsArray().OfType<JsonObject>())panel.Children.Add(Note($"{collection["name"]} · {collection["collectionId"]!.ToString()[..8]}"));
         }
@@ -50,7 +50,7 @@ internal static class CollectionSyncSettings
             var collections=group.Collections()["collections"]!.AsArray().OfType<JsonObject>().ToArray();
             var collectionChoice=new ComboBox { ItemsSource=collections.Select(c=>$"{c["name"]} · {c["collectionId"]!.ToString()[..8]}").ToArray(),SelectedIndex=collections.Length>0?0:-1,MinWidth=300,MaxWidth=520 };
             AutomationProperties.SetAutomationId(collectionChoice,"collection-choice");panel.Children.Add(collectionChoice);panel.Children.Add(folderChoice);
-            var bind=Action(L.T("绑定本机曲库副本"),async ()=>await Run(()=> { if(folderChoice.SelectedIndex<0 || collectionChoice.SelectedIndex<0)throw new ArgumentException("Select collection and folder");replicas.Bind(collections[collectionChoice.SelectedIndex]["collectionId"]!.GetValue<string>(),folders[folderChoice.SelectedIndex].Id);return Task.CompletedTask; }));
+            var bind=Action(L.T("绑定本机曲库副本"),async ()=>await Run(()=> { if(folderChoice.SelectedIndex<0 || collectionChoice.SelectedIndex<0)throw new ArgumentException("Select collection and folder");var collectionId=collections[collectionChoice.SelectedIndex]["collectionId"]!.GetValue<string>();var folderId=folders[folderChoice.SelectedIndex].Id;return Task.Run(()=>replicas.Bind(collectionId,folderId)); }));
             AutomationProperties.SetAutomationId(bind,"replica-bind");panel.Children.Add(bind);
             foreach(var mapping in replicas.Status()["mappings"]!.AsArray().OfType<JsonObject>().Where(m=>m["state"]?.ToString()!="unbound"))
             {

@@ -12,6 +12,7 @@ public sealed partial class GroupSyncService
     readonly LanPeerStore peers = new();
     readonly CancellationTokenSource lifetime = new();
     readonly SemaphoreSlim network = new(1,1);
+    readonly Lock frameGate = new();
     CancellationTokenSource? runningNetwork;
     SyncFeature? feature;
     DispatcherTimer? timer;
@@ -47,7 +48,7 @@ public sealed partial class GroupSyncService
         timer=new DispatcherTimer { Interval=TimeSpan.FromSeconds(30) };
         timer.Tick+=async (_,_)=>await Synchronize();
         timer.Start();
-        if(active)Dispatcher.UIThread.Post(async ()=>await Synchronize());
+        if(active)_ = Task.Run(() => Synchronize());
     }
     void Stop() { timer?.Stop();lifetime.Cancel(); }
     void Refresh()
@@ -98,41 +99,55 @@ public sealed partial class GroupSyncService
             return result;
         }
     }
+    void NotifyChanged()
+    {
+        if(Dispatcher.UIThread.CheckAccess())Changed?.Invoke();
+        else Dispatcher.UIThread.Post(()=>Changed?.Invoke());
+    }
     T Frame<T>(Func<T> operation,Action<Action>? authorization=null,SyncFeature.GroupContext? initialContext=null,SyncFeature.GroupContext? resultingContext=null)
     {
-        Dispatcher.UIThread.VerifyAccess();
         var bridge=feature??throw new GroupSyncException("sync_not_ready");
-        bridge.ApplyPendingGroupRules();
-        var context=initialContext??bridge.PrepareGroupContext(Bindings());
-        var libraryVersion=app.Library.Snapshot.Version;
+        if(Dispatcher.UIThread.CheckAccess())bridge.ApplyPendingGroupRules();
         T result=default!;bool changed=false;
-        void Commit()=>app.Db.InTransaction(()=>
+        lock(frameGate)
         {
-            var existed=journal.Active;
-            if(journal.Active)
+            var context=initialContext??bridge.PrepareGroupContext(Bindings());
+            var libraryVersion=app.Library.Snapshot.Version;
+            void Commit()=>app.Db.InTransaction(()=>
             {
-                changed=bridge.NormalizeGroupLocal(context);
-                journal.Capture(bridge.GroupProjection(context));
-            }
-            result=operation();
-            if(!journal.Active)return;
-            if(resultingContext is not null)context=resultingContext;
-            if(!existed)journal.Capture(bridge.GroupProjection(context));
-            if(projectedLibraryVersion!=libraryVersion)journal.ReapplyCaches();
-            while(true)
-            {
-                var apply=journal.PendingApply();if(apply.Count==0)break;
-                bridge.ApplyGroupRegisters(context,apply);
-                journal.Projected(bridge.GroupProjection(context),apply);changed=true;
-            }
-            var current=journal.Info();
-            if(S(current["role"])=="coordinator")journal.Acknowledge(S(current["actorId"]),Integer(current,"generation",1),Integer(current,"head"));
-        });
-        if(authorization is null)Commit();else authorization(Commit);
-        projectedLibraryVersion=libraryVersion;
-        Refresh();bridge.ApplyPendingGroupRules();
+                var existed=journal.Active;
+                Dictionary<string,GroupSeed>? projection=null;
+                if(journal.Active)
+                {
+                    changed=bridge.NormalizeGroupLocal(context);
+                    projection=bridge.GroupProjection(context);
+                    journal.Capture(projection);
+                }
+                result=operation();
+                if(!journal.Active)return;
+                if(resultingContext is not null) { context=resultingContext;projection=null; }
+                if(!existed)
+                {
+                    projection=bridge.GroupProjection(context);
+                    journal.Capture(projection);
+                }
+                if(projectedLibraryVersion!=libraryVersion)journal.ReapplyCaches(projection);
+                while(true)
+                {
+                    var apply=journal.PendingApply();if(apply.Count==0)break;
+                    bridge.ApplyGroupRegisters(context,apply);
+                    journal.Projected(bridge.GroupProjectionForKeys(context,apply),apply);changed=true;
+                }
+                var current=journal.Info();
+                if(S(current["role"])=="coordinator")journal.Acknowledge(S(current["actorId"]),Integer(current,"generation",1),Integer(current,"head"));
+            });
+            if(authorization is null)Commit();else authorization(Commit);
+            projectedLibraryVersion=libraryVersion;
+            Refresh();
+        }
+        bridge.ApplyPendingGroupRules();
         if(changed)bridge.GroupProjectionChanged();
-        Changed?.Invoke();return result;
+        NotifyChanged();return result;
     }
     internal IReadOnlyDictionary<string,string> Bindings()
     {
@@ -157,7 +172,7 @@ public sealed partial class GroupSyncService
     {
         if(!coordinator || !members.Contains(actor))return;
         var copy=new HashSet<string>(members,StringComparer.Ordinal);copy.Remove(actor);members=copy;
-        Dispatcher.UIThread.Post(()=> { if(coordinator && !lifetime.IsCancellationRequested)RemoveMember(actor); });
+        _ = Task.Run(()=> { if(coordinator && !lifetime.IsCancellationRequested)RemoveMember(actor); });
     }
     public JsonArray Peers()=>peers.List();
     public async Task<JsonObject> Pair(string invitation,CancellationToken cancellation=default)
@@ -183,24 +198,24 @@ public sealed partial class GroupSyncService
         if(incarnation.Length==0) { incarnation=Guid.NewGuid().ToString("N");connection["pendingGroupIncarnation"]=incarnation;peers.Save(peer,connection); }
         await using var client=new LanPeerClient(connection);
         var server=await client.Call("group_join",new() { ["syncGroupProtocol"]=1,["incarnation"]=incarnation },cancellation);
-        return await Dispatcher.UIThread.InvokeAsync(()=>Frame(()=>
+        return await Task.Run(()=>Frame(()=>
         {
             journal.JoinClient(server,feature!.DeviceId,incarnation,peer);
             ReceiveCollections(server);
             app.Db.SetValue("legacy_directory_sync","0");
             return journal.Info();
-        }));
+        }),cancellation);
     }
     public async Task<JsonObject> Recover(CancellationToken cancellation=default)
     {
         if(!active || coordinator)throw new GroupSyncException("not_member_replica");
-        await Dispatcher.UIThread.InvokeAsync(CaptureLocal);
+        await Task.Run(CaptureLocal,cancellation);
         var local=Status();var peer=S(local["peerId"]);var connection=peers.Connection(peer);
         var incarnation=S(connection["pendingRecoveryIncarnation"]);
         if(incarnation.Length==0) { incarnation=Guid.NewGuid().ToString("N");connection["pendingRecoveryIncarnation"]=incarnation;peers.Save(peer,connection); }
         await using var client=new LanPeerClient(connection);
         var remote=await client.Call("group_recover",new() { ["syncGroupProtocol"]=1,["groupId"]=S(local["groupId"]),["incarnation"]=incarnation },cancellation);
-        var result=await Dispatcher.UIThread.InvokeAsync(()=>Frame(()=> { journal.RecoverClient(remote,incarnation);return journal.Info(); }));
+        var result=await Task.Run(()=>Frame(()=> { journal.RecoverClient(remote,incarnation);return journal.Info(); }),cancellation);
         connection.Remove("pendingRecoveryIncarnation");peers.Save(peer,connection);return result;
     }
     internal JsonObject Handle(string operation,string actor,JsonObject request,Action<Action> authorization)
@@ -241,9 +256,9 @@ public sealed partial class GroupSyncService
         runningNetwork=linked;
         try
         {
-            await Dispatcher.UIThread.InvokeAsync(CaptureLocal);
+            await Task.Run(CaptureLocal,linked.Token);
             if(coordinator)return Status();
-            var local=await Dispatcher.UIThread.InvokeAsync(Status);
+            var local=Status();
             await using var client=new LanPeerClient(peers.Connection(S(local["peerId"])));
             JsonObject Args()=>new() { ["syncGroupProtocol"]=1,["incarnation"]=S(local["incarnation"]),["groupId"]=S(local["groupId"]) };
             async Task<JsonObject> Call(string operation,JsonObject? extra=null)
@@ -253,24 +268,24 @@ public sealed partial class GroupSyncService
             }
             var remote=await Call("group_info");
             if(S(remote["groupId"])!=S(local["groupId"]) || S(remote["coordinatorDeviceId"])!=S(local["coordinatorDeviceId"]))throw new GroupSyncException("group_mismatch");
-            await Dispatcher.UIThread.InvokeAsync(()=>Frame(()=> { journal.ResetGeneration(Integer(remote,"generation",1));ReceiveCollections(remote);return true; }));
+            await Task.Run(()=>Frame(()=> { journal.ResetGeneration(Integer(remote,"generation",1));ReceiveCollections(remote);return true; }),linked.Token);
             for(int batch=0;batch<100;batch++)
             {
-                var outbox=await Dispatcher.UIThread.InvokeAsync(()=> { lock(app.Db.Gate)return journal.Outbox(); });
+                var outbox=await Task.Run(()=> { lock(app.Db.Gate)return journal.Outbox(); },linked.Token);
                 if(outbox.Count==0)break;
                 var response=await Call("group_push",new() { ["mutations"]=new JsonArray(outbox.Select(m=>(JsonNode)GroupSyncContract.WriteMutation(m)).ToArray()) });
-                await Dispatcher.UIThread.InvokeAsync(()=>Frame(()=> { journal.AcceptReceipts(response["receipts"]!.AsArray());return true; }));
+                await Task.Run(()=>Frame(()=> { journal.AcceptReceipts(response["receipts"]!.AsArray());return true; }),linked.Token);
             }
-            var progress=await Dispatcher.UIThread.InvokeAsync(()=> { lock(app.Db.Gate)return journal.SnapshotProgress(); });
+            var progress=await Task.Run(()=> { lock(app.Db.Gate)return journal.SnapshotProgress(); },linked.Token);
             if(progress["required"]!.GetValue<bool>())
             {
                 // A fresh fixed snapshot also recovers an expired page lease without discarding the outbox.
-                await Dispatcher.UIThread.InvokeAsync(()=>Frame(()=> { journal.RestartSnapshot();return true; }));
+                await Task.Run(()=>Frame(()=> { journal.RestartSnapshot();return true; }),linked.Token);
                 var snapshot=Guid.NewGuid().ToString("N");
                 var page=await Call("group_snapshot",new() { ["snapshotId"]=snapshot });
                 while(true)
                 {
-                    await Dispatcher.UIThread.InvokeAsync(()=>Frame(()=> { journal.ReceiveSnapshot(page);return true; }));
+                    await Task.Run(()=>Frame(()=> { journal.ReceiveSnapshot(page);return true; }),linked.Token);
                     if(!page["hasMore"]!.GetValue<bool>())break;
                     page=await Call("group_snapshot_rows",new() { ["snapshotId"]=snapshot,["after"]=Integer(page,"next") });
                 }
@@ -278,20 +293,20 @@ public sealed partial class GroupSyncService
             long? through=null;
             for(int batch=0;batch<100;batch++)
             {
-                local=await Dispatcher.UIThread.InvokeAsync(Status);
+                local=Status();
                 var args=new JsonObject { ["generation"]=Integer(local,"generation",1),["cursor"]=Integer(local,"cursor") };
                 if(through is not null)args["through"]=through.Value;
                 JsonObject page;
                 try { page=await Call("group_pull",args); }
                 catch(LanPeerException e) when(e.Code=="reset_required")
                 {
-                    await Dispatcher.UIThread.InvokeAsync(()=>Frame(()=> { journal.RestartSnapshot();return true; }));throw;
+                    await Task.Run(()=>Frame(()=> { journal.RestartSnapshot();return true; }),linked.Token);throw;
                 }
                 through=Integer(page,"head");
-                await Dispatcher.UIThread.InvokeAsync(()=>Frame(()=> { journal.Receive(page);return true; }));
+                await Task.Run(()=>Frame(()=> { journal.Receive(page);return true; }),linked.Token);
                 if(!page["hasMore"]!.GetValue<bool>())break;
             }
-            local=await Dispatcher.UIThread.InvokeAsync(Status);
+            local=Status();
             await Call("group_ack",new() { ["generation"]=Integer(local,"generation",1),["cursor"]=Integer(local,"cursor") });
             await SynchronizeLearning(client,S(local["peerId"]),linked.Token);
             lastError="";lastSuccess=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -301,7 +316,7 @@ public sealed partial class GroupSyncService
             lastError=e is LanPeerException peer?peer.Code:e is GroupSyncException group?group.Code:e is OperationCanceledException?"cancelled":"connection_failed";
         }
         finally { runningNetwork=null;network.Release(); }
-        Changed?.Invoke();return Status();
+        NotifyChanged();return Status();
     }
     async Task SynchronizeLearning(LanPeerClient client,string peerId,CancellationToken cancellation)
     {

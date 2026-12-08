@@ -163,6 +163,14 @@ public static class GroupUserData
 
     public static bool DeletesWhenMissing(string key) => key.StartsWith("playlist:", StringComparison.Ordinal) || key.StartsWith("tag:", StringComparison.Ordinal) || key.StartsWith("offset:", StringComparison.Ordinal);
     public static bool IsCache(string key)=>key.StartsWith("language:",StringComparison.Ordinal) || key.StartsWith("features:",StringComparison.Ordinal);
+    public static (string Kind, string Reference, string Suffix)? TryParseCacheKey(string key)
+    {
+        var kind = key.StartsWith("language:", StringComparison.Ordinal) ? "language"
+            : key.StartsWith("features:", StringComparison.Ordinal) ? "features" : null;
+        if (kind is null) return null;
+        try { var (reference, suffix) = ReadTuple(key, kind); return (kind, reference, suffix); }
+        catch (GroupSyncException) { return null; }
+    }
     static string CacheIdentity(JsonObject cache,bool language)
     {
         long Integer(string key) { if(cache[key] is not JsonValue value)throw Invalid();long result;if(value.TryGetValue<long>(out var wide))result=wide;else if(value.TryGetValue<int>(out var narrow))result=narrow;else throw Invalid();if(result<0 || result>GroupSyncContract.MaxInteger)throw Invalid();return result; }

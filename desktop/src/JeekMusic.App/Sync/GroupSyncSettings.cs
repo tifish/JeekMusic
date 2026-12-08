@@ -29,8 +29,8 @@ internal static class GroupSyncSettings
                 foreach(var member in members.OfType<JsonObject>().Where(m=>m["actorId"]?.ToString()!=state["actorId"]?.ToString()))
                 {
                     var actor=member["actorId"]!.GetValue<string>();memberPanel.Children.Add(Note(member["name"]+" · "+actor[..Math.Min(8,actor.Length)]+" · ack "+member["ackCursor"]));
-                    memberPanel.Children.Add(Action(L.T("允许此成员恢复检查点"),async ()=>await Run(()=> { service.AllowRecovery(actor);return Task.CompletedTask; })));
-                    if(member["active"]?.GetValue<bool>()==true)memberPanel.Children.Add(Action(L.T("移除此成员"),async ()=>await Run(()=> { service.RemoveMember(actor);return Task.CompletedTask; })));
+                    memberPanel.Children.Add(Action(L.T("允许此成员恢复检查点"),async ()=>await Run(()=>Task.Run(()=>service.AllowRecovery(actor)))));
+                    if(member["active"]?.GetValue<bool>()==true)memberPanel.Children.Add(Action(L.T("移除此成员"),async ()=>await Run(()=>Task.Run(()=>service.RemoveMember(actor)))));
                 }
             }
         }
@@ -40,11 +40,11 @@ internal static class GroupSyncSettings
             catch(Exception exception) when(exception is ArgumentException or IOException or InvalidOperationException or System.Net.Sockets.SocketException)
             { error.Text=L.T("操作未完成")+": "+(exception is JeekMusic.Core.Sync.GroupSyncException group?group.Code:exception is LanPeerException peer?peer.Code:exception.GetType().Name); }
         }
-        if(!service.Active)panel.Children.Add(Action(L.T("在本机创建同步组"),async ()=>await Run(()=> { service.Create();return Task.CompletedTask; })));
+        if(!service.Active)panel.Children.Add(Action(L.T("在本机创建同步组"),async ()=>await Run(()=>Task.Run(()=>service.Create()))));
         else
         {
             panel.Children.Add(Action(L.T("立即同步组数据"),async ()=>await Run(async ()=> { await service.Synchronize(); })));
-            panel.Children.Add(Action(service.Status()["paused"]?.GetValue<bool>()==true?L.T("恢复组同步"):L.T("暂停组同步"),async ()=>await Run(()=> { service.Pause(service.Status()["paused"]?.GetValue<bool>()!=true);return Task.CompletedTask; })));
+            panel.Children.Add(Action(service.Status()["paused"]?.GetValue<bool>()==true?L.T("恢复组同步"):L.T("暂停组同步"),async ()=>await Run(()=>Task.Run(()=>service.Pause(service.Status()["paused"]?.GetValue<bool>()!=true)))));
             if(service.Coordinator)panel.Children.Add(memberPanel);
         }
         if(service.Active && !service.Coordinator)

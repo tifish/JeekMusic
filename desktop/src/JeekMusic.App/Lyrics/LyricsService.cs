@@ -1,3 +1,4 @@
+using Avalonia.Threading;
 using JeekMusic.Core.Lyrics;
 using JeekMusic.Core.Text;
 using JeekMusic.Infrastructure;
@@ -130,7 +131,8 @@ public sealed class LyricsService(LibraryService library)
     public void Invalidate(Track t)
     {
         lock (_lock) _cache.Remove(t.TrackKey);
-        Changed?.Invoke(t);
+        if (Dispatcher.UIThread.CheckAccess()) Changed?.Invoke(t);
+        else Dispatcher.UIThread.Post(() => Changed?.Invoke(t));
     }
 
     public void ClearMemoryCache()

@@ -53,7 +53,6 @@ public sealed partial class GroupSyncService
     }
     public JsonObject CreateCollection(long folderId,string name)
     {
-        Dispatcher.UIThread.VerifyAccess();
         if(!coordinator)throw new GroupSyncException("not_coordinator");
         name=name.Trim();if(name.Length is <1 or >200)throw new ArgumentException("Invalid collection name");
         var folder=app.Db.Folders().Single(f=>f.Id==folderId);
@@ -105,7 +104,7 @@ public sealed partial class GroupSyncService
     }
     internal JsonObject BindReplicaIdentity(long folderId,string collection)
     {
-        Dispatcher.UIThread.VerifyAccess();RequireCollection(collection);
+        RequireCollection(collection);
         var before=feature!.PrepareGroupContext(Bindings());CaptureLocal();
         var root=app.LanSync.EnsureRootIdentity(folderId);
         var prospective=Bindings().ToDictionary(p=>p.Key,p=>p.Value);prospective[root]=collection;

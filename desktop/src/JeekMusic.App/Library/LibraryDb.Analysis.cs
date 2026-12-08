@@ -38,6 +38,36 @@ public sealed partial class LibraryDb
         }
     }
 
+    internal List<FeaturesRow> FeaturesForTracks(IReadOnlyCollection<string> trackKeys)
+    {
+        lock (Gate)
+        {
+            var list = new List<FeaturesRow>();
+            if (trackKeys.Count == 0) return list;
+            if (trackKeys.Count <= 64)
+            {
+                using var cmd = Command("SELECT track_key, signature, analyzer_version, data, failed FROM track_features WHERE track_key = $k");
+                var keyParam = cmd.Parameters.Add("$k", Microsoft.Data.Sqlite.SqliteType.Text);
+                foreach (var key in trackKeys)
+                {
+                    keyParam.Value = key;
+                    using var r = cmd.ExecuteReader();
+                    if (r.Read()) list.Add(new FeaturesRow(r.GetString(0), r.GetString(1), r.GetInt32(2), r.Str(3), r.Bool(4)));
+                }
+                return list;
+            }
+            var filter = trackKeys as HashSet<string> ?? new HashSet<string>(trackKeys, StringComparer.Ordinal);
+            using var all = Command("SELECT track_key, signature, analyzer_version, data, failed FROM track_features");
+            using var allReader = all.ExecuteReader();
+            while (allReader.Read())
+            {
+                var key = allReader.GetString(0);
+                if (filter.Contains(key)) list.Add(new FeaturesRow(key, allReader.GetString(1), allReader.GetInt32(2), allReader.Str(3), allReader.Bool(4)));
+            }
+            return list;
+        }
+    }
+
     /// <summary>一次写入多首歌的分析结果。</summary>
     public void SaveFeatures(IEnumerable<FeaturesRow> rows)
     {

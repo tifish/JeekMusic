@@ -5,7 +5,8 @@ namespace JeekMusic.Library;
 /// <summary>Actual vocal languages from audio or explicit user correction; no title heuristics.</summary>
 public sealed record SingingLanguage(string State, IReadOnlyList<string> Languages, string Source, double? Confidence = null, JsonArray? Samples = null)
 {
-    public static string Signature(Track t) => $"{t.Mtime}:{t.Size}:{t.StartMs}:{t.EndMs}:{t.DurationMs}";
+    public static string Signature(long mtime, long size, long? startMs, long? endMs, long durationMs) => $"{mtime}:{size}:{startMs}:{endMs}:{durationMs}";
+    public static string Signature(Track t) => Signature(t.Mtime, t.Size, t.StartMs, t.EndMs, t.DurationMs);
     public const string Policy = "audio-vocal-language-v1-known-only-negatives-mixed-any-positive";
     public bool Matches(string tag)
     {

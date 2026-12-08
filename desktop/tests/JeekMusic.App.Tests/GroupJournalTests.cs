@@ -163,4 +163,42 @@ public sealed class GroupJournalTests
         Assert.Equal(0,server.Rows.Count("journal:group-a"));
         Assert.Equal(0,server.Journal.Info()["head"]!.GetValue<long>());
     }
+
+    [Fact] public void ReapplyCachesSkipsAlreadyProjectedCachesAndKeepsUnmatchedOnes()
+    {
+        using var server=new Fixture();Setup(server);
+        var matchedKey=GroupUserData.TupleKey("language","collection:music/a.mp3","AUTO:100:20000:0");
+        var missingKey=GroupUserData.TupleKey("language","collection:music/b.mp3","AUTO:100:20000:0");
+        var payload=GroupUserData.Canonical(new JsonObject { ["source"]="AUTO",["state"]="known",["languages"]=new JsonArray("zh"),["confidence"]=0.9,["size"]=100L,["duration_ms"]=20000L,["start_ms"]=0L });
+        server.Tx(()=>server.Journal.Push("phone-a","inc-a",[Change(matchedKey,payload,1),Change(missingKey,payload,2)]));
+        var actual=new Dictionary<string,GroupSeed> { [matchedKey]=new(payload,10) };
+        server.Tx(()=> {
+            var pending=server.Journal.PendingApply();
+            server.Journal.Projected(actual,pending);
+            Assert.Empty(server.Journal.PendingApply());
+            server.Journal.ReapplyCaches(actual);
+        });
+        var reapplied=server.Tx(server.Journal.PendingApply);
+        Assert.Equal(missingKey,Assert.Single(reapplied).Key);
+    }
+
+    [Fact] public void CaptureHandlesLargeUnchangedProjectionAndStillCapturesEditsAndDeletions()
+    {
+        using var server=new Fixture();Setup(server);
+        var seeds=Enumerable.Range(0,1200).ToDictionary(i=>"offset:song-"+i.ToString("D4"),i=>new GroupSeed(i.ToString(),i));
+        server.Tx(()=>server.Journal.Capture(seeds));
+        var headAfterSeed=server.Tx(server.Journal.Info)["head"]!.GetValue<long>();
+        Assert.Equal(1200L,headAfterSeed);
+        var sw=System.Diagnostics.Stopwatch.StartNew();
+        server.Tx(()=>server.Journal.Capture(seeds));
+        sw.Stop();
+        Assert.Equal(headAfterSeed,server.Tx(server.Journal.Info)["head"]!.GetValue<long>());
+        Assert.True(sw.ElapsedMilliseconds<5000,$"Unchanged capture took {sw.ElapsedMilliseconds}ms");
+        seeds["offset:song-0010"]=new("9999",2000);
+        seeds.Remove("offset:song-0020");
+        server.Tx(()=>server.Journal.Capture(seeds));
+        Assert.Equal(headAfterSeed+2,server.Tx(server.Journal.Info)["head"]!.GetValue<long>());
+        Assert.Equal("9999",GroupSyncContract.ReadMutation(JsonNode.Parse(server.Rows.Read("register:group-a","offset:song-0010")!)!.AsObject()).Payload);
+        Assert.Null(GroupSyncContract.ReadMutation(JsonNode.Parse(server.Rows.Read("register:group-a","offset:song-0020")!)!.AsObject()).Payload);
+    }
 }

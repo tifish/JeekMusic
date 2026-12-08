@@ -201,7 +201,7 @@ public sealed class McpTools
             if(name=="sync_status")return app.WindowsReplicas.Status(mapping);
             if(name=="sync_conflicts")return app.WindowsReplicas.Conflicts(mapping!,a["id"]?.GetValue<string>(),a["replicaId"]?.GetValue<string>(),a["version"]?.GetValue<string>(),a["offset"]?.GetValue<int>()??0);
             if(name=="sync_control")return action=="sync"?await app.WindowsReplicas.Synchronize(mapping!):app.WindowsReplicas.Control(mapping!,action);
-            return await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(()=>action switch {
+            return await Task.Run(()=>action switch {
                 "create"=>app.GroupSync.CreateCollection(a["folderId"]!.GetValue<long>(),a["name"]!.GetValue<string>()),
                 "bind"=>app.WindowsReplicas.Bind(a["collectionId"]!.GetValue<string>(),a["folderId"]!.GetValue<long>()),
                 "unbind"=>app.WindowsReplicas.Control(mapping!,"unbind"),_=>app.GroupSync.Collections() });
@@ -221,7 +221,7 @@ public sealed class McpTools
             if(action=="join")return await app.GroupSync.Join(a["peerId"]!.GetValue<string>());
             if(action=="sync")return await app.GroupSync.Synchronize();
             if(action=="recover")return await app.GroupSync.Recover();
-            return await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(()=>action switch
+            return await Task.Run(()=>action switch
             {
                 "create"=>app.GroupSync.Create(),"pause"=>app.GroupSync.Pause(true),"resume"=>app.GroupSync.Pause(false),
                 "remove"=>app.GroupSync.RemoveMember(a["actorId"]!.GetValue<string>()),"allow_recovery"=>app.GroupSync.AllowRecovery(a["actorId"]!.GetValue<string>()),"compact"=>app.GroupSync.Compact(),_=>app.GroupSync.Status()

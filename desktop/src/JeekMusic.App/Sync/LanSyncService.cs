@@ -772,10 +772,10 @@ public sealed partial class LanSyncService : IDisposable
             if(!_work.Wait(0))throw Busy();
             try
             {
-                return await Dispatcher.UIThread.InvokeAsync(()=>_app.GroupSync.Handle(op,device,a,commit=>
+                return _app.GroupSync.Handle(op,device,a,commit=>
                 {
                     lock(_gate) { cancel.ThrowIfCancellationRequested();Authenticate(a);RequireOperation(device,op);commit(); }
-                }));
+                });
             }
             finally { _work.Release(); }
         }

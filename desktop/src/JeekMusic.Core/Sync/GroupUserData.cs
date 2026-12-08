@@ -171,6 +171,12 @@ public static class GroupUserData
         try { var (reference, suffix) = ReadTuple(key, kind); return (kind, reference, suffix); }
         catch (GroupSyncException) { return null; }
     }
+    public static (string Reference, string Dimension)? TryParseTagKey(string key)
+    {
+        if (!key.StartsWith("tag:", StringComparison.Ordinal)) return null;
+        try { return ReadTuple(key, "tag"); }
+        catch (GroupSyncException) { return null; }
+    }
     static string CacheIdentity(JsonObject cache,bool language)
     {
         long Integer(string key) { if(cache[key] is not JsonValue value)throw Invalid();long result;if(value.TryGetValue<long>(out var wide))result=wide;else if(value.TryGetValue<int>(out var narrow))result=narrow;else throw Invalid();if(result<0 || result>GroupSyncContract.MaxInteger)throw Invalid();return result; }

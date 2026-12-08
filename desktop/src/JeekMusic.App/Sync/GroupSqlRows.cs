@@ -11,14 +11,56 @@ internal sealed class GroupSqlRows(LibraryDb db) : IGroupRows
     const long MaximumRows = 500_000;
     const long MaximumBytes = 256L * 1024 * 1024;
     const int PageBytes = 1_048_576;
-    public string? Read(string kind,string key) => db.Scalar("SELECT value FROM sync_group_row WHERE kind=$kind AND key=$key",null,("$kind",kind),("$key",key)) as string;
-    void Quota(long rowDelta,long byteDelta)
+    Microsoft.Data.Sqlite.SqliteTransaction? _quotaTx;
+    long _quotaRows;
+    long _quotaBytes;
+    bool _quotaDirty;
+
+    void FlushQuota()
     {
-        var quota=JsonNode.Parse(Read("quota","global") ?? throw new IOException("Missing group storage quota"))!.AsObject();
-        long count=quota["rows"]!.GetValue<long>()+rowDelta, bytes=quota["bytes"]!.GetValue<long>()+byteDelta;
-        if(count is <0 or >MaximumRows || bytes is <0 or >MaximumBytes)throw new GroupSyncException("group_storage_budget");
-        db.Exec("UPDATE sync_group_row SET value=$value WHERE kind='quota' AND key='global'",null,
-            ("$value",new JsonObject { ["rows"]=count,["bytes"]=bytes }.ToJsonString()));
+        if (!_quotaDirty) return;
+        _quotaDirty = false;
+        db.Exec("UPDATE sync_group_row SET value=$value WHERE kind='quota' AND key='global'", null,
+            ("$value", new JsonObject { ["rows"] = _quotaRows, ["bytes"] = _quotaBytes }.ToJsonString()));
+    }
+
+    public string? Read(string kind, string key)
+    {
+        if (kind == "quota" && key == "global" && _quotaDirty && ReferenceEquals(_quotaTx, db.CurrentTransaction) && _quotaTx is not null)
+            return new JsonObject { ["rows"] = _quotaRows, ["bytes"] = _quotaBytes }.ToJsonString();
+        return db.Scalar("SELECT value FROM sync_group_row WHERE kind=$kind AND key=$key", null, ("$kind", kind), ("$key", key)) as string;
+    }
+
+    void Quota(long rowDelta, long byteDelta)
+    {
+        var tx = db.CurrentTransaction;
+        if (tx is not null)
+        {
+            if (!ReferenceEquals(_quotaTx, tx))
+            {
+                var raw = db.Scalar("SELECT value FROM sync_group_row WHERE kind='quota' AND key='global'") as string
+                    ?? throw new IOException("Missing group storage quota");
+                var quota = JsonNode.Parse(raw)!.AsObject();
+                _quotaRows = quota["rows"]!.GetValue<long>();
+                _quotaBytes = quota["bytes"]!.GetValue<long>();
+                _quotaTx = tx;
+                _quotaDirty = false;
+                db.OnBeforeCommit(FlushQuota);
+            }
+            var nextRows = _quotaRows + rowDelta;
+            var nextBytes = _quotaBytes + byteDelta;
+            if (nextRows is < 0 or > MaximumRows || nextBytes is < 0 or > MaximumBytes)
+                throw new GroupSyncException("group_storage_budget");
+            _quotaRows = nextRows;
+            _quotaBytes = nextBytes;
+            _quotaDirty = true;
+            return;
+        }
+        var current = JsonNode.Parse(Read("quota", "global") ?? throw new IOException("Missing group storage quota"))!.AsObject();
+        long count = current["rows"]!.GetValue<long>() + rowDelta, bytes = current["bytes"]!.GetValue<long>() + byteDelta;
+        if (count is < 0 or > MaximumRows || bytes is < 0 or > MaximumBytes) throw new GroupSyncException("group_storage_budget");
+        db.Exec("UPDATE sync_group_row SET value=$value WHERE kind='quota' AND key='global'", null,
+            ("$value", new JsonObject { ["rows"] = count, ["bytes"] = bytes }.ToJsonString()));
     }
     public void Put(string kind,string key,string value,long cursor=0)
     {

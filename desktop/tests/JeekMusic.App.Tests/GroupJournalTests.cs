@@ -201,4 +201,42 @@ public sealed class GroupJournalTests
         Assert.Equal("9999",GroupSyncContract.ReadMutation(JsonNode.Parse(server.Rows.Read("register:group-a","offset:song-0010")!)!.AsObject()).Payload);
         Assert.Null(GroupSyncContract.ReadMutation(JsonNode.Parse(server.Rows.Read("register:group-a","offset:song-0020")!)!.AsObject()).Payload);
     }
+
+    [Fact] public void ReapplyCachesFilterSkipsUnmatchableForeignCacheKeys()
+    {
+        using var server=new Fixture();Setup(server);
+        var localKey=GroupUserData.TupleKey("language","collection:music/a.mp3","AUTO:100:20000:0");
+        var foreignKey=GroupUserData.TupleKey("language","peer:other/root:1/b.mp3","AUTO:100:20000:0");
+        var payload=GroupUserData.Canonical(new JsonObject { ["source"]="AUTO",["state"]="known",["languages"]=new JsonArray("zh"),["confidence"]=0.9,["size"]=100L,["duration_ms"]=20000L,["start_ms"]=0L });
+        server.Tx(()=>server.Journal.Push("phone-a","inc-a",[Change(localKey,payload,1),Change(foreignKey,payload,2)]));
+        server.Tx(()=> {
+            server.Journal.Projected(new Dictionary<string,GroupSeed>(),server.Journal.PendingApply());
+            server.Journal.ReapplyCaches(new Dictionary<string,GroupSeed>(),key=>key==localKey);
+        });
+        var reapplied=server.Tx(server.Journal.PendingApply);
+        Assert.Equal(localKey,Assert.Single(reapplied).Key);
+    }
+
+    [Fact] public void TransactionQuotaBatchingStaysExactAcrossCommitAndRollback()
+    {
+        using var server=new Fixture();Setup(server);
+        var before=JsonNode.Parse(server.Rows.Read("quota","global")!)!.AsObject();
+        var beforeRows=before["rows"]!.GetValue<long>();
+        var beforeBytes=before["bytes"]!.GetValue<long>();
+        Assert.Throws<IOException>(()=>server.Tx(()=> {
+            server.Rows.Put("projection:group-a","offset:temp","{\"payload\":\"1\"}");
+            throw new IOException("abort");
+        }));
+        var afterRollback=JsonNode.Parse(server.Rows.Read("quota","global")!)!.AsObject();
+        Assert.Equal(beforeRows,afterRollback["rows"]!.GetValue<long>());
+        Assert.Equal(beforeBytes,afterRollback["bytes"]!.GetValue<long>());
+
+        var batch=Enumerable.Range(1,200).Select(i=>Change(GroupUserData.TupleKey("tag",$"collection:music/s{i:D4}.mp3","VOICE"),"\"VOCAL\"",i,100+i)).ToArray();
+        var sw=System.Diagnostics.Stopwatch.StartNew();
+        server.Tx(()=>server.Journal.Push("phone-a","inc-a",batch));
+        sw.Stop();
+        Assert.True(sw.ElapsedMilliseconds<5000,$"200-tag Push took {sw.ElapsedMilliseconds}ms");
+        var committed=JsonNode.Parse(server.Rows.Read("quota","global")!)!.AsObject();
+        Assert.True(committed["rows"]!.GetValue<long>()>=beforeRows+800);
+    }
 }

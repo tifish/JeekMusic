@@ -399,11 +399,13 @@ class LanSyncService @Inject constructor(
         val group=groups.refresh()
         val peerId = if(group.optBoolean("joined"))group.getString("peerId") else store.primaryPeerId()
         if (peerId.isEmpty()) return
+        val groupActive = group.optBoolean("joined") && !group.optBoolean("paused")
+        if (groupActive) groups.prepareLocal()
         val client = protocol(peerId, tracked=true)
         try {
             client.use {
                 LanProtocol.requirePairedCapabilities(client.call("capabilities"))
-                if(group.optBoolean("joined"))groups.synchronize(client)
+                if(group.optBoolean("joined"))groups.synchronize(client, alreadyCaptured = groupActive)
                 else sync.acceptLan(client.call("state", sync.exportLan(includeFeatures).put("includeFeatures", includeFeatures)))
             }
             if (clearPeerBackoff(peerId, allowFilePending = false)) {

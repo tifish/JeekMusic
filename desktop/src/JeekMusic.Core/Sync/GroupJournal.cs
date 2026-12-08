@@ -336,7 +336,7 @@ public sealed class GroupJournal(IGroupRows rows, Func<long> now)
     }
 
     public IReadOnlyList<GroupMutation> PendingApply() { var meta=Meta;return rows.Scan(Kind(meta,"apply")).Select(r=>GroupSyncContract.ReadMutation(JsonNode.Parse(r.Value)!.AsObject()) with { Generation=N(meta["generation"]) }).ToArray(); }
-    public void ReapplyCaches(IReadOnlyDictionary<string,GroupSeed>? currentProjection=null)
+    public void ReapplyCaches(IReadOnlyDictionary<string,GroupSeed>? currentProjection=null,Func<string,bool>? canApply=null)
     {
         var meta=Meta;string after="";
         while(true)
@@ -345,6 +345,7 @@ public sealed class GroupJournal(IGroupRows rows, Func<long> now)
             foreach(var row in page)
             {
                 if(!GroupUserData.IsCache(row.Key))continue;
+                if(canApply is not null && !canApply(row.Key))continue;
                 if(currentProjection is not null && currentProjection.TryGetValue(row.Key,out var local))
                 {
                     var node=JsonNode.Parse(row.Value)?.AsObject();

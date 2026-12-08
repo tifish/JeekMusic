@@ -72,15 +72,30 @@ class GroupReplica(private val rows: GroupRows,private val now: ()->Long) {
     }
     fun capture(current: Map<String,GroupSeed>) {
         val meta=meta();check(current.size<=100_000,"register_limit")
-        val candidates=current.toSortedMap();var after=""
+        val existing=HashMap<String,String>(current.size)
+        val changed=sortedMapOf<String,GroupSeed>()
+        var after=""
         while(true) {
             val page=rows.scan(kind(meta,"projection"),after)
-            for(row in page)if(row.key !in current && GroupUserData.deletesWhenMissing(row.key))candidates[row.key]=GroupSeed(null)
+            for(row in page) {
+                existing[row.key]=row.value
+                if(row.key !in current && GroupUserData.deletesWhenMissing(row.key)) {
+                    val projected=JSONObject(row.value)
+                    if(!projected.isNull("payload"))changed[row.key]=GroupSeed(null)
+                }
+            }
             if(page.isEmpty())break;after=page.last().key
         }
-        for((key,seed) in candidates) {
-            val projected=read(kind(meta,"projection"),key)
-            if(projected!=null && (if(projected.isNull("payload"))null else projected.getString("payload"))==seed.payload)continue
+        for((key,seed) in current) {
+            val raw=existing[key]
+            if(raw!=null) {
+                val projected=JSONObject(raw)
+                val existingPayload=if(projected.isNull("payload"))null else projected.getString("payload")
+                if(existingPayload==seed.payload)continue
+            }
+            changed[key]=seed
+        }
+        for((key,seed) in changed) {
             val sequence=meta.getLong("nextOrigin")+1;check(sequence<=GroupSyncContract.MAX_INTEGER,"origin_exhausted")
             val versionClock=if(!meta.optBoolean("seeded")) {
                 check(seed.editedAtMs in 0..GroupSyncContract.MAX_INTEGER,"invalid_contract")
@@ -183,11 +198,23 @@ class GroupReplica(private val rows: GroupRows,private val now: ()->Long) {
     fun snapshotProgress(): JSONObject { val meta=meta();return JSONObject().put("required",meta.optBoolean("needsSnapshot")).put("snapshotId",meta.optString("snapshotId")).put("after",meta.optLong("snapshotAfter")) }
     fun restartSnapshot() { val meta=meta();meta.put("needsSnapshot",true);meta.remove("snapshotId");meta.remove("snapshotHead");meta.remove("snapshotAfter");save(meta) }
     fun pendingApply(): List<GroupMutation> { val meta=meta();return rows.scan(kind(meta,"apply")).map { GroupSyncContract.readMutation(JSONObject(it.value)).copy(generation=meta.getLong("generation")) } }
-    fun reapplyCaches() {
+    fun reapplyCaches(currentProjection: Map<String,GroupSeed>? = null, canApply: ((String)->Boolean)? = null) {
         val meta=meta();var after=""
         while(true) {
             val page=rows.scan(kind(meta,"register"),after)
-            for(row in page)if(GroupUserData.isCache(row.key))rows.put(kind(meta,"apply"),row.key,row.value,row.cursor)
+            for(row in page) {
+                if(!GroupUserData.isCache(row.key))continue
+                if(canApply!=null && !canApply(row.key))continue
+                if(currentProjection!=null) {
+                    val local=currentProjection[row.key]
+                    if(local!=null) {
+                        val node=JSONObject(row.value)
+                        val payload=if(node.isNull("payload"))null else node.getString("payload")
+                        if(local.payload==payload)continue
+                    }
+                }
+                rows.put(kind(meta,"apply"),row.key,row.value,row.cursor)
+            }
             if(page.isEmpty())break;after=page.last().key
         }
     }

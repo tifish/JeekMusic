@@ -180,6 +180,18 @@ public sealed partial class LibraryDb
             ("$k", trackKey), ("$d", dimension), ("$v", value), ("$t", updatedAt ?? Now()));
     }
 
+    internal TagOverride? GetTagOverride(string trackKey, string dimension)
+    {
+        lock (Gate)
+        {
+            using var cmd = Command("SELECT value, updated_at FROM tag_override WHERE track_key = $k AND dimension = $d");
+            cmd.Parameters.AddWithValue("$k", trackKey);
+            cmd.Parameters.AddWithValue("$d", dimension);
+            using var r = cmd.ExecuteReader();
+            return r.Read() ? new TagOverride(trackKey, dimension, r.Str(0), r.GetInt64(1)) : null;
+        }
+    }
+
     public List<LyricsOffset> LyricsOffsets()
     {
         lock (Gate)
@@ -196,6 +208,17 @@ public sealed partial class LibraryDb
     {
         lock (Gate) Exec("INSERT OR REPLACE INTO lyrics_offset(track_key, offset_ms, updated_at) VALUES($k, $o, $t)", null,
             ("$k", trackKey), ("$o", offsetMs), ("$t", updatedAt ?? Now()));
+    }
+
+    internal LyricsOffset? GetLyricsOffset(string trackKey)
+    {
+        lock (Gate)
+        {
+            using var cmd = Command("SELECT offset_ms, updated_at FROM lyrics_offset WHERE track_key = $k");
+            cmd.Parameters.AddWithValue("$k", trackKey);
+            using var r = cmd.ExecuteReader();
+            return r.Read() ? new LyricsOffset(trackKey, r.GetInt32(0), r.GetInt64(1)) : null;
+        }
     }
 
     // ── 导航栏 ──

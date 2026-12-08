@@ -102,8 +102,48 @@ public sealed partial class SyncFeature
         }
         if(languageInputs.Count>0)_app.Db.ImportLanguagesBatch(languageInputs,context.Match);
         if(nonCache.Count==0)return;
-        var local=NormalizeReferences(Capture(context.References),context.Canonical);
         var changes=GroupUserData.Materialize(nonCache,stamp);
+        if(nonCache.All(m=>m.Key.StartsWith("tag:",StringComparison.Ordinal) || m.Key.StartsWith("offset:",StringComparison.Ordinal)))
+        {
+            _applying=true;
+            try
+            {
+                if(changes["tag_overrides"] is JsonObject tags)
+                {
+                    foreach(var (reference,dimsNode) in tags)
+                    {
+                        var matched=context.Match(reference);
+                        var key=matched ?? "foreign:"+reference;
+                        foreach(var (dimension,entryNode) in dimsNode!.AsObject())
+                        {
+                            var value=entryNode?["value"]?.GetValue<string>();
+                            var existing=_app.Db.GetTagOverride(key,dimension);
+                            if(existing is null || existing.Value!=value || existing.UpdatedAt!=stamp)
+                                _app.Db.SetTagOverride(key,dimension,value,stamp);
+                        }
+                        if(matched is not null) _app.Db.Exec("DELETE FROM tag_override WHERE track_key=$k",null,("$k","foreign:"+reference));
+                    }
+                }
+                if(changes["lyrics_offsets"] is JsonObject offsets)
+                {
+                    foreach(var (reference,entryNode) in offsets)
+                    {
+                        var matched=context.Match(reference);
+                        var key=matched ?? "foreign:"+reference;
+                        var value=Number(entryNode?["offset_ms"]);
+                        if(value is < int.MinValue or > int.MaxValue)continue;
+                        var previous=_app.Db.GetLyricsOffset(key);
+                        if(previous is null || previous.OffsetMs!=(int)value || previous.UpdatedAt!=stamp)
+                            _app.Db.SetLyricsOffset(key,(int)value,stamp);
+                        if(previous?.OffsetMs!=value && _app.Library.ByKey(key) is { } track) _app.Lyrics.Invalidate(track);
+                        if(matched is not null) _app.Db.Exec("DELETE FROM lyrics_offset WHERE track_key=$k",null,("$k","foreign:"+reference));
+                    }
+                }
+            }
+            finally { _applying=false; }
+            return;
+        }
+        var local=NormalizeReferences(Capture(context.References),context.Canonical);
         changes["format"]=2;changes["device"]=new JsonObject { ["id"]="group-projection",["name"]="同步组" };changes["written_at"]=stamp;
         var merged=Merge(local,[changes],DeviceId,stamp,retainTombstones:true);
         // Rules live in a JSON settings file. Persist intent inside the DB transaction, then apply after commit.
@@ -206,18 +246,46 @@ public sealed partial class SyncFeature
     }
     internal Dictionary<string,GroupSeed> GroupProjectionForKeys(GroupContext context,IReadOnlyList<GroupMutation> mutations)
     {
-        bool hasNonCache=false;
+        bool hasComplexNonCache=false;
+        List<string>? simpleKeys=null;
         HashSet<string>? languageTracks=null;
         HashSet<string>? featureTracks=null;
         foreach(var mutation in mutations)
         {
-            if(!GroupUserData.IsCache(mutation.Key)) { hasNonCache=true;continue; }
+            if(!GroupUserData.IsCache(mutation.Key))
+            {
+                if(GroupUserData.TryParseTagKey(mutation.Key) is { } tag && context.Canonical(tag.Reference)==tag.Reference)
+                    (simpleKeys??=[]).Add(mutation.Key);
+                else if(mutation.Key.StartsWith("offset:",StringComparison.Ordinal) && context.Canonical(mutation.Key[7..])==mutation.Key[7..])
+                    (simpleKeys??=[]).Add(mutation.Key);
+                else hasComplexNonCache=true;
+                continue;
+            }
             if(GroupUserData.TryParseCacheKey(mutation.Key) is not { } parsed)continue;
             if(context.Match(parsed.Reference) is not { } trackKey)continue;
             if(parsed.Kind=="language") (languageTracks??=new(StringComparer.Ordinal)).Add(trackKey);
             else (featureTracks??=new(StringComparer.Ordinal)).Add(trackKey);
         }
-        var result=hasNonCache?FlattenUserData(context):new Dictionary<string,GroupSeed>(StringComparer.Ordinal);
+        var result=hasComplexNonCache?FlattenUserData(context):new Dictionary<string,GroupSeed>(StringComparer.Ordinal);
+        if(!hasComplexNonCache && simpleKeys is not null)
+        {
+            foreach(var key in simpleKeys)
+            {
+                if(GroupUserData.TryParseTagKey(key) is { } tag)
+                {
+                    var trackKey=context.Match(tag.Reference) ?? "foreign:"+tag.Reference;
+                    if(_app.Db.GetTagOverride(trackKey,tag.Dimension) is { } row)
+                        result[key]=new(row.Value is null ? null : GroupUserData.Canonical(JsonValue.Create(row.Value)),row.UpdatedAt);
+                }
+                else if(key.StartsWith("offset:",StringComparison.Ordinal))
+                {
+                    var reference=key[7..];
+                    var trackKey=context.Match(reference) ?? "foreign:"+reference;
+                    if(_app.Db.GetLyricsOffset(trackKey) is { } row)
+                        result[key]=new(GroupUserData.Canonical(JsonValue.Create(row.OffsetMs)),row.UpdatedAt);
+                }
+            }
+        }
         if(languageTracks is not null)AddLanguageSeeds(context,result,languageTracks);
         if(featureTracks is not null)AddFeatureSeeds(context,result,featureTracks);
         return result;

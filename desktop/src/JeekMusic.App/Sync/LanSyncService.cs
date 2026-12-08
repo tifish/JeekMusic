@@ -642,14 +642,15 @@ public sealed partial class LanSyncService : IDisposable
                     bool large = false;
                     try
                     {
-                        deadline.CancelAfter(TimeSpan.FromSeconds(30));
+                        using var readDeadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+                        readDeadline.CancelAfter(TimeSpan.FromSeconds(30));
                         string? kind = null;
                         var a = pending; pending = null;
                         if (a is null)
                         {
                             if (modern)
                             {
-                                var header = await ReadFrame(ssl, deadline.Token, LanLimits.AuthFrame, authentication: true);
+                                var header = await ReadFrame(ssl, readDeadline.Token, LanLimits.AuthFrame, authentication: true);
                                 kind = header["kind"]?.GetValue<string>();
                                 var length = header["length"]?.GetValue<int>() ?? 0;
                                 if (header["op"]?.GetValue<string>() != "request" || length < 2 || length > LanLimits.Request(kind)) throw new IOException("Invalid request header");
@@ -657,13 +658,13 @@ public sealed partial class LanSyncService : IDisposable
                                 if (length > LanLimits.SmallFrame || kind is "state" or "preference_delta")
                                 {
                                     large = _largeFrames.Wait(0);
-                                    if (!large) { await WriteFrame(ssl, BusyResponse(), deadline.Token); return; }
+                                    if (!large) { await WriteFrame(ssl, BusyResponse(), readDeadline.Token); return; }
                                 }
-                                await WriteFrame(ssl, new JsonObject { ["ready"] = true }, deadline.Token);
-                                a = await ReadFrame(ssl, deadline.Token, length);
+                                await WriteFrame(ssl, new JsonObject { ["ready"] = true }, readDeadline.Token);
+                                a = await ReadFrame(ssl, readDeadline.Token, length);
                                 if (a["op"]?.GetValue<string>() != kind) throw new IOException("Operation mismatch");
                             }
-                            else a = await ReadFrame(ssl, deadline.Token, LanLimits.SmallFrame);
+                            else a = await ReadFrame(ssl, readDeadline.Token, LanLimits.SmallFrame);
                         }
                         if (!modern && a["op"]?.GetValue<string>() is "auth" or "pair") throw new UnauthorizedAccessException();
                         var current = Authenticate(a);
@@ -671,11 +672,13 @@ public sealed partial class LanSyncService : IDisposable
                         kind = a["op"]?.GetValue<string>();
                         if (!large && kind is "state" or "preference_delta") { large = _largeFrames.Wait(0); if (!large) throw Busy(); }
                         Rate(auth.Device, kind);
-                        deadline.CancelAfter(TimeSpan.FromSeconds(kind == "plan" && !modern ? 90 : 30));
-                        var response = await Dispatch(a, deadline.Token, modern);
+                        using var dispatchDeadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+                        dispatchDeadline.CancelAfter(TimeSpan.FromSeconds(kind == "plan" && !modern ? 90 : kind?.StartsWith("group_", StringComparison.Ordinal) == true ? 60 : 30));
+                        var response = await Dispatch(a, dispatchDeadline.Token, modern);
                         lifetime.Token.ThrowIfCancellationRequested();
-                        deadline.CancelAfter(TimeSpan.FromSeconds(15));
-                        await WriteFrame(ssl, response, deadline.Token, LanLimits.Response(kind));
+                        using var writeDeadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+                        writeDeadline.CancelAfter(TimeSpan.FromSeconds(15));
+                        await WriteFrame(ssl, response, writeDeadline.Token, LanLimits.Response(kind));
                         if(kind=="state") MetadataSent(auth.Device,response);
                     }
                     finally { if (large) _largeFrames.Release(); }

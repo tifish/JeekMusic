@@ -11,6 +11,8 @@ public sealed partial class LibraryDb : IDisposable
     readonly SqliteConnection _conn;
     internal string StoragePath=>_conn.DataSource;
     SqliteTransaction? _transaction;
+    List<Action>? _beforeCommit;
+    internal SqliteTransaction? CurrentTransaction => _transaction;
     public readonly Lock Gate = new();
 
     static LibraryDb() => SQLitePCL.Batteries_V2.Init();
@@ -179,6 +181,15 @@ public sealed partial class LibraryDb : IDisposable
 
     public SqliteTransaction Begin() => _conn.BeginTransaction();
 
+    internal void OnBeforeCommit(Action action)
+    {
+        lock (Gate)
+        {
+            if (_transaction is null) { action(); return; }
+            (_beforeCommit ??= []).Add(action);
+        }
+    }
+
     /// <summary>Compose user-data operations into one commit; callers share the connection lock.</summary>
     public void InTransaction(Action action)
     {
@@ -187,8 +198,23 @@ public sealed partial class LibraryDb : IDisposable
             if (_transaction is not null) { action(); return; }
             using var tx = Begin();
             _transaction = tx;
-            try { action(); tx.Commit(); }
-            finally { _transaction = null; }
+            _beforeCommit = null;
+            try
+            {
+                action();
+                if (_beforeCommit is { Count: > 0 } callbacks)
+                {
+                    var pending = callbacks;
+                    _beforeCommit = null;
+                    foreach (var callback in pending) callback();
+                }
+                tx.Commit();
+            }
+            finally
+            {
+                _beforeCommit = null;
+                _transaction = null;
+            }
         }
     }
 

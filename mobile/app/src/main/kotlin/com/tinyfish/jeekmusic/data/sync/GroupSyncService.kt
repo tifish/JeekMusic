@@ -58,7 +58,13 @@ class GroupSyncService @Inject constructor(
         }
         refresh()
     } }
-    internal suspend fun synchronize(client: LanProtocol)=gate.withLock {
+    /** Captures local edits into the group outbox before opening a network socket. */
+    internal suspend fun prepareLocal() = gate.withLock {
+        val local = refresh()
+        if (!local.optBoolean("joined") || local.optBoolean("paused")) return@withLock
+        sync.groupFrame { true }
+    }
+    internal suspend fun synchronize(client: LanProtocol, alreadyCaptured: Boolean = false)=gate.withLock {
         var local=refresh()
         if(!local.optBoolean("joined") || local.optBoolean("paused"))return@withLock
         transport=client
@@ -68,24 +74,24 @@ class GroupSyncService @Inject constructor(
             return client.call(op,request)
         }
         try {
-            sync.groupFrame { true }
+            if(!alreadyCaptured) sync.groupFrame { true }
             val remote=call("group_info")
             if(remote.getString("groupId")!=local.getString("groupId") || remote.getString("coordinatorDeviceId")!=local.getString("coordinatorDeviceId"))throw GroupSyncException("group_mismatch")
             sync.updateGroupAliases(remote)
-            sync.groupFrame { it.resetGeneration(remote.getLong("generation")) }
+            sync.groupProtocolStep { it.resetGeneration(remote.getLong("generation")) }
             var batches=0
             while(batches++<100) {
-                val outbox=sync.groupFrame { it.outbox() };if(outbox.isEmpty())break
+                val outbox=sync.groupProtocolStep { it.outbox() };if(outbox.isEmpty())break
                 val response=call("group_push",JSONObject().put("mutations",JSONArray(outbox.map(GroupSyncContract::writeMutation))))
-                sync.groupFrame { it.acceptReceipts(response.getJSONArray("receipts")) }
+                sync.groupProtocolStep { it.acceptReceipts(response.getJSONArray("receipts")) }
             }
-            val progress=sync.groupFrame { it.snapshotProgress() }
+            val progress=sync.groupProtocolStep { it.snapshotProgress() }
             if(progress.getBoolean("required")) {
-                sync.groupFrame { it.restartSnapshot() }
+                sync.groupProtocolStep { it.restartSnapshot() }
                 val snapshot=UUID.randomUUID().toString()
                 var page=call("group_snapshot",JSONObject().put("snapshotId",snapshot))
                 while(true) {
-                    sync.groupFrame { it.receiveSnapshot(page) }
+                    sync.groupReceiveStep { it.receiveSnapshot(page) }
                     if(!page.getBoolean("hasMore"))break
                     page=call("group_snapshot_rows",JSONObject().put("snapshotId",snapshot).put("after",page.getLong("next")))
                 }
@@ -96,11 +102,11 @@ class GroupSyncService @Inject constructor(
                 val arguments=JSONObject().put("generation",local.getLong("generation")).put("cursor",local.getLong("cursor"))
                 through?.let { arguments.put("through",it) }
                 val page=try { call("group_pull",arguments) } catch(exception: LanRemoteException) {
-                    if(exception.code=="reset_required")sync.groupFrame { it.restartSnapshot() }
+                    if(exception.code=="reset_required")sync.groupProtocolStep { it.restartSnapshot() }
                     throw exception
                 }
                 through=page.getLong("head")
-                sync.groupFrame { it.receive(page) }
+                sync.groupReceiveStep { it.receive(page) }
                 if(!page.getBoolean("hasMore"))break
             }
             local=sync.groupStatus()

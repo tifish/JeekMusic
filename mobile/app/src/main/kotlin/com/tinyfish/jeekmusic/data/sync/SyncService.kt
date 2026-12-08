@@ -399,6 +399,24 @@ class SyncService @Inject constructor(
     internal suspend fun <T> groupFrame(operation: suspend (GroupReplica)->T): T = withContext(Dispatchers.IO) {
         mutex.withLock { ensureLoaded();groupFrameUnlocked(operation=operation) }
     }
+    /** Lightweight protocol step inside the replica transaction without re-scanning all library projections. */
+    internal suspend fun <T> groupProtocolStep(operation: suspend (GroupReplica)->T): T = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            ensureLoaded()
+            try {
+                val result = db.withTransaction { operation(groupReplica) }
+                groupActive = groupReplica.active
+                result
+            } catch (exception: Exception) {
+                loaded = false
+                throw exception
+            }
+        }
+    }
+    /** Applies incoming snapshot/pull pages without re-capturing all local projections on every 200-row page. */
+    internal suspend fun <T> groupReceiveStep(operation: suspend (GroupReplica)->T): T = withContext(Dispatchers.IO) {
+        mutex.withLock { ensureLoaded();groupFrameUnlocked(captureLocal=false,operation=operation) }
+    }
     internal suspend fun joinGroup(server: JSONObject,actor: String,incarnation: String,peer: String)=withContext(Dispatchers.IO) { mutex.withLock {
         ensureLoaded();acceptGroupDefinitions(server)
         groupFrameUnlocked(peerHint=peer) { it.join(server,actor,incarnation,peer) }
@@ -469,7 +487,17 @@ class SyncService @Inject constructor(
         // an interruption here before the next group projection can capture a false fresh edit.
         lan.saveMapping(mapping);groupFrameUnlocked { true }
     } }
-    private suspend fun <T> groupFrameUnlocked(peerHint: String?=null,operation: suspend (GroupReplica)->T): T {
+    private data class FeatureSeedCache(
+        val row: com.tinyfish.jeekmusic.data.db.TrackFeaturesEntity,
+        val size: Long,
+        val durationMs: Long,
+        val startMs: Long,
+        val suffix: String,
+        val canonicalPayload: String,
+    )
+    private val featureSeedCache = HashMap<String, FeatureSeedCache>()
+
+    private suspend fun <T> groupFrameUnlocked(peerHint: String?=null,captureLocal: Boolean=true,operation: suspend (GroupReplica)->T): T {
         applyPendingRules()
         val pendingBinding=metadata.optJSONObject("group_pending_binding")
         if(pendingBinding!=null)lan.saveMapping(pendingBinding)
@@ -480,6 +508,7 @@ class SyncService @Inject constructor(
         var historicalMap=emptyMap<String,String>()
         fun canonical(value: String): String = canonicalGroupReference(value,peer,bindings).let { historicalMap[it] ?: historicalMap[value] ?: it }
         val tracks=db.trackDao().all()
+        val byKey=tracks.associateBy { it.trackKey }
         val librarySignatures=tracks.map { "${it.trackKey}:${it.size}:${it.dateModified}:${it.durationMs}:${it.startMs}" }
         val references=tracks.associate { track ->
             val reference=reference(track.trackKey,roots)
@@ -504,53 +533,86 @@ class SyncService @Inject constructor(
         suspend fun seeds(): Map<String,GroupSeed> {
             val state=SyncFormat.stateToJson(projection())
             state.put("vocal_languages",LanguageExchange(db).export { references[it] ?: canonical(reference(it,roots)) })
-            val caches=JSONArray();val byKey=tracks.associateBy { it.trackKey }
+            val result=GroupUserData.flatten(state).toMutableMap()
             for(row in db.tagDao().allFeatures().filter { it.complete() && it.analyzerVersion==TagRepository.ANALYZER_VERSION }) {
                 val track=byKey[row.trackKey] ?: continue
-                if(row.signature!="${track.dateModified}:${track.size}")continue
-                caches.put(JSONObject().put("reference",references.getValue(track.trackKey)).put("analyzer_version",row.analyzerVersion)
-                    .put("size",track.size).put("duration_ms",track.durationMs).put("start_ms",track.startMs ?: 0L).put("updated_at",row.analyzedAt)
-                    .put("features",featureJson(row)))
+                val expectedSig="${track.dateModified}:${track.size}"
+                if(row.signature!=expectedSig)continue
+                val startMs=track.startMs ?: 0L
+                val cached=featureSeedCache[row.trackKey]
+                val (suffix,canonicalPayload)=if(cached!=null && cached.row==row && cached.size==track.size && cached.durationMs==track.durationMs && cached.startMs==startMs) {
+                    cached.suffix to cached.canonicalPayload
+                } else {
+                    val payload=JSONObject()
+                        .put("analyzer_version",row.analyzerVersion)
+                        .put("size",track.size)
+                        .put("duration_ms",track.durationMs)
+                        .put("start_ms",startMs)
+                        .put("features",featureJson(row))
+                    val nextSuffix="${row.analyzerVersion}:${track.size}:${track.durationMs}:$startMs"
+                    val nextCanonical=GroupUserData.canonical(payload)
+                    featureSeedCache[row.trackKey]=FeatureSeedCache(row,track.size,track.durationMs,startMs,nextSuffix,nextCanonical)
+                    nextSuffix to nextCanonical
+                }
+                result[GroupUserData.tupleKey("features",references.getValue(track.trackKey),suffix)]=GroupSeed(canonicalPayload,row.analyzedAt)
             }
-            state.put("analysis_cache",caches)
-            return GroupUserData.flatten(state)
+            return result
         }
         var changed=false
         try {
             val result=db.withTransaction {
                 val existed=groupReplica.active
-                previous=SyncMerge.normalizeReferences(previous,::canonical)
-                if(existed && (groupLibrarySignatures!=librarySignatures || pendingBinding!=null)) { apply(MergeResult(projection(),emptyList(),emptyList()),::match);changed=true }
-                if(existed && historicalMap.isNotEmpty())groupReplica.rebindReferences({ historicalMap[it] ?: it },seeds())
-                if(existed)groupReplica.capture(seeds())
+                var capturedSeeds: Map<String,GroupSeed>? = null
+                if(captureLocal) {
+                    previous=SyncMerge.normalizeReferences(previous,::canonical)
+                    if(existed && (groupLibrarySignatures!=librarySignatures || pendingBinding!=null)) { apply(MergeResult(projection(),emptyList(),emptyList()),::match);changed=true }
+                    if(existed && historicalMap.isNotEmpty())groupReplica.rebindReferences({ historicalMap[it] ?: it },seeds())
+                    if(existed) { val s=seeds();capturedSeeds=s;groupReplica.capture(s) }
+                }
                 val result=operation(groupReplica)
                 if(groupReplica.active) {
-                    if(!existed)groupReplica.capture(seeds())
-                    if(groupLibrarySignatures!=librarySignatures || pendingBinding!=null)groupReplica.reapplyCaches()
+                    if(!existed) { val s=seeds();capturedSeeds=s;groupReplica.capture(s) }
+                    if(captureLocal && (groupLibrarySignatures!=librarySignatures || pendingBinding!=null)) {
+                        groupReplica.reapplyCaches(capturedSeeds) { key ->
+                            val kind=if(key.startsWith("language:"))"language" else if(key.startsWith("features:"))"features" else return@reapplyCaches false
+                            val rest=key.removePrefix("$kind:")
+                            val colon=rest.indexOf(':')
+                            val length=if(colon>0)rest.substring(0,colon).toIntOrNull() else null
+                            val body=if(length!=null)rest.substring(colon+1) else ""
+                            length!=null && body.length>length && body[length]==':' && match(body.substring(0,length))!=null
+                        }
+                    }
                     while(true) {
                         val mutations=groupReplica.pendingApply();if(mutations.isEmpty())break
-                        val local=projection()
-                        val newest=GroupUserData.flatten(SyncFormat.stateToJson(local)).values.maxOfOrNull { it.editedAtMs } ?: 0
-                        if(newest>=GroupSyncContract.MAX_INTEGER)throw GroupSyncException("clock_exhausted")
-                        val stamp=maxOf(System.currentTimeMillis(),newest+1)
-                        val changes=SyncFormat.stateFromJson(GroupUserData.materialize(mutations.filterNot { GroupUserData.isCache(it.key) },stamp))
-                        for(mutation in mutations.filter { GroupUserData.isCache(it.key) }) {
+                        val nonCacheMutations=mutations.filterNot { GroupUserData.isCache(it.key) }
+                        val cacheMutations=mutations.filter { GroupUserData.isCache(it.key) }
+                        val stamp=if(nonCacheMutations.isNotEmpty()) {
+                            val local=projection()
+                            val newest=GroupUserData.flatten(SyncFormat.stateToJson(local)).values.maxOfOrNull { it.editedAtMs } ?: 0
+                            if(newest>=GroupSyncContract.MAX_INTEGER)throw GroupSyncException("clock_exhausted")
+                            maxOf(System.currentTimeMillis(),newest+1)
+                        } else System.currentTimeMillis()
+                        for(mutation in cacheMutations) {
                             val cache=GroupUserData.materialize(listOf(mutation),stamp)
                             LanguageExchange(db).accept(cache.optJSONObject("vocal_languages"),::match)
                             val entries=cache.optJSONArray("analysis_cache")
                             if(entries!=null)repeat(entries.length()) { index ->
                                 val entry=entries.getJSONObject(index)
-                                val track=match(entry.getString("reference"))?.let { key -> tracks.singleOrNull { it.trackKey==key } }
-                                if(track!=null && entry.getLong("start_ms")== (track.startMs ?: 0L)) {
+                                val track=match(entry.getString("reference"))?.let { key -> byKey[key] }
+                                if(track!=null && entry.getLong("start_ms")==(track.startMs ?: 0L)) {
                                     val items=JSONObject().put(entry.getString("reference"),entry)
                                     shareFeatures(emptyList(),tracks,roots,::match,JSONObject().put("format",2).put("analyzer_version",entry.getInt("analyzer_version")).put("items",items),notify=false)
                                 }
                             }
                         }
-                        val merged=SyncMerge.merge(local,listOf(SyncFile(SyncDevice("group-projection","同步组","group","3"),stamp,changes)),device.id,stamp,retainTombstones=true)
-                        apply(merged,::match)
-                        if(changes.rules!=null)metadata.put("pending_rules",true)
-                        previous=merged.state
+                        if(nonCacheMutations.isNotEmpty()) {
+                            val local=projection()
+                            val changes=SyncFormat.stateFromJson(GroupUserData.materialize(nonCacheMutations,stamp))
+                            val merged=SyncMerge.merge(local,listOf(SyncFile(SyncDevice("group-projection","同步组","group","3"),stamp,changes)),device.id,stamp,retainTombstones=true)
+                            apply(merged,::match)
+                            if(changes.rules!=null)metadata.put("pending_rules",true)
+                            previous=merged.state
+                        }
                         groupReplica.projected(seeds(),mutations)
                         changed=true
                     }
@@ -564,7 +626,7 @@ class SyncService @Inject constructor(
                 result
             }
             groupActive=groupReplica.active
-            groupLibrarySignatures=librarySignatures
+            if(captureLocal)groupLibrarySignatures=librarySignatures
             if(groupActive)adapterSettings.edit().putBoolean("legacy_directory",false).apply()
             applyPendingRules()
             if(changed)tags.recomputeAll()

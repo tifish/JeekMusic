@@ -104,13 +104,19 @@ public sealed partial class GroupSyncService
         if(Dispatcher.UIThread.CheckAccess())Changed?.Invoke();
         else Dispatcher.UIThread.Post(()=>Changed?.Invoke());
     }
-    T Frame<T>(Func<T> operation,Action<Action>? authorization=null,SyncFeature.GroupContext? initialContext=null,SyncFeature.GroupContext? resultingContext=null)
+    T Frame<T>(Func<T> operation,Action<Action>? authorization=null,SyncFeature.GroupContext? initialContext=null,SyncFeature.GroupContext? resultingContext=null,bool captureLocal=true)
     {
         var bridge=feature??throw new GroupSyncException("sync_not_ready");
-        if(Dispatcher.UIThread.CheckAccess())bridge.ApplyPendingGroupRules();
+        if(captureLocal && Dispatcher.UIThread.CheckAccess())bridge.ApplyPendingGroupRules();
         T result=default!;bool changed=false;
         lock(frameGate)
         {
+            if(!captureLocal)
+            {
+                void CommitFast()=>app.Db.InTransaction(()=> { result=operation(); });
+                if(authorization is null)CommitFast();else authorization(CommitFast);
+                return result;
+            }
             var context=initialContext??bridge.PrepareGroupContext(Bindings());
             var libraryVersion=app.Library.Snapshot.Version;
             void Commit()=>app.Db.InTransaction(()=>
@@ -131,7 +137,8 @@ public sealed partial class GroupSyncService
                     projection=bridge.GroupProjection(context);
                     journal.Capture(projection);
                 }
-                if(projectedLibraryVersion!=libraryVersion)journal.ReapplyCaches(projection);
+                if(projectedLibraryVersion!=libraryVersion)
+                    journal.ReapplyCaches(projection,key=>GroupUserData.TryParseCacheKey(key) is { } parsed && context.Match(parsed.Reference) is not null);
                 while(true)
                 {
                     var apply=journal.PendingApply();if(apply.Count==0)break;
@@ -222,10 +229,16 @@ public sealed partial class GroupSyncService
     {
         if(Integer(request,"syncGroupProtocol",1)!=1)throw new GroupSyncException("upgrade_required");
         if(!coordinator)throw new GroupSyncException("not_coordinator");
-        var bindings=Bindings();var aliases=new JsonObject();
-        foreach(var root in app.LanSync.Diagnostics()["roots"]!.AsArray().OfType<JsonObject>())
-            if(root["revoked"]?.GetValue<bool>()!=true && root["rootId"] is { } id)aliases[id.ToString()]=bindings.GetValueOrDefault(id.ToString(),id.ToString());
-        JsonObject Describe(JsonObject value) { value["rootAliases"]=aliases.DeepClone();value["collections"]=CollectionDefinitions();return value; }
+        JsonObject? aliases=null;
+        if(operation is "group_join" or "group_recover" or "group_info")
+        {
+            var bindings=Bindings();aliases=new JsonObject();
+            foreach(var root in app.LanSync.Diagnostics()["roots"]!.AsArray().OfType<JsonObject>())
+                if(root["revoked"]?.GetValue<bool>()!=true && root["rootId"] is { } id)aliases[id.ToString()]=bindings.GetValueOrDefault(id.ToString(),id.ToString());
+        }
+        JsonObject Describe(JsonObject value) { value["rootAliases"]=aliases!.DeepClone();value["collections"]=CollectionDefinitions();return value; }
+        var needsLocalCapture = operation is not ("group_snapshot_rows" or "group_ack") &&
+            !(operation == "group_pull" && request.ContainsKey("through"));
         return Frame(()=>
         {
             if(operation=="group_join")return Describe(journal.JoinMember(actor,S(request["incarnation"])));
@@ -246,7 +259,7 @@ public sealed partial class GroupSyncService
                 _=>throw new GroupSyncException("unsupported_group_operation")
             };
             JsonObject Acknowledge() { journal.Acknowledge(actor,Integer(request,"generation",1),Integer(request,"cursor"));return journal.Info(); }
-        },authorization);
+        },authorization,captureLocal:needsLocalCapture);
     }
     public async Task<JsonObject> Synchronize(CancellationToken cancellation=default)
     {

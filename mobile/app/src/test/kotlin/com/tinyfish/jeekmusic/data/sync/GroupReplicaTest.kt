@@ -96,4 +96,36 @@ class GroupReplicaTest {
         val restored=GroupUserData.flatten(GroupUserData.materialize(mutations,200))
         assertEquals(seeds.mapValues { it.value.payload },restored.mapValues { it.value.payload })
     }
+
+    @Test fun unchangedCaptureUsesSingleScanWithoutPerKeyProjectionReads() {
+        var projectionReads = 0
+        val rows = object : GroupRows {
+            private val backing = MemoryRows()
+            override fun read(kind: String, key: String): String? {
+                if (kind.startsWith("projection:")) projectionReads++
+                return backing.read(kind, key)
+            }
+            override fun put(kind: String, key: String, value: String, cursor: Long) = backing.put(kind, key, value, cursor)
+            override fun delete(kind: String, key: String) = backing.delete(kind, key)
+            override fun page(kind: String, after: Long, through: Long, limit: Int) = backing.page(kind, after, through, limit)
+            override fun scan(kind: String, afterKey: String, limit: Int) = backing.scan(kind, afterKey, limit)
+            override fun count(kind: String) = backing.count(kind)
+        }
+        val replica = GroupReplica(rows) { 9000L }
+        replica.join(JSONObject().put("groupId", "group-a").put("generation", 1).put("coordinatorDeviceId", "pc-a"), "phone-a", "inc-a", "peer-a")
+        val seeds = (0 until 500).associate { i -> "offset:song-${i.toString().padStart(4, '0')}" to GroupSeed(i.toString(), i.toLong()) }.toMutableMap()
+        replica.capture(seeds)
+        assertEquals(500L, replica.info().getLong("pendingUploads"))
+
+        projectionReads = 0
+        replica.capture(seeds)
+        assertEquals(0, projectionReads)
+        assertEquals(500L, replica.info().getLong("pendingUploads"))
+
+        seeds["offset:song-0010"] = GroupSeed("9999", 2000L)
+        seeds.remove("offset:song-0020")
+        replica.capture(seeds)
+        assertEquals(0, projectionReads)
+        assertEquals(502L, replica.info().getLong("pendingUploads"))
+    }
 }

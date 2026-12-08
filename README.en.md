@@ -4,7 +4,7 @@
 
 A clean, restrained **Windows & Android local music player**: organize your library around the folders you choose, focus on bit-accurate playback that avoids unnecessary **SRC (Sample Rate Conversion)** and DSP interference, with zero tracking or telemetry. Built-in offline AI smart tags, peer-to-peer multi-device sync, and a native Windows MCP server.
 
-**Download**: On Windows, click **[Download install.cmd](https://github.com/tifish/JeekMusic/releases/download/latest/install.cmd)** and run it to automatically install from the faster mirror (GitHub or Tencent CNB); on Android, click **[Download JeekMusic-android.apk](https://github.com/tifish/JeekMusic/releases/download/latest/JeekMusic-android.apk)** (more options under [Downloads & Updates](#downloads--updates)).
+**Download**: [Windows Installer (install.cmd)](https://github.com/tifish/JeekMusic/releases/download/latest/install.cmd) | [Windows Portable (zip)](https://github.com/tifish/JeekMusic/releases/download/latest/JeekMusic-desktop-win-x64.zip) | [Android (apk)](https://github.com/tifish/JeekMusic/releases/download/latest/JeekMusic-android.apk)
 
 ## Key Features
 
@@ -52,12 +52,6 @@ Android:
 <img src="mobile/fastlane/metadata/android/en-US/images/phoneScreenshots/3.png" width="200">
 <img src="mobile/fastlane/metadata/android/en-US/images/phoneScreenshots/4.png" width="200">
 </p>
-
-## Downloads & Updates
-
-- **Windows x64 (One-Click Installer, Recommended)**: Click **[Download install.cmd](https://github.com/tifish/JeekMusic/releases/download/latest/install.cmd)** (GitHub) and double-click to run. It automatically benchmarks GitHub and Tencent CNB, downloads from the faster mirror with SHA-256 verification, installs to `%LOCALAPPDATA%\Programs\JeekMusic`, creates shortcuts, and launches Jeek Music — no .NET installation required. Re-running updates in place while preserving your `data/` folder.
-- **Windows x64 (Manual Portable ZIP)**: Or download `JeekMusic-desktop-win-x64.zip` from [GitHub Releases](https://github.com/tifish/JeekMusic/releases/tag/latest) (or [Tencent CNB Mirror](https://cnb.cool/tifish-dev/JeekMusic/-/releases/tag/latest)), extract to a writable directory, and run `JeekMusic.exe`. The client checks for updates daily by default, or manually under *Settings → About*.
-- **Android**: Download `JeekMusic-android.apk` from [GitHub Releases](https://github.com/tifish/JeekMusic/releases/tag/latest) (or [Tencent CNB Mirror](https://cnb.cool/tifish-dev/JeekMusic/-/releases/tag/latest)), or check for updates inside the app.
 
 ## Repository Layout
 

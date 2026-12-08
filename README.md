@@ -4,7 +4,7 @@
 
 简洁克制的 **Windows / Android 双端本地音乐播放器**：围绕你选择的音乐文件夹组织曲库，专注无损直出、避免不必要的 **SRC（采样率转换）** 与音效干扰，不做任何统计或追踪；内置本地 AI 智能标签、多设备点对点同步与 Windows MCP 接口。
 
-**立即下载**：Windows 点击 **[下载 install.cmd](https://cnb.cool/tifish-dev/JeekMusic/-/releases/download/latest/install.cmd)** 运行即可自动测速安装（自动选择腾讯 CNB 或 GitHub 较快镜像）；Android 点击 **[下载 JeekMusic-android.apk](https://cnb.cool/tifish-dev/JeekMusic/-/releases/download/latest/JeekMusic-android.apk)**（更多方式见[下载与更新](#下载与更新)）。
+**下载**：[Windows 一键安装脚本 (install.cmd)](https://cnb.cool/tifish-dev/JeekMusic/-/releases/download/latest/install.cmd) | [Windows 桌面版 (zip)](https://cnb.cool/tifish-dev/JeekMusic/-/releases/download/latest/JeekMusic-desktop-win-x64.zip) | [Android 版 (apk)](https://cnb.cool/tifish-dev/JeekMusic/-/releases/download/latest/JeekMusic-android.apk)
 
 ## 核心特色
 
@@ -52,12 +52,6 @@ Android 端：
 <img src="mobile/fastlane/metadata/android/zh-CN/images/phoneScreenshots/3.png" width="200">
 <img src="mobile/fastlane/metadata/android/zh-CN/images/phoneScreenshots/4.png" width="200">
 </p>
-
-## 下载与更新
-
-- **Windows x64（一键自动安装，推荐）**：点击 **[下载 install.cmd](https://cnb.cool/tifish-dev/JeekMusic/-/releases/download/latest/install.cmd)**（腾讯 CNB 镜像），下载后双击运行即可自动测速选择较快镜像（腾讯 CNB 或 GitHub），自动下载、校验完整性、安装到 `%LOCALAPPDATA%\Programs\JeekMusic` 并创建快捷方式，无需安装 .NET；再次运行可保留 `data/` 数据原地更新。
-- **Windows x64（手动解压绿色版）**：也可前往 [腾讯 CNB 最新版](https://cnb.cool/tifish-dev/JeekMusic/-/releases/tag/latest) 或 [GitHub 最新版](https://github.com/tifish/JeekMusic/releases/tag/latest) 下载 `JeekMusic-desktop-win-x64.zip`，解压到可写目录后运行 `JeekMusic.exe`。客户端默认每天检查更新，也可以在“设置 → 关于”手动检查。
-- **Android**：前往 [腾讯 CNB 最新版](https://cnb.cool/tifish-dev/JeekMusic/-/releases/tag/latest) 或 [GitHub 最新版](https://github.com/tifish/JeekMusic/releases/tag/latest) 下载 `JeekMusic-android.apk`，也可以在应用内检查更新。
 
 ## 目录结构
 

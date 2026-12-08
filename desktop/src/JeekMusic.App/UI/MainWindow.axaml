@@ -364,7 +364,7 @@
         </Grid>
 
         <!-- 播放栏（需求 W-5） -->
-        <Border Grid.Row="3" x:Name="PlayerBar" Padding="16,10,16,8" Background="{DynamicResource SurfaceCardBrush}"
+        <Border Grid.Row="3" x:Name="PlayerBar" Padding="16,8,16,6" Background="{DynamicResource SurfaceCardBrush}"
                 BorderThickness="0,1,0,0" BorderBrush="{DynamicResource SurfaceBorderSubtleBrush}">
             <Grid ColumnDefinitions="288,*,348" DataContext="{Binding Player}" x:DataType="vm:PlayerViewModel">
                 <!-- 封面、标题、艺术家 -->

@@ -284,19 +284,19 @@
         <Setter Property="Foreground" Value="{DynamicResource ArtistAccentBrush}" />
     </Style>
 
-    <!-- 精致播放进度 / 音量滑块：统一可点击区域与定位区域高度（28 DIP），比视觉轨道/圆点适当更宽且避免侵入上方按钮 -->
+    <!-- 精致播放进度 / 音量滑块：统一可点击区域与定位区域高度（32 DIP），比视觉轨道/圆点适当更宽且避免侵入上方按钮 -->
     <Style Selector="Slider.player-slider:horizontal">
-        <Setter Property="Height" Value="28" />
-        <Setter Property="MinHeight" Value="28" />
+        <Setter Property="Height" Value="32" />
+        <Setter Property="MinHeight" Value="32" />
         <Setter Property="Padding" Value="0" />
         <Setter Property="Background" Value="{DynamicResource SliderTrackFill}" />
         <Setter Property="Foreground" Value="{DynamicResource SliderTrackValueFill}" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="Template">
             <ControlTemplate>
-                <Border Name="SliderContainer" Background="Transparent" Height="28" ClipToBounds="False">
+                <Border Name="SliderContainer" Background="Transparent" Height="32" ClipToBounds="False">
                     <Track Name="PART_Track"
-                           Height="28"
+                           Height="32"
                            VerticalAlignment="Center"
                            IsDirectionReversed="{TemplateBinding IsDirectionReversed}"
                            Maximum="{TemplateBinding Maximum}"
@@ -349,7 +349,7 @@
                         </Track.IncreaseButton>
                         <Thumb Name="thumb"
                                Width="13"
-                               Height="28"
+                               Height="32"
                                VerticalAlignment="Center"
                                Background="{DynamicResource SliderThumbBackground}"
                                ClipToBounds="False">

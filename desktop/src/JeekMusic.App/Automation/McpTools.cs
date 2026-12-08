@@ -112,7 +112,8 @@ public sealed class McpTools
         Tool("get_logs", "Read the tail of app or playback logs (default app, 50 lines, at most 200 lines / 64 KiB). App logs include tagwriter success/failure, file path, cover/lyrics operations and ID3v1 preservation, without lyrics content. Older versions logged only failures. No arbitrary file access.",
             "\"kind\":{\"type\":\"string\",\"enum\":[\"app\",\"playback\"]},\"lines\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":200}", [], true),
         Tool("show_window", "Show and activate the main player window. Other MCP tools do not activate windows.", "", []),
-        Tool("settings_window", "Open, inspect, capture (via Avalonia RenderTargetBitmap without stealing focus or mouse/keyboard), or close the Settings window. action=open opens (or switches section) with optional section (e.g. '同步') and optional activate (default false so it never disturbs the desktop). action=capture renders the open Settings window directly to a PNG file at path (under the app data or temp directory) and returns dimensions and selectedSection. action=status reports open state and selectedSection; action=close closes the Settings window. Same service in development and production.", "\"action\":{\"type\":\"string\",\"enum\":[\"open\",\"status\",\"capture\",\"close\"]},\"section\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64},\"activate\":{\"type\":\"boolean\"},\"path\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":1000}", ["action"])
+        Tool("settings_window", "Open, inspect, scroll, capture (via Avalonia RenderTargetBitmap without stealing focus or mouse/keyboard), or close the Settings window. action=open opens (or switches section) with optional section (e.g. '同步'), optional scrollY, and optional activate (default false so it never disturbs the desktop). action=capture renders the open Settings window directly to a PNG file (optional path under temp or app data directory; auto-generated in temp when omitted), optionally switching section and scrollY first, and returns dimensions, path, sections and scroll bounds. action=status reports open state, selectedSection, all registered sections and scroll bounds; action=close closes the Settings window. Rejects unknown section names. Same service in development and production.", "\"action\":{\"type\":\"string\",\"enum\":[\"open\",\"status\",\"capture\",\"close\"]},\"section\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64},\"activate\":{\"type\":\"boolean\"},\"scrollY\":{\"type\":\"number\",\"minimum\":0,\"maximum\":100000},\"path\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":1000}", ["action"]),
+        Tool("capture_window", "Render the live MainWindow or SettingsWindow directly to a PNG file via Avalonia RenderTargetBitmap without touching mouse/keyboard, changing window focus, or requiring the window to be unobscured. target selects main (default) or settings. For target=settings, automatically opens the Settings window without activation if closed, supports optional section (e.g. '同步'), scrollY and closeAfter (default false). path is optional and must be a .png strictly inside the system temp directory or app data directory (auto-generated in temp when omitted). scale optionally overrides DPI scaling (0.5-3.0). Same service in development and production.", "\"target\":{\"type\":\"string\",\"enum\":[\"main\",\"settings\"]},\"section\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64},\"scrollY\":{\"type\":\"number\",\"minimum\":0,\"maximum\":100000},\"scale\":{\"type\":\"number\",\"minimum\":0.5,\"maximum\":3.0},\"closeAfter\":{\"type\":\"boolean\"},\"path\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":1000}", [])
     );
 
     static JsonObject Tool(string name, string description, string properties, string[] required, bool readOnly = false, bool destructive = false, int minProperties = 0, bool openWorld = false)
@@ -759,43 +760,130 @@ public sealed class McpTools
                 };
             case "get_logs": return Logs(a);
             case "show_window": Shell.Current.ShowMainWindow(); return new JsonObject { ["shown"] = true };
-            case "settings_window":
-            {
-                var winAction = Required(a, "action").GetValue<string>();
-                if (winAction == "close")
-                {
-                    SettingsWindow.CloseOpen();
-                    return new JsonObject { ["open"] = false };
-                }
-                if (winAction == "open")
-                {
-                    var main = Shell.Current.Main ?? throw new InvalidOperationException("Main window not ready");
-                    SettingsWindow.ShowFor(main, a["section"]?.GetValue<string>(), activate: a["activate"]?.GetValue<bool>() == true);
-                    var win = SettingsWindow.OpenInstance;
-                    return new JsonObject { ["open"] = win is not null, ["selectedSection"] = win?.SelectedSection };
-                }
-                if (winAction == "capture")
-                {
-                    var win = SettingsWindow.OpenInstance ?? throw new InvalidOperationException("Settings window is not open");
-                    if (a["section"]?.GetValue<string>() is { Length: > 0 } sec) win.Select(sec);
-                    var targetPath = Path.GetFullPath(Required(a, "path").GetValue<string>());
-                    var allowedTemp = Path.GetFullPath(Path.GetTempPath());
-                    var allowedData = Path.GetFullPath(AppPaths.DataDir);
-                    if (!targetPath.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
-                        || (!targetPath.StartsWith(allowedTemp, StringComparison.OrdinalIgnoreCase)
-                            && !targetPath.StartsWith(allowedData, StringComparison.OrdinalIgnoreCase)))
-                        throw new ArgumentException("Capture path must be a .png inside temp or app data directory");
-                    var (w, h) = win.RenderToPng(targetPath);
-                    return new JsonObject { ["captured"] = true, ["path"] = targetPath, ["width"] = w, ["height"] = h, ["selectedSection"] = win.SelectedSection };
-                }
-                var cur = SettingsWindow.OpenInstance;
-                return new JsonObject { ["open"] = cur is not null, ["selectedSection"] = cur?.SelectedSection };
-            }
+            case "settings_window": return SettingsWindowAction(a);
+            case "capture_window": return CaptureWindowAction(a);
             default: throw new ArgumentException("Unknown tool: " + name);
         }
     }
 
     void OnError(string message) => _lastPlayerError = message;
+
+    MainWindow RequireMainWindow() => app.MainWindow ?? Shell.Current?.Main ?? throw new InvalidOperationException("Main window not ready");
+
+    static JsonArray SettingsSectionList() => new(SettingsWindow.RegisteredSections().Select(s => (JsonNode?)JsonValue.Create(s)).ToArray());
+
+    static bool IsInsideDirectory(string filePath, string directory)
+    {
+        var prefix = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)) + Path.DirectorySeparatorChar;
+        return filePath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+    }
+
+    static string ResolveCapturePath(string? requestedPath, string prefix)
+    {
+        if (string.IsNullOrWhiteSpace(requestedPath))
+            return Path.Combine(Path.GetTempPath(), $"jeekmusic-{prefix}-{DateTime.UtcNow:yyyyMMdd-HHmmssfff}.png");
+        var targetPath = Path.GetFullPath(requestedPath);
+        if (!targetPath.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
+            || (!IsInsideDirectory(targetPath, Path.GetTempPath()) && !IsInsideDirectory(targetPath, AppPaths.DataDir)))
+            throw new ArgumentException("Capture path must be a .png inside temp or app data directory");
+        return targetPath;
+    }
+
+    static JsonObject SettingsWindowState(SettingsWindow? win) => new()
+    {
+        ["open"] = win is not null,
+        ["selectedSection"] = win?.SelectedSection,
+        ["sections"] = SettingsSectionList(),
+        ["scrollY"] = win?.ScrollOffsetY ?? 0.0,
+        ["scrollMaxY"] = win?.ScrollMaxY ?? 0.0,
+        ["viewportHeight"] = win?.ScrollViewportHeight ?? 0.0
+    };
+
+    JsonObject SettingsWindowAction(JsonObject a)
+    {
+        var winAction = Required(a, "action").GetValue<string>();
+        if (winAction == "close")
+        {
+            SettingsWindow.CloseOpen();
+            return SettingsWindowState(null);
+        }
+        if (winAction == "status") return SettingsWindowState(SettingsWindow.OpenInstance);
+        var section = a["section"]?.GetValue<string>();
+        if (section is not null && !SettingsWindow.RegisteredSections().Contains(section, StringComparer.Ordinal))
+            throw new ArgumentException($"Unknown settings section: {section}");
+        if (winAction == "open")
+        {
+            var main = RequireMainWindow();
+            SettingsWindow.ShowFor(main, section, activate: a["activate"]?.GetValue<bool>() == true);
+            var win = SettingsWindow.OpenInstance ?? throw new InvalidOperationException("Failed to open Settings window");
+            if (section is not null && !win.TrySelect(section)) throw new ArgumentException($"Unknown settings section: {section}");
+            if (a["scrollY"]?.GetValue<double>() is { } y) win.ScrollToY(y);
+            return SettingsWindowState(win);
+        }
+        if (winAction == "capture")
+        {
+            var win = SettingsWindow.OpenInstance ?? throw new InvalidOperationException("Settings window is not open");
+            if (section is not null && !win.TrySelect(section)) throw new ArgumentException($"Unknown settings section: {section}");
+            if (a["scrollY"]?.GetValue<double>() is { } y) win.ScrollToY(y);
+            var targetPath = ResolveCapturePath(a["path"]?.GetValue<string>(), "settings");
+            var (w, h, scale) = win.RenderToPng(targetPath);
+            var result = SettingsWindowState(win);
+            result["captured"] = true;
+            result["path"] = targetPath;
+            result["width"] = w;
+            result["height"] = h;
+            result["scale"] = scale;
+            return result;
+        }
+        throw new ArgumentException("Unknown action: " + winAction);
+    }
+
+    JsonObject CaptureWindowAction(JsonObject a)
+    {
+        var target = a["target"]?.GetValue<string>() ?? "main";
+        var scale = a["scale"]?.GetValue<double>();
+        var targetPath = ResolveCapturePath(a["path"]?.GetValue<string>(), target);
+        if (target == "main")
+        {
+            if (a.ContainsKey("section") || a.ContainsKey("scrollY") || a.ContainsKey("closeAfter"))
+                throw new ArgumentException("section, scrollY and closeAfter are only supported for target=settings");
+            var main = RequireMainWindow();
+            var (w, h, usedScale) = WindowCapture.RenderToPng(main, targetPath, scale);
+            return new JsonObject
+            {
+                ["captured"] = true, ["target"] = "main", ["path"] = targetPath,
+                ["width"] = w, ["height"] = h, ["scale"] = usedScale
+            };
+        }
+        if (target == "settings")
+        {
+            var section = a["section"]?.GetValue<string>();
+            if (section is not null && !SettingsWindow.RegisteredSections().Contains(section, StringComparer.Ordinal))
+                throw new ArgumentException($"Unknown settings section: {section}");
+            var wasOpen = SettingsWindow.OpenInstance is not null;
+            if (!wasOpen) SettingsWindow.ShowFor(RequireMainWindow(), section, activate: false);
+            var win = SettingsWindow.OpenInstance ?? throw new InvalidOperationException("Settings window is not open");
+            try
+            {
+                if (section is not null && !win.TrySelect(section)) throw new ArgumentException($"Unknown settings section: {section}");
+                if (a["scrollY"]?.GetValue<double>() is { } y) win.ScrollToY(y);
+                var (w, h, usedScale) = win.RenderToPng(targetPath, scale);
+                var result = SettingsWindowState(win);
+                result["captured"] = true;
+                result["target"] = "settings";
+                result["path"] = targetPath;
+                result["width"] = w;
+                result["height"] = h;
+                result["scale"] = usedScale;
+                return result;
+            }
+            finally
+            {
+                if (a["closeAfter"]?.GetValue<bool>() == true) SettingsWindow.CloseOpen();
+            }
+        }
+        throw new ArgumentException("Unknown target: " + target);
+    }
 
     static JsonObject DotnetRuntime()
     {

@@ -38,19 +38,35 @@ public sealed class SettingsWindow : Window
     internal static SettingsWindow? OpenInstance => _open;
     internal static void CloseOpen() => _open?.Close();
     internal string? SelectedSection => _list.SelectedItem as string;
+    internal double ScrollOffsetY => _scroll.Offset.Y;
+    internal double ScrollMaxY => Math.Max(0, _scroll.Extent.Height - _scroll.Viewport.Height);
+    internal double ScrollViewportHeight => _scroll.Viewport.Height;
 
-    internal (int Width, int Height) RenderToPng(string path)
+    internal static IReadOnlyList<string> RegisteredSections()
     {
-        var scale = RenderScaling > 0 ? RenderScaling : 1.0;
-        var w = Math.Clamp((int)Math.Ceiling((Bounds.Width > 10 ? Bounds.Width : Width) * scale), 100, 4096);
-        var h = Math.Clamp((int)Math.Ceiling((Bounds.Height > 10 ? Bounds.Height : Height) * scale), 100, 4096);
-        UpdateLayout();
-        using var bmp = new Avalonia.Media.Imaging.RenderTargetBitmap(new PixelSize(w, h), new Vector(96 * scale, 96 * scale));
-        bmp.Render(this);
-        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
-        using (var fs = File.Create(path)) bmp.Save(fs);
-        return (w, h);
+        RegisterBuiltins();
+        return Sections.OrderBy(s => s.Order).Select(s => s.Title).ToArray();
     }
+
+    internal bool TrySelect(string title)
+    {
+        if (Sections.All(s => s.Title != title)) return false;
+        _list.SelectedItem = title;
+        _scroll.Offset = new Vector(_scroll.Offset.X, 0);
+        UpdateLayout();
+        return true;
+    }
+
+    internal void ScrollToY(double y)
+    {
+        UpdateLayout();
+        var clamped = Math.Clamp(y, 0, ScrollMaxY);
+        _scroll.Offset = new Vector(_scroll.Offset.X, clamped);
+        UpdateLayout();
+    }
+
+    internal (int Width, int Height, double Scale) RenderToPng(string path, double? scale = null)
+        => WindowCapture.RenderToPng(this, path, scale);
 
     public static void ShowFor(MainWindow main, string? section = null, bool activate = true)
     {
@@ -80,6 +96,7 @@ public sealed class SettingsWindow : Window
 
     readonly ListBox _list;
     readonly ContentControl _content;
+    readonly ScrollViewer _scroll;
     readonly SettingsContext _ctx;
 
     SettingsWindow(AppServices app, MainWindow main)
@@ -102,9 +119,9 @@ public sealed class SettingsWindow : Window
         sidebar[!Border.BorderBrushProperty] = new DynamicResourceExtension("SurfaceBorderSubtleBrush");
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
         grid.Children.Add(sidebar);
-        var scroll = new ScrollViewer { Content = _content, Padding = new Thickness(24, 18, 28, 28) };
-        Grid.SetColumn(scroll, 1);
-        grid.Children.Add(scroll);
+        _scroll = new ScrollViewer { Content = _content, Padding = new Thickness(24, 18, 28, 28) };
+        Grid.SetColumn(_scroll, 1);
+        grid.Children.Add(_scroll);
         Content = grid;
         _list.SelectedIndex = 0;
     }

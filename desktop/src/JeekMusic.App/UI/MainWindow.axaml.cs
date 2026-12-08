@@ -69,8 +69,10 @@ public partial class MainWindow : Window
         Closed += (_, _) => ActiveOutputMenu?.Close();
         ArtistList.ContextRequested += OnArtistContextRequested;
         LetterIndex.PointerPressed += OnLetterIndexPressed;
+        _app.MainWindow = this;
         _app.ArtistList = ArtistList;
         _app.Navigation = _vm;
+        Closed += (_, _) => { if (ReferenceEquals(_app.MainWindow, this)) _app.MainWindow = null; };
         Closed += (_, _) => { if (ReferenceEquals(_app.ArtistList, ArtistList)) _app.ArtistList = null; };
         Closed += (_, _) => { if (ReferenceEquals(_app.Navigation, _vm)) _app.Navigation = null; };
 

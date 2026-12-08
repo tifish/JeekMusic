@@ -88,9 +88,10 @@ public sealed class McpSessionTests
         await Ready(session, version);
         var response = await session.HandleAsync("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""");
         var tools = response!["result"]!["tools"]!.AsArray();
-        Assert.Equal(54, tools.Count);
+        Assert.Equal(55, tools.Count);
         Assert.Contains(tools, tool => tool!["name"]!.GetValue<string>() == "sync_mesh");
         Assert.Contains(tools, tool => tool!["name"]!.GetValue<string>() == "settings_window");
+        Assert.Contains(tools, tool => tool!["name"]!.GetValue<string>() == "capture_window");
         Assert.Equal(tools.Count, tools.Select(t => t!["name"]!.GetValue<string>()).Distinct().Count());
         Assert.All(tools, t => Assert.False(t!["inputSchema"]!["additionalProperties"]!.GetValue<bool>()));
         var update = Assert.Single(tools, tool => tool!["name"]!.GetValue<string>() == "check_update")!;
@@ -173,6 +174,12 @@ public sealed class McpSessionTests
     [InlineData("play_tracks", "{\"trackIds\":[\"1\"]}")]
     [InlineData("playback", "{\"action\":\"stop_typo\"}")]
     [InlineData("edit_playlist", "{\"action\":\"create\",\"name\":\"   \"}")]
+    [InlineData("settings_window", "{\"action\":\"invalid\"}")]
+    [InlineData("settings_window", "{\"action\":\"open\",\"scrollY\":-1}")]
+    [InlineData("capture_window", "{\"target\":\"popup\"}")]
+    [InlineData("capture_window", "{\"scale\":0.1}")]
+    [InlineData("capture_window", "{\"scale\":4.0}")]
+    [InlineData("capture_window", "{\"unknown\":true}")]
     public async Task InvalidToolArgumentsProduceToolErrorsWithoutCallingServices(string name, string arguments)
     {
         var session = Session((_, _) => throw new Exception("Must not call services"));
@@ -229,5 +236,79 @@ public sealed class McpSessionTests
     {
         using var reader = new StringReader(new string('x', McpWire.MaxMessageLength + 1));
         await Assert.ThrowsAsync<IOException>(async () => { await foreach (var _ in McpWire.ReadLinesAsync(reader)) { } });
+    }
+}
+
+[Collection("Avalonia UI")]
+public sealed class McpWindowCaptureTests
+{
+    static readonly byte[] PngHeader = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+
+    [Fact]
+    public async Task SettingsWindowAndCaptureWindowRenderValidPngsAndEnforcePathAndSectionValidation()
+    {
+        using var session = Avalonia.Headless.HeadlessUnitTestSession.StartNew(typeof(LayoutRenderingApplication));
+        await session.Dispatch(() =>
+        {
+            using var h = new PlayingVisibilityTests.Harness();
+            var mainPng = Path.Combine(Path.GetTempPath(), $"jeek-test-main-{Guid.NewGuid():N}.png");
+            var settingsPng = Path.Combine(Path.GetTempPath(), $"jeek-test-settings-{Guid.NewGuid():N}.png");
+            string? autoPng = null;
+            try
+            {
+                // Capture main window directly without touching mouse/keyboard.
+                var mainCapture = h.Tools.Call("capture_window", new JsonObject { ["target"] = "main", ["path"] = mainPng, ["scale"] = 1.0 });
+                Assert.True(mainCapture["captured"]!.GetValue<bool>());
+                Assert.Equal("main", mainCapture["target"]!.GetValue<string>());
+                Assert.True(mainCapture["width"]!.GetValue<int>() >= 100);
+                Assert.True(mainCapture["height"]!.GetValue<int>() >= 100);
+                Assert.Equal(PngHeader, File.ReadAllBytes(mainPng)[..8]);
+
+                // Reject settings-only options on target=main.
+                Assert.Throws<ArgumentException>(() => h.Tools.Call("capture_window", new JsonObject { ["target"] = "main", ["section"] = "播放" }));
+
+                // Inspect available sections and reject unknown sections.
+                var status = h.Tools.Call("settings_window", new JsonObject { ["action"] = "status" });
+                Assert.False(status["open"]!.GetValue<bool>());
+                var sections = status["sections"]!.AsArray().Select(n => n!.GetValue<string>()).ToArray();
+                Assert.NotEmpty(sections);
+                Assert.Throws<ArgumentException>(() => h.Tools.Call("settings_window", new JsonObject { ["action"] = "open", ["section"] = "no-such-section" }));
+
+                // Reject paths outside temp/data (including prefix-sibling bypass) and non-png extensions.
+                var siblingBypass = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath())) + "-evil\\escape.png";
+                Assert.Throws<ArgumentException>(() => h.Tools.Call("capture_window", new JsonObject { ["target"] = "main", ["path"] = siblingBypass }));
+                Assert.Throws<ArgumentException>(() => h.Tools.Call("capture_window", new JsonObject { ["target"] = "main", ["path"] = Path.Combine(Path.GetTempPath(), "not-png.jpg") }));
+
+                // Auto-open settings window without activation, capture specific section + scrollY, then close via closeAfter.
+                var targetSection = sections[0];
+                var settingsCapture = h.Tools.Call("capture_window", new JsonObject
+                {
+                    ["target"] = "settings",
+                    ["section"] = targetSection,
+                    ["scrollY"] = 40.0,
+                    ["path"] = settingsPng,
+                    ["closeAfter"] = true
+                });
+                Assert.True(settingsCapture["captured"]!.GetValue<bool>());
+                Assert.Equal("settings", settingsCapture["target"]!.GetValue<string>());
+                Assert.Equal(targetSection, settingsCapture["selectedSection"]!.GetValue<string>());
+                Assert.Equal(PngHeader, File.ReadAllBytes(settingsPng)[..8]);
+                Assert.False(h.Tools.Call("settings_window", new JsonObject { ["action"] = "status" })["open"]!.GetValue<bool>());
+
+                // Omitted path generates a valid PNG in system temp directory.
+                var autoResult = h.Tools.Call("capture_window", new JsonObject { ["target"] = "main" });
+                autoPng = autoResult["path"]!.GetValue<string>();
+                Assert.True(File.Exists(autoPng));
+                Assert.Equal(PngHeader, File.ReadAllBytes(autoPng)[..8]);
+
+                h.Pump();
+            }
+            finally
+            {
+                if (File.Exists(mainPng)) File.Delete(mainPng);
+                if (File.Exists(settingsPng)) File.Delete(settingsPng);
+                if (autoPng is not null && File.Exists(autoPng)) File.Delete(autoPng);
+            }
+        }, default);
     }
 }

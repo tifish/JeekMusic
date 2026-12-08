@@ -25,6 +25,7 @@ public sealed class AppServices : IDisposable, IAsyncDisposable
     public QueuePersistence QueuePersistence { get; }
     public SleepTimer SleepTimer { get; }
     public LyricsService Lyrics { get; }
+    internal UI.MainWindow? MainWindow { get; set; }
     internal UI.LyricsPanel? LyricsPanel { get; set; }
     internal UI.ArtistListBox? ArtistList { get; set; }
     internal UI.PlayingRowVisibility? SongVisibility { get; set; }

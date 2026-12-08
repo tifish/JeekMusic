@@ -122,23 +122,21 @@ class PreferenceService @Inject constructor(@param:ApplicationContext private va
         if(captureFeedback)feedback.capture()
         syncState.value="syncing"
         try {
-        val connection=metadataConnection()
-        val peer="pc:"+connection.getString("pin")
-        var upload=(store.local("upload:$peer") ?: "0").toLong()
-        var pages=0
-        com.tinyfish.jeekmusic.data.sync.LanProtocol(connection, networkPolicy, lan.endpointObserver(connection.optString("peerId"))).use { client ->
-            transport=client
-            com.tinyfish.jeekmusic.data.sync.LanProtocol.requirePairedCapabilities(client.call("capabilities"))
-            if(includeUserData && !userData.groupStatus().optBoolean("joined")) userData.acceptLan(client.call("state",userData.exportLan(false).put("includeFeatures",false)))
-            do {
-                kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                val page=store.page(upload)
-                val reply=client.call("preference_delta",JSONObject().put("protocol",PreferenceStore.VERSION).put("sender",store.deviceId).put("page",page).put("after",store.cursor(peer)))
-                store.accept(peer,reply)
-                upload=reply.getLong("acceptedCursor"); store.setLocal("upload:$peer",upload.toString())
-                pages++
-            } while((reply.getBoolean("hasMore") || page.getBoolean("hasMore")) && pages<100)
-        }
+            val targets = lan.syncEnabledPeers().ifEmpty { listOfNotNull(runCatching { metadataConnection() }.getOrNull()) }
+            if (targets.isEmpty()) throw IllegalStateException("No sync-enabled PC")
+            var anyOk = false
+            var firstError: Exception? = null
+            for (connection in targets) {
+                try {
+                    synchronizeConnection(connection, includeUserData)
+                    anyOk = true
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (firstError == null) firstError = e
+                }
+            }
+            if (!anyOk && firstError != null) throw firstError
         } catch(e: Exception) {
             syncState.value=when((e as? com.tinyfish.jeekmusic.data.sync.LanRemoteException)?.code) {
                 "unauthorized"->"pairing_required"; "upgrade_required"->"upgrade_required"; else->"offline"
@@ -146,9 +144,62 @@ class PreferenceService @Inject constructor(@param:ApplicationContext private va
             notifyChanged();throw e
         } finally { transport=null }
         syncState.value="synced"; notifyChanged()
-        // Old paired versions fail explicitly; labels already committed above remain available offline.
         if(fetchResults)try { synchronizeResults() } finally { tags.recomputeAll() }
     } }
+
+    suspend fun synchronizePeer(peerId: String, includeUserData: Boolean = false, captureFeedback: Boolean = false, fetchResults: Boolean = false) = withContext(Dispatchers.IO) {
+        syncGate.withLock {
+            if (userData.groupStatus().optBoolean("paused")) return@withLock
+            if (captureFeedback) feedback.capture()
+            try {
+                synchronizeConnection(lan.connection(peerId), includeUserData)
+            } finally {
+                transport = null
+            }
+            if (fetchResults) try { synchronizeResults() } finally { tags.recomputeAll() }
+        }
+    }
+
+    private fun meshAuthFor(peerId: String): com.tinyfish.jeekmusic.data.sync.LanProtocol.MeshAuth {
+        val identity = lan.meshIdentity()
+        return object : com.tinyfish.jeekmusic.data.sync.LanProtocol.MeshAuth {
+            override val meshKey: String = identity.meshKey
+            override val localName: String = android.os.Build.MODEL
+            override fun onMeshAuthenticated(response: JSONObject) {
+                lan.updatePeerAuth(
+                    peerId,
+                    response.optString("token"),
+                    response.optString("deviceId"),
+                    response.optString("name"),
+                    response.optJSONArray("lanEndpoints"),
+                    response.optJSONObject("externalEndpoint"),
+                )
+            }
+        }
+    }
+
+    private suspend fun synchronizeConnection(connection: JSONObject, includeUserData: Boolean) {
+        val peerId = connection.optString("peerId")
+        val peer = "pc:" + connection.getString("pin")
+        var upload = (store.local("upload:$peer") ?: "0").toLong()
+        var pages = 0
+        com.tinyfish.jeekmusic.data.sync.LanProtocol(connection, networkPolicy, lan.endpointObserver(peerId), meshAuthFor(peerId)).use { client ->
+            transport = client
+            val caps = client.call("capabilities")
+            com.tinyfish.jeekmusic.data.sync.LanProtocol.requirePairedCapabilities(caps)
+            if (includeUserData && caps.optInt("meshSyncProtocol") < 1) {
+                userData.acceptLan(client.call("state", userData.exportLan(false).put("includeFeatures", false)))
+            }
+            do {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                val page = store.page(upload)
+                val reply = client.call("preference_delta", JSONObject().put("protocol", PreferenceStore.VERSION).put("sender", store.deviceId).put("page", page).put("after", store.cursor(peer)))
+                store.accept(peer, reply)
+                upload = reply.getLong("acceptedCursor"); store.setLocal("upload:$peer", upload.toString())
+                pages++
+            } while ((reply.getBoolean("hasMore") || page.getBoolean("hasMore")) && pages < 100)
+        }
+    }
     suspend fun trainingStatus()=learningAction("status")
     private fun localHeads(): JSONArray {
         val all=store.current(activeProfile,"answer")
@@ -173,13 +224,18 @@ class PreferenceService @Inject constructor(@param:ApplicationContext private va
         })
     }
     private suspend fun metadataConnection(): JSONObject {
-        val group=userData.groupStatus()
-        return if(group.optBoolean("joined"))lan.connection(group.getString("peerId")) else lan.read().getJSONObject("connection")
+        val enabled = lan.syncEnabledPeers()
+        val selected = lan.selectedPeerId()
+        return enabled.singleOrNull { it.getString("peerId") == selected }
+            ?: enabled.firstOrNull()
+            ?: lan.peers().firstOrNull()
+            ?: lan.read().getJSONObject("connection")
     }
     private suspend fun synchronizeResults() {
         val generation=store.generation
         val connection=metadataConnection()
-        com.tinyfish.jeekmusic.data.sync.LanProtocol(connection, networkPolicy, lan.endpointObserver(connection.optString("peerId"))).use { client ->
+        val peerId = connection.optString("peerId")
+        com.tinyfish.jeekmusic.data.sync.LanProtocol(connection, networkPolicy, lan.endpointObserver(peerId), meshAuthFor(peerId)).use { client ->
             val cursor=DesktopResultCursor(store); var pages=0
             do {
                 currentCoroutineContext().ensureActive()
@@ -236,7 +292,8 @@ class PreferenceService @Inject constructor(@param:ApplicationContext private va
         require(action in listOf("status","learn","resume","cancel"))
         if(action!="status") synchronize()
         val connection=metadataConnection()
-        com.tinyfish.jeekmusic.data.sync.LanProtocol(connection, networkPolicy, lan.endpointObserver(connection.optString("peerId"))).use {
+        val peerId = connection.optString("peerId")
+        com.tinyfish.jeekmusic.data.sync.LanProtocol(connection, networkPolicy, lan.endpointObserver(peerId), meshAuthFor(peerId)).use {
             val response=it.call("preference_training",JSONObject().put("protocol",PreferenceStore.VERSION).put("action",action).put("downloadConfirmed",downloadConfirmed))
             val state=if(action=="status") response.optJSONObject("learning") ?: response else response
             response.optJSONArray("heads")?.let { store.setLocal("desktop-head-summaries",it.toString()) }

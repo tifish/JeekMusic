@@ -113,6 +113,172 @@ class LanSyncStore @Inject constructor(@param:ApplicationContext context: Contex
         _revision.update { it + 1 }
     }
     fun peers(): List<JSONObject> = LanPeerSettings.rows(read())
+    fun syncEnabledPeers(): List<JSONObject> = peers().filter { LanPeerSettings.isSyncEnabled(it) }
+    fun isPeerSyncEnabled(peerId: String): Boolean =
+        peers().singleOrNull { it.getString("peerId") == peerId }?.let { LanPeerSettings.isSyncEnabled(it) } == true
+    fun setPeerSyncEnabled(peerId: String, enabled: Boolean) = updatePeer(peerId) { peer ->
+        peer.put("syncEnabled", enabled)
+    }
+
+    data class MeshIdentity(val meshId: String, val meshKey: String, val allKeys: List<String>)
+
+    private fun ensureMeshObject(state: JSONObject): JSONObject {
+        val mesh = state.optJSONObject("mesh") ?: JSONObject().also { state.put("mesh", it) }
+        if (!MeshTrust.isValidHex32(mesh.optString("meshId"))) mesh.put("meshId", MeshTrust.generateIdHex())
+        if (!MeshTrust.isValidHex64(mesh.optString("meshKey"))) mesh.put("meshKey", MeshTrust.generateKeyHex())
+        if (mesh.optJSONArray("acceptedKeys") == null) mesh.put("acceptedKeys", JSONArray())
+        if (mesh.optJSONObject("directory") == null) mesh.put("directory", JSONObject())
+        if (mesh.optJSONObject("revoked") == null) mesh.put("revoked", JSONObject())
+        return mesh
+    }
+
+    fun meshIdentity(): MeshIdentity {
+        var result = MeshIdentity("", "", emptyList())
+        update(false) { state ->
+            val mesh = ensureMeshObject(state)
+            val id = mesh.getString("meshId")
+            val key = mesh.getString("meshKey")
+            val keys = mutableListOf(key)
+            val arr = mesh.getJSONArray("acceptedKeys")
+            for (i in 0 until arr.length()) {
+                val k = arr.optString(i)
+                if (MeshTrust.isValidHex64(k) && k !in keys) keys += k
+            }
+            result = MeshIdentity(id, key, keys)
+        }
+        return result
+    }
+
+    fun adoptMeshKey(meshId: String, meshKey: String) {
+        if (!MeshTrust.isValidHex32(meshId) || !MeshTrust.isValidHex64(meshKey)) return
+        update(false) { state ->
+            val mesh = ensureMeshObject(state)
+            val oldKey = mesh.optString("meshKey")
+            val accepted = mutableListOf<String>()
+            mesh.optJSONArray("acceptedKeys")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val k = arr.optString(i)
+                    if (MeshTrust.isValidHex64(k)) accepted += k
+                }
+            }
+            if (oldKey != meshKey) {
+                if (MeshTrust.isValidHex64(oldKey) && oldKey !in accepted) accepted.add(0, oldKey)
+                accepted.removeAll { it == meshKey }
+                mesh.put("meshKey", meshKey)
+                mesh.put("acceptedKeys", JSONArray(accepted.take(MeshTrust.MAX_ACCEPTED_KEYS)))
+            }
+            mesh.put("meshId", meshId)
+        }
+    }
+
+    fun meshDirectorySnapshot(): Pair<JSONObject, JSONObject> {
+        val state = read()
+        val mesh = state.optJSONObject("mesh")
+        val dir = mesh?.optJSONObject("directory")?.let { JSONObject(it.toString()) } ?: JSONObject()
+        val rev = mesh?.optJSONObject("revoked")?.let { JSONObject(it.toString()) } ?: JSONObject()
+        return dir to rev
+    }
+
+    fun mergeMeshDirectory(
+        remoteDirectory: JSONObject?,
+        remoteRevoked: JSONObject?,
+        localDeviceId: String,
+        introducerName: String,
+    ): List<String> {
+        var revokedIds: List<String> = emptyList()
+        update(false) { state ->
+            val mesh = ensureMeshObject(state)
+            val merged = MeshTrust.mergeDirectory(
+                mesh.getJSONObject("directory"),
+                mesh.getJSONObject("revoked"),
+                remoteDirectory,
+                remoteRevoked,
+                localDeviceId,
+                introducerName,
+            )
+            mesh.put("directory", merged.directory)
+            mesh.put("revoked", merged.revoked)
+            revokedIds = merged.newlyRevokedDeviceIds
+
+            val peersList = LanPeerSettings.rows(state).toMutableList()
+            if (revokedIds.isNotEmpty()) {
+                peersList.removeAll { it.optString("remoteDeviceId") in revokedIds }
+            }
+            for (discovered in merged.discoveredConnectablePeers) {
+                val pin = discovered.optString("pin")
+                val remoteId = discovered.optString("deviceId")
+                if (!MeshTrust.isValidHex64(pin)) continue
+                val existingIdx = peersList.indexOfFirst {
+                    it.optString("pin").equals(pin, ignoreCase = true) ||
+                        (remoteId.isNotEmpty() && it.optString("remoteDeviceId") == remoteId)
+                }
+                if (existingIdx < 0 && peersList.size >= LanPeerSettings.MAX_PEERS) continue
+                val peer = if (existingIdx >= 0) JSONObject(peersList[existingIdx].toString()) else JSONObject()
+                val isNew = existingIdx < 0
+                peer.put("peerId", if (isNew) pin else peer.getString("peerId"))
+                peer.put("pin", pin)
+                peer.put("deviceId", localDeviceId)
+                if (remoteId.isNotEmpty()) peer.put("remoteDeviceId", remoteId)
+                val name = discovered.optString("name")
+                if (name.isNotEmpty()) peer.put("name", name)
+                peer.put("platform", discovered.optString("platform", "windows"))
+                peer.put("authorized", true)
+                if (isNew) {
+                    peer.put("source", "mesh")
+                    val by = discovered.optString("introducedBy").ifEmpty { introducerName }
+                    if (by.isNotEmpty()) peer.put("introducedBy", by)
+                    peer.put("syncEnabled", false)
+                }
+                val lanArr = discovered.optJSONArray("lanEndpoints")
+                if (lanArr != null && lanArr.length() > 0) {
+                    peer.put("lanEndpoints", JSONArray(lanArr.toString()))
+                    if (peer.optString("host").isEmpty()) {
+                        val first = lanArr.getJSONObject(0)
+                        peer.put("host", first.getString("host")).put("port", first.getInt("port"))
+                    }
+                }
+                discovered.optJSONObject("externalEndpoint")?.takeIf { MeshTrust.isValidEndpoint(it) }?.let { ext ->
+                    peer.put("externalEndpoint", JSONObject(ext.toString()))
+                    if (peer.optString("host").isEmpty()) {
+                        peer.put("host", ext.getString("host")).put("port", ext.getInt("port"))
+                    }
+                }
+                if (isNew) peersList.add(peer) else peersList[existingIdx] = peer
+            }
+            state.put("peers", JSONArray(peersList))
+        }
+        return revokedIds
+    }
+
+    fun updatePeerAuth(
+        peerId: String,
+        token: String,
+        remoteDeviceId: String?,
+        name: String?,
+        lanEndpoints: JSONArray?,
+        externalEndpoint: JSONObject?,
+    ) {
+        updatePeer(peerId) { peer ->
+            if (token.isNotEmpty()) peer.put("token", token)
+            if (!remoteDeviceId.isNullOrEmpty()) peer.put("remoteDeviceId", remoteDeviceId)
+            if (!name.isNullOrEmpty()) peer.put("name", name)
+            if (lanEndpoints != null && lanEndpoints.length() > 0) peer.put("lanEndpoints", JSONArray(lanEndpoints.toString()))
+            if (externalEndpoint != null && MeshTrust.isValidEndpoint(externalEndpoint)) {
+                peer.put("externalEndpoint", JSONObject(externalEndpoint.toString()))
+            }
+            peer.put("authorized", true)
+        }
+    }
+
+    fun recordRevocation(deviceId: String, timestampMs: Long = System.currentTimeMillis()) {
+        if (!MeshTrust.isValidDeviceId(deviceId)) return
+        update(false) { state ->
+            val mesh = ensureMeshObject(state)
+            val rev = mesh.getJSONObject("revoked")
+            if (timestampMs > rev.optLong(deviceId, 0L)) rev.put(deviceId, timestampMs)
+            mesh.getJSONObject("directory").remove(deviceId)
+        }
+    }
     fun primaryPeerId(): String = read().optString("primaryPeerId")
     fun selectedPeerId(): String = read().optString("selectedPeerId")
     fun connection(peerId: String = selectedPeerId()): JSONObject = peers().single { it.getString("peerId") == peerId }

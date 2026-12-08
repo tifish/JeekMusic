@@ -1,110 +1,504 @@
 using System.Text;
 using System.Text.Json.Nodes;
+using JeekMusic.Core.Sync;
 using JeekMusic.Infrastructure;
 using JeekMusic.Platform;
 
 namespace JeekMusic.Sync;
 
-/// <summary>Device-local credentials, outside all group payloads and MCP diagnostic projections.</summary>
+/// <summary>
+/// Device-local credentials and mesh trust state (meshKey, acceptedKeys, directory, revoked tombstones).
+/// Tokens and mesh keys are DPAPI-protected at rest and never exposed in diagnostics or MCP output.
+/// </summary>
 internal sealed class LanPeerStore
 {
     private const string DpapiPrefix = "dpapi:";
     private static readonly byte[] TokenEntropy = Encoding.UTF8.GetBytes("JeekMusic.LanPeerStore.Token.v1");
 
-    readonly Lock gate=new();
+    readonly Lock gate = new();
     readonly string path;
 
-    public LanPeerStore() : this(Path.Combine(AppPaths.DataDir,"sync-peers.json")) { }
-    internal LanPeerStore(string storePath) { path=storePath; }
+    public LanPeerStore() : this(Path.Combine(AppPaths.DataDir, "sync-peers.json")) { }
+    internal LanPeerStore(string storePath) { path = storePath; }
 
-    static string ProtectToken(string token)
+    static string S(JsonNode? node) => node?.GetValue<string>() ?? "";
+    static long N(JsonNode? node) => SyncMerge.Number(node);
+
+    static string ProtectSecret(string secret)
     {
-        if(string.IsNullOrEmpty(token) || token.StartsWith(DpapiPrefix,StringComparison.Ordinal))return token;
-        return DpapiPrefix+Convert.ToBase64String(Win32.ProtectCurrentUser(Encoding.UTF8.GetBytes(token),TokenEntropy));
+        if (string.IsNullOrEmpty(secret) || secret.StartsWith(DpapiPrefix, StringComparison.Ordinal)) return secret;
+        return DpapiPrefix + Convert.ToBase64String(Win32.ProtectCurrentUser(Encoding.UTF8.GetBytes(secret), TokenEntropy));
     }
 
-    static string UnprotectToken(string stored)
+    static string UnprotectSecret(string stored)
     {
-        if(!stored.StartsWith(DpapiPrefix,StringComparison.Ordinal))return stored;
-        var cipher=Convert.FromBase64String(stored[DpapiPrefix.Length..]);
-        return Encoding.UTF8.GetString(Win32.UnprotectCurrentUser(cipher,TokenEntropy));
+        if (!stored.StartsWith(DpapiPrefix, StringComparison.Ordinal)) return stored;
+        var cipher = Convert.FromBase64String(stored[DpapiPrefix.Length..]);
+        return Encoding.UTF8.GetString(Win32.UnprotectCurrentUser(cipher, TokenEntropy));
     }
 
     static JsonObject ProtectPeerForDisk(JsonObject connection)
     {
-        var copy=connection.DeepClone().AsObject();
-        if(copy["token"] is JsonValue v && v.TryGetValue<string>(out var token) && !string.IsNullOrEmpty(token))
-            copy["token"]=ProtectToken(token);
+        var copy = connection.DeepClone().AsObject();
+        if (copy["token"] is JsonValue v && v.TryGetValue<string>(out var token) && !string.IsNullOrEmpty(token))
+            copy["token"] = ProtectSecret(token);
         return copy;
     }
 
     static JsonObject UnprotectPeerFromDisk(JsonObject stored)
     {
-        var copy=stored.DeepClone().AsObject();
-        if(copy["token"] is JsonValue v && v.TryGetValue<string>(out var token) && !string.IsNullOrEmpty(token))
-            copy["token"]=UnprotectToken(token);
+        var copy = stored.DeepClone().AsObject();
+        if (copy["token"] is JsonValue v && v.TryGetValue<string>(out var token) && !string.IsNullOrEmpty(token))
+            copy["token"] = UnprotectSecret(token);
         return copy;
     }
 
     void Write(JsonObject state)
     {
-        var temporary=path+".tmp";var bytes=Encoding.UTF8.GetBytes(state.ToJsonString());
+        var temporary = path + ".tmp";
+        var bytes = Encoding.UTF8.GetBytes(state.ToJsonString());
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        using(var file=new FileStream(temporary,FileMode.Create,FileAccess.Write,FileShare.None,4096,FileOptions.WriteThrough)) { file.Write(bytes);file.Flush(true); }
-        if(!File.ReadAllBytes(temporary).AsSpan().SequenceEqual(bytes))throw new IOException("PC settings verification failed");
-        if(File.Exists(path))File.Replace(temporary,path,path+".prev");else File.Move(temporary,path);
+        using (var file = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
+        {
+            file.Write(bytes);
+            file.Flush(true);
+        }
+        if (!File.ReadAllBytes(temporary).AsSpan().SequenceEqual(bytes)) throw new IOException("PC settings verification failed");
+        if (File.Exists(path)) File.Replace(temporary, path, path + ".prev");
+        else File.Move(temporary, path);
     }
+
     JsonObject Read()
     {
-        if(!File.Exists(path))return new() { ["peers"]=new JsonObject() };
-        return JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+        JsonObject state;
+        if (!File.Exists(path)) state = new JsonObject();
+        else state = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+        state["peers"] ??= new JsonObject();
+        state["mesh"] ??= new JsonObject();
+        return state;
     }
+
+    static JsonObject EnsureMeshLocked(JsonObject state, out bool mutated)
+    {
+        mutated = false;
+        var mesh = state["mesh"] as JsonObject;
+        if (mesh is null) { mesh = new JsonObject(); state["mesh"] = mesh; mutated = true; }
+        if (!MeshTrust.IsValidHex32(S(mesh["meshId"])))
+        {
+            mesh["meshId"] = MeshTrust.GenerateIdHex();
+            mutated = true;
+        }
+        var storedKey = S(mesh["meshKey"]);
+        if (storedKey.Length == 0)
+        {
+            mesh["meshKey"] = ProtectSecret(MeshTrust.GenerateKeyHex());
+            mutated = true;
+        }
+        else if (!storedKey.StartsWith(DpapiPrefix, StringComparison.Ordinal) && MeshTrust.IsValidHex64(storedKey))
+        {
+            mesh["meshKey"] = ProtectSecret(storedKey);
+            mutated = true;
+        }
+        if (mesh["acceptedKeys"] is not JsonArray) { mesh["acceptedKeys"] = new JsonArray(); mutated = true; }
+        if (mesh["directory"] is not JsonObject) { mesh["directory"] = new JsonObject(); mutated = true; }
+        if (mesh["revoked"] is not JsonObject) { mesh["revoked"] = new JsonObject(); mutated = true; }
+        return mesh;
+    }
+
+    public (string MeshId, string MeshKey, IReadOnlyList<string> AllKeys) MeshIdentity()
+    {
+        lock (gate)
+        {
+            var state = Read();
+            var mesh = EnsureMeshLocked(state, out var mutated);
+            if (mutated) Write(state);
+            var meshId = S(mesh["meshId"]);
+            var primary = UnprotectSecret(S(mesh["meshKey"]));
+            var keys = new List<string> { primary };
+            foreach (var item in mesh["acceptedKeys"]!.AsArray())
+            {
+                var k = UnprotectSecret(S(item));
+                if (MeshTrust.IsValidHex64(k) && !keys.Contains(k, StringComparer.Ordinal)) keys.Add(k);
+            }
+            return (meshId, primary, keys);
+        }
+    }
+
+    public void AdoptMeshKey(string meshId, string meshKey)
+    {
+        if (!MeshTrust.IsValidHex32(meshId) || !MeshTrust.IsValidHex64(meshKey)) return;
+        lock (gate)
+        {
+            var state = Read();
+            var mesh = EnsureMeshLocked(state, out _);
+            var currentKey = UnprotectSecret(S(mesh["meshKey"]));
+            var accepted = mesh["acceptedKeys"]!.AsArray()
+                .Select(n => UnprotectSecret(S(n)))
+                .Where(MeshTrust.IsValidHex64)
+                .ToList();
+            if (!string.Equals(currentKey, meshKey, StringComparison.Ordinal))
+            {
+                if (MeshTrust.IsValidHex64(currentKey) && !accepted.Contains(currentKey, StringComparer.Ordinal))
+                    accepted.Insert(0, currentKey);
+                accepted.RemoveAll(k => string.Equals(k, meshKey, StringComparison.Ordinal));
+                if (accepted.Count > MeshTrust.MaxAcceptedKeys) accepted = accepted.Take(MeshTrust.MaxAcceptedKeys).ToList();
+                mesh["meshKey"] = ProtectSecret(meshKey);
+                mesh["acceptedKeys"] = new JsonArray(accepted.Select(k => (JsonNode?)JsonValue.Create(ProtectSecret(k))).ToArray());
+            }
+            mesh["meshId"] = meshId;
+            Write(state);
+        }
+    }
+
+    public (JsonObject Directory, JsonObject Revoked) MeshDirectorySnapshot()
+    {
+        lock (gate)
+        {
+            var state = Read();
+            var mesh = EnsureMeshLocked(state, out var mutated);
+            if (mutated) Write(state);
+            return (mesh["directory"]!.DeepClone().AsObject(), mesh["revoked"]!.DeepClone().AsObject());
+        }
+    }
+
+    public void UpsertDirectoryEntry(JsonObject entry)
+    {
+        var deviceId = S(entry["deviceId"]);
+        if (!MeshTrust.IsValidDeviceId(deviceId)) return;
+        lock (gate)
+        {
+            var state = Read();
+            var mesh = EnsureMeshLocked(state, out _);
+            var dir = mesh["directory"]!.AsObject();
+            dir[deviceId] = MeshTrust.SanitizeEntry(deviceId, entry);
+            Write(state);
+        }
+    }
+
+    public void RecordRevocation(string deviceId, long timestampMs)
+    {
+        if (!MeshTrust.IsValidDeviceId(deviceId)) return;
+        lock (gate)
+        {
+            var state = Read();
+            var mesh = EnsureMeshLocked(state, out _);
+            var revoked = mesh["revoked"]!.AsObject();
+            var old = revoked[deviceId] is { } v ? N(v) : 0L;
+            if (timestampMs > old) revoked[deviceId] = timestampMs;
+            mesh["directory"]!.AsObject().Remove(deviceId);
+            var peers = state["peers"]!.AsObject();
+            foreach (var key in peers.Where(p => S(p.Value?["remoteDeviceId"]) == deviceId).Select(p => p.Key).ToArray())
+                peers.Remove(key);
+            Write(state);
+        }
+    }
+
+    public void ClearRevocation(string deviceId)
+    {
+        if (!MeshTrust.IsValidDeviceId(deviceId)) return;
+        lock (gate)
+        {
+            var state = Read();
+            var mesh = EnsureMeshLocked(state, out _);
+            if (mesh["revoked"]!.AsObject().Remove(deviceId)) Write(state);
+        }
+    }
+
+    public bool IsRevoked(string deviceId)
+    {
+        if (!MeshTrust.IsValidDeviceId(deviceId)) return false;
+        lock (gate)
+        {
+            var state = Read();
+            var mesh = EnsureMeshLocked(state, out var mutated);
+            if (mutated) Write(state);
+            return mesh["revoked"]!.AsObject()[deviceId] is not null;
+        }
+    }
+
+    public IReadOnlyList<string> MergeMeshDirectory(
+        JsonObject? remoteDirectory,
+        JsonObject? remoteRevoked,
+        string localDeviceId,
+        string introducerName,
+        string localPin)
+    {
+        lock (gate)
+        {
+            var state = Read();
+            var mesh = EnsureMeshLocked(state, out _);
+            var merged = MeshTrust.MergeDirectory(
+                mesh["directory"]!.AsObject(),
+                mesh["revoked"]!.AsObject(),
+                remoteDirectory,
+                remoteRevoked,
+                localDeviceId,
+                introducerName);
+            mesh["directory"] = merged.Directory;
+            mesh["revoked"] = merged.Revoked;
+
+            var peers = state["peers"]!.AsObject();
+            foreach (var revokedId in merged.NewlyRevokedDeviceIds)
+            {
+                foreach (var key in peers.Where(p => S(p.Value?["remoteDeviceId"]) == revokedId).Select(p => p.Key).ToArray())
+                    peers.Remove(key);
+            }
+
+            foreach (var discovered in merged.DiscoveredConnectablePeers)
+            {
+                var pin = S(discovered["pin"]);
+                if (pin.Length == 0 || string.Equals(pin, localPin, StringComparison.OrdinalIgnoreCase)) continue;
+                UpsertPeerFromDirectoryLocked(peers, discovered, localDeviceId, defaultSyncEnabled: false, source: "mesh", introducerName: S(discovered["introducedBy"]).Length > 0 ? S(discovered["introducedBy"]) : introducerName);
+            }
+
+            Write(state);
+            return merged.NewlyRevokedDeviceIds;
+        }
+    }
+
+    static string UpsertPeerFromDirectoryLocked(
+        JsonObject peers,
+        JsonObject entry,
+        string localDeviceId,
+        bool defaultSyncEnabled,
+        string source,
+        string introducerName)
+    {
+        var pin = S(entry["pin"]);
+        var remoteDeviceId = S(entry["deviceId"]);
+        var existing = peers.FirstOrDefault(p =>
+            (pin.Length > 0 && string.Equals(S(p.Value?["pin"]), pin, StringComparison.OrdinalIgnoreCase)) ||
+            (remoteDeviceId.Length > 0 && string.Equals(S(p.Value?["remoteDeviceId"]), remoteDeviceId, StringComparison.Ordinal)));
+        if (existing.Key is null && peers.Count >= 32) return "";
+        var peerId = existing.Key ?? (pin.Length == 64 ? pin : Guid.NewGuid().ToString("N"));
+        var merged = existing.Value is JsonObject obj ? UnprotectPeerFromDisk(obj) : new JsonObject();
+        var isNew = existing.Key is null;
+
+        merged["deviceId"] = localDeviceId;
+        if (remoteDeviceId.Length > 0) merged["remoteDeviceId"] = remoteDeviceId;
+        if (pin.Length == 64) merged["pin"] = pin;
+        var name = S(entry["name"]);
+        if (name.Length > 0) merged["name"] = name;
+        merged["platform"] = S(entry["platform"]).Length > 0 ? S(entry["platform"]) : "windows";
+        merged["authorized"] = true;
+        if (isNew)
+        {
+            merged["source"] = source;
+            if (introducerName.Length > 0) merged["introducedBy"] = introducerName;
+            merged["syncEnabled"] = defaultSyncEnabled;
+        }
+        else if (source == "paired")
+        {
+            merged["source"] = "paired";
+            if (defaultSyncEnabled) merged["syncEnabled"] = true;
+        }
+
+        var lan = entry["lanEndpoints"] as JsonArray;
+        if (lan is { Count: > 0 })
+        {
+            merged["lanEndpoints"] = lan.DeepClone();
+            if (S(merged["host"]).Length == 0 && lan[0] is JsonObject first)
+            {
+                merged["host"] = first["host"]!.DeepClone();
+                merged["port"] = first["port"]!.DeepClone();
+            }
+        }
+        if (entry["externalEndpoint"] is JsonObject ext && MeshTrust.IsValidEndpoint(ext))
+        {
+            merged["externalEndpoint"] = ext.DeepClone();
+            if (S(merged["host"]).Length == 0)
+            {
+                merged["host"] = ext["host"]!.DeepClone();
+                merged["port"] = ext["port"]!.DeepClone();
+            }
+        }
+        peers[peerId] = ProtectPeerForDisk(merged);
+        return peerId;
+    }
+
+    public string UpsertConnectablePeer(JsonObject entry, string localDeviceId, bool defaultSyncEnabled, string source, string introducerName)
+    {
+        lock (gate)
+        {
+            var state = Read();
+            var peers = state["peers"]!.AsObject();
+            var peerId = UpsertPeerFromDirectoryLocked(peers, entry, localDeviceId, defaultSyncEnabled, source, introducerName);
+            if (peerId.Length > 0) Write(state);
+            return peerId;
+        }
+    }
+
     public JsonObject Connection(string peerId)
     {
-        lock(gate)
+        lock (gate)
         {
-            var entry=Read()["peers"]?[peerId] as JsonObject ?? throw new ArgumentException("Unknown PC connection");
+            var entry = Read()["peers"]?[peerId] as JsonObject ?? throw new ArgumentException("Unknown PC connection");
             return UnprotectPeerFromDisk(entry);
         }
     }
+
+    public JsonObject? TryConnection(string peerId)
+    {
+        lock (gate)
+        {
+            return Read()["peers"]?[peerId] is JsonObject entry ? UnprotectPeerFromDisk(entry) : null;
+        }
+    }
+
     public JsonArray List()
     {
-        lock(gate)
+        lock (gate)
         {
-            var peers=Read()["peers"]!.AsObject();
-            return new(peers.Select(p=>(JsonNode)new JsonObject { ["peerId"]=p.Key,["host"]=p.Value!["host"]?.DeepClone(),
-                ["port"]=p.Value["port"]?.DeepClone(),["name"]=p.Value["name"]?.DeepClone() }).ToArray());
+            var state = Read();
+            var peers = state["peers"]!.AsObject();
+            var items = new JsonArray();
+            foreach (var p in peers)
+            {
+                if (p.Value is not JsonObject obj) continue;
+                var syncEnabled = obj["syncEnabled"]?.GetValue<bool>() ?? (S(obj["source"]) != "mesh");
+                items.Add((JsonNode)new JsonObject
+                {
+                    ["peerId"] = p.Key,
+                    ["remoteDeviceId"] = obj["remoteDeviceId"]?.DeepClone(),
+                    ["host"] = obj["host"]?.DeepClone(),
+                    ["port"] = obj["port"]?.DeepClone(),
+                    ["name"] = obj["name"]?.DeepClone(),
+                    ["platform"] = obj["platform"]?.DeepClone() ?? "windows",
+                    ["source"] = S(obj["source"]).Length > 0 ? S(obj["source"]) : "paired",
+                    ["introducedBy"] = obj["introducedBy"]?.DeepClone(),
+                    ["authorized"] = obj["authorized"]?.GetValue<bool>() ?? true,
+                    ["hasToken"] = S(obj["token"]).Length > 0,
+                    ["syncEnabled"] = syncEnabled,
+                    ["lanEndpoints"] = obj["lanEndpoints"]?.DeepClone() ?? new JsonArray(),
+                    ["externalEndpoint"] = obj["externalEndpoint"]?.DeepClone(),
+                    ["lastError"] = S(obj["lastError"]),
+                    ["lastSuccess"] = N(obj["lastSuccess"]),
+                });
+            }
+            return items;
         }
     }
-    public void Save(string peerId,JsonObject connection)
+
+    public IReadOnlyList<string> SyncEnabledPeerIds()
     {
-        lock(gate)
+        lock (gate)
         {
-            var state=Read();var peers=state["peers"]!.AsObject();
-            if(!peers.ContainsKey(peerId) && peers.Count>=32)throw new ArgumentException("PC connection limit reached");
-            peers[peerId]=ProtectPeerForDisk(connection);Write(state);
+            var peers = Read()["peers"]!.AsObject();
+            return peers
+                .Where(p => p.Value is JsonObject obj && (obj["syncEnabled"]?.GetValue<bool>() ?? (S(obj["source"]) != "mesh")))
+                .Select(p => p.Key)
+                .ToArray();
         }
     }
+
+    public void SetSyncEnabled(string peerId, bool enabled)
+    {
+        lock (gate)
+        {
+            var state = Read();
+            var peers = state["peers"]!.AsObject();
+            if (peers[peerId] is not JsonObject entry) throw new ArgumentException("Unknown PC connection");
+            entry["syncEnabled"] = enabled;
+            Write(state);
+        }
+    }
+
+    public void UpdatePeerCredentials(
+        string peerId,
+        string token,
+        string? remoteDeviceId,
+        string? name,
+        string? activeHost,
+        int? activePort,
+        JsonArray? lanEndpoints,
+        JsonObject? externalEndpoint)
+    {
+        lock (gate)
+        {
+            var state = Read();
+            var peers = state["peers"]!.AsObject();
+            if (peers[peerId] is not JsonObject stored) return;
+            var obj = UnprotectPeerFromDisk(stored);
+            if (!string.IsNullOrEmpty(token)) obj["token"] = token;
+            if (!string.IsNullOrEmpty(remoteDeviceId)) obj["remoteDeviceId"] = remoteDeviceId;
+            if (!string.IsNullOrEmpty(name)) obj["name"] = name;
+            if (!string.IsNullOrEmpty(activeHost) && activePort is >= 1 and <= 65535)
+            {
+                obj["host"] = activeHost;
+                obj["port"] = activePort.Value;
+            }
+            if (lanEndpoints is { Count: > 0 }) obj["lanEndpoints"] = lanEndpoints.DeepClone();
+            if (externalEndpoint is not null && MeshTrust.IsValidEndpoint(externalEndpoint))
+                obj["externalEndpoint"] = externalEndpoint.DeepClone();
+            obj["authorized"] = true;
+            peers[peerId] = ProtectPeerForDisk(obj);
+            Write(state);
+        }
+    }
+
+    public void UpdatePeerOutcome(string peerId, string lastError, long? lastSuccess)
+    {
+        lock (gate)
+        {
+            var state = Read();
+            var peers = state["peers"]!.AsObject();
+            if (peers[peerId] is not JsonObject stored) return;
+            stored["lastError"] = lastError;
+            if (lastSuccess is { } ts) stored["lastSuccess"] = ts;
+            Write(state);
+        }
+    }
+
+    public void Save(string peerId, JsonObject connection)
+    {
+        lock (gate)
+        {
+            var state = Read();
+            var peers = state["peers"]!.AsObject();
+            if (!peers.ContainsKey(peerId) && peers.Count >= 32) throw new ArgumentException("PC connection limit reached");
+            peers[peerId] = ProtectPeerForDisk(connection);
+            Write(state);
+        }
+    }
+
     public string SavePaired(JsonObject connection)
     {
-        lock(gate)
+        lock (gate)
         {
-            var entries=Read()["peers"]!.AsObject();
-            var existing=entries.FirstOrDefault(p=>p.Value?["pin"]?.ToString()==connection["pin"]?.ToString());
-            var peer=existing.Key??Guid.NewGuid().ToString("N");
-            var merged=existing.Value is JsonObject obj?UnprotectPeerFromDisk(obj):new JsonObject();
-            foreach(var pair in connection)merged[pair.Key]=pair.Value?.DeepClone();
-            Save(peer,merged);return peer;
+            var state = Read();
+            var entries = state["peers"]!.AsObject();
+            var pin = S(connection["pin"]);
+            var existing = entries.FirstOrDefault(p => S(p.Value?["pin"]) == pin && pin.Length > 0);
+            var peer = existing.Key ?? (pin.Length == 64 ? pin : Guid.NewGuid().ToString("N"));
+            var merged = existing.Value is JsonObject obj ? UnprotectPeerFromDisk(obj) : new JsonObject();
+            foreach (var pair in connection) merged[pair.Key] = pair.Value?.DeepClone();
+            merged["source"] = "paired";
+            merged["authorized"] = true;
+            merged["syncEnabled"] ??= true;
+            if (existing.Key is null) merged["syncEnabled"] = true;
+            entries[peer] = ProtectPeerForDisk(merged);
+            Write(state);
+            return peer;
         }
     }
-    public void Forget(string peerId) { lock(gate) { var state=Read();state["peers"]!.AsObject().Remove(peerId);Write(state); } }
-    public static (JsonObject Connection,string Invitation) Invitation(string value,string actorId)
+
+    public void Forget(string peerId)
     {
-        static ArgumentException Invalid()=>new("Invalid PC invitation");
-        if(value.Length is <1 or >450 || value.Any(c=>c<=' ' || c>='\u007f') || !Uri.TryCreate(value,UriKind.Absolute,out var uri) || uri.Scheme!="jeeklan" || uri.Port is <1 or >65535 || uri.UserInfo.Length>0 || uri.Query.Length>0 || uri.Fragment.Length>0)throw Invalid();
-        if(uri.HostNameType is not (UriHostNameType.IPv4 or UriHostNameType.Dns) || uri.Host.Length>253)throw Invalid();
-        var parts=uri.AbsolutePath.Split('/');
-        if(parts.Length!=3 || parts.Skip(1).Any(p=>p.Length!=64 || p.Any(c=>c is not (>= '0' and <= '9' or >= 'a' and <= 'f'))))throw Invalid();
-        return (new() { ["host"]=uri.Host,["port"]=uri.Port,["pin"]=parts[1],["deviceId"]=actorId },parts[2]);
+        lock (gate)
+        {
+            var state = Read();
+            state["peers"]!.AsObject().Remove(peerId);
+            Write(state);
+        }
+    }
+
+    public static (JsonObject Connection, string Invitation) Invitation(string value, string actorId)
+    {
+        static ArgumentException Invalid() => new("Invalid PC invitation");
+        if (value.Length is < 1 or > 450 || value.Any(c => c <= ' ' || c >= '\u007f') || !Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Scheme != "jeeklan" || uri.Port is < 1 or > 65535 || uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0) throw Invalid();
+        if (uri.HostNameType is not (UriHostNameType.IPv4 or UriHostNameType.Dns) || uri.Host.Length > 253) throw Invalid();
+        var parts = uri.AbsolutePath.Split('/');
+        if (parts.Length != 3 || parts.Skip(1).Any(p => p.Length != 64 || p.Any(c => c is not (>= '0' and <= '9' or >= 'a' and <= 'f')))) throw Invalid();
+        return (new() { ["host"] = uri.Host, ["port"] = uri.Port, ["pin"] = parts[1], ["deviceId"] = actorId }, parts[2]);
     }
 }

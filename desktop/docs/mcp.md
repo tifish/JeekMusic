@@ -1,5 +1,22 @@
 # Windows MCP 接口
 
+## 对等网状同步与自动传递授权
+
+同步架构已升级为参考 Syncthing 的**去中心化对等网状同步**（详见[对等网状同步设计](../../docs/mesh-sync.md)）：移除“同步组 / 主 PC / 协调者”概念，所有参与同步的机器默认共享同一套数据；接入网络中任意一台设备即自动获得全网所有设备的授权与连接能力，同时每台设备可独立开启或关闭与指定对端的同步开关。新增 `sync_mesh` 与 `settings_window` 工具，完整工具集为 **54 个**（开发版与正式 NativeAOT 一致）。
+- `settings_window`：支持 `open`（可选 `section` 如 `"同步"`、`activate` 默认 `false` 不抢占桌面焦点）、`status`、`capture`（通过 Avalonia `RenderTargetBitmap` 将当前设置窗口无打扰渲染保存为临时目录或数据目录下的 PNG 截图）、`close`。
+
+- `sync_peers`：
+  - `list`：返回最多 32 个脱敏对端，包含 `source`（`paired` / `mesh`）、`introducedBy`、`authorized`、`syncEnabled`、端点及最近状态（绝不输出 `token` 或 `meshKey`）。
+  - `pair(invitation)`：配对并接入网状网络，自动采纳网络密钥并引入全网目录中的其他 PC（新引入设备自动授权且默认 `syncEnabled=false`，直连配对默认 `syncEnabled=true`）。
+  - `set_sync(peerId, enabled)`：开启或关闭与指定设备的同步；打开自动引入设备的开关后首次连接自动完成 `mesh_challenge` + `mesh_auth` 换取持久凭证，无需再次扫码。
+  - `sync(peerId?)`：立即对指定对端或全部已开启同步的对端执行 `mesh_gossip`、CRDT 个人数据增量拉推及学习数据同步。
+  - `forget(peerId)`：移除本机出站连接记录（不删音乐）。
+  - `revoke(deviceId)`：撤销设备并向全网广播撤销墓碑。
+- `sync_mesh`：`status` / `sync(peerId?)` / `pause` / `resume`，返回对等网状状态（`mode="mesh"`, `deviceId`, `meshId`, `head`, `registers`, `peerCount`, `syncEnabledPeerCount`, `revokedCount`, `paused`, `clockAheadMs`, `peers`）。
+- `sync_collections`：`list` 返回本机自动共享的 `localRoots`、各对端缓存的 `remoteRoots` 和本地 `bindings`；`roots(peerId)` 实时读取指定对端的共享曲库；`bind(peerId, rootId/collectionId, folderId)` 将对端共享目录绑定到本机曲库（同一本机目录允许关联共享同一 `collectionId` 的多台对端）；`unbind(mappingId)` 解绑已暂停映射。
+- `sync_groups`：兼容过渡包装，`status`/`sync`/`pause`/`resume` 委托给 `sync_mesh`；旧同步组管理动作（`create`/`join`/`remove`/`allow_recovery`/`recover`/`compact`）明确返回已迁移提示。
+- LAN capabilities 公布 `meshSyncProtocol=1`、`meshAuthProtocol=1`、`deviceId`、`platform`、`pin`。
+
 ## Syncthing 兼容增强与局域网自动发现
 
 接入共享库 `JeekTools.Sync` 后，文件同步在保留 JeekMusic 特有机制（`mtime_then_size_then_last_edit` / `FileEditTimes` 保持内嵌歌词封面修改时间不变、`LanFileSyncStore.Audio` 音频段复用、CUE 依赖及 Windows 句柄锚定事务）的基础上，新增：

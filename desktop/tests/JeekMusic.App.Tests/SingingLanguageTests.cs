@@ -264,10 +264,7 @@ public sealed class SingingLanguageTests
                 if(error is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error).Throw();
                 return result;
             }
-            var created=RunOnBackgroundThread(uiThreadId,()=>h.App.GroupSync.Create());
-            var groupId=created["groupId"]!.GetValue<string>();
-            var joinReq=new JsonObject { ["syncGroupProtocol"]=1,["incarnation"]="phone-inc-1" };
-            RunOnBackgroundThread(uiThreadId,()=>h.App.GroupSync.Handle("group_join","phone-1",joinReq,commit=>commit()));
+            var groupId=JeekMusic.Core.Sync.MeshJournal.MeshGroupId;
             var context=sync.PrepareGroupContext(h.App.GroupSync.Bindings());
             var mutations=new JsonArray();
             long seq=1;
@@ -281,12 +278,12 @@ public sealed class SingingLanguageTests
                 var mutation=new JeekMusic.Core.Sync.GroupMutation(groupId,1,key,new(new(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+i,0),"phone-1","phone-inc-1",seq++),payload);
                 mutations.Add((JsonNode)JeekMusic.Core.Sync.GroupSyncContract.WriteMutation(mutation));
             }
-            var pushReq=new JsonObject { ["syncGroupProtocol"]=1,["incarnation"]="phone-inc-1",["mutations"]=mutations };
+            var pushReq=new JsonObject { ["meshSyncProtocol"]=1,["mutations"]=mutations };
             var sw=System.Diagnostics.Stopwatch.StartNew();
-            var reply=RunOnBackgroundThread(uiThreadId,()=>h.App.GroupSync.Handle("group_push","phone-1",pushReq,commit=>commit()));
+            var reply=RunOnBackgroundThread(uiThreadId,()=>h.App.GroupSync.HandleMesh("mesh_push","phone-1",pushReq,commit=>commit()));
             sw.Stop();
-            Assert.Equal(150,reply["receipts"]!.AsArray().Count);
-            Assert.True(sw.ElapsedMilliseconds<5000,$"Background group_push took {sw.ElapsedMilliseconds}ms");
+            Assert.Equal(150,reply["accepted"]!.GetValue<int>());
+            Assert.True(sw.ElapsedMilliseconds<5000,$"Background mesh_push took {sw.ElapsedMilliseconds}ms");
             var full=sync.GroupProjection(context);
             var sampleMutations=mutations.OfType<JsonObject>().Take(20).Select(JeekMusic.Core.Sync.GroupSyncContract.ReadMutation).ToArray();
             var partial=sync.GroupProjectionForKeys(context,sampleMutations);

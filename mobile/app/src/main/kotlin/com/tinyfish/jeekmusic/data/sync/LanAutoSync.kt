@@ -35,7 +35,7 @@ internal class LanAutoSync(private val context: Context,private val scope: Corou
     private var firstHint=0L
     private var failures=0
     private var workerOwned=false
-    private fun eligible()=service.store.peers().isNotEmpty() && (service.groups.status.value.optBoolean("joined") || service.store.read().has("connection") || service.store.mappings().any { LanMappingTargets.isCurrent(it) && it.optBoolean("enabled",true) })
+    private fun eligible() = service.store.syncEnabledPeers().isNotEmpty() && !service.groups.status.value.optBoolean("paused")
     private fun held()=service.store.read().optBoolean("autoCancelled")
     fun initialize() {
         synchronized(lock) { if(initialized)return;initialized=true }

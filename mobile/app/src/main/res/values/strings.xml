@@ -1,5 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="sync_peer_direct_paired">Directly paired</string>
+    <string name="sync_peer_mesh_auto">Auto-authorized via mesh</string>
+    <string name="sync_peer_mesh_by">Auto-authorized via %1$s</string>
+    <string name="sync_peer_enable_sync">Enable sync with this device</string>
+    <string name="sync_peer_sync_on_help">Syncs playlists, tags, lyric offsets, learning data, and selected music folders with this PC.</string>
+    <string name="sync_peer_sync_off_help">Authorized via the mesh; toggle on to sync without re-scanning.</string>
+    <string name="sync_mesh_enabled">Peer-to-peer mesh sync</string>
+    <string name="sync_mesh_help">All synced devices share one unified dataset with no sync groups. Pairing with any device automatically authorizes all other devices in the mesh.</string>
+    <string name="sync_mesh_now">Sync personal data now</string>
     <string name="sync_collection_binding">Collection: %1$s</string>
     <string name="sync_collection_bind_help">In a group, select a collection created on the main PC and explicitly bind it to a local folder. Existing bindings without a collection stay paused until you save them again. File sync uses only the group upstream.</string>
     <string name="sync_collection_rebind_required">Save this folder binding again to associate it with a group collection.</string>
@@ -448,7 +457,7 @@
     <string name="sync_done">Sync complete</string>
     <string name="sync_failed">Sync failed: %1$s</string>
     <string name="sync_changes">Synced %2$d changes from “%1$s”</string>
-    <string name="lan_intro">Sync music and playlists with your computer. Pair once to use all registered libraries and learning capabilities.</string>
+    <string name="lan_intro">All synced devices share one unified dataset over a peer-to-peer mesh. Pairing with any PC automatically authorizes all other PCs in the mesh; toggle which devices to sync below.</string>
     <string name="lan_pair">Pair with PC</string>
     <string name="lan_pair_again">Pair again (remove mappings first)</string>
     <string name="lan_paired">Paired securely</string>

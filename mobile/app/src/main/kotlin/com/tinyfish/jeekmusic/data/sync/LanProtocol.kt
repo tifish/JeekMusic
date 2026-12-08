@@ -16,7 +16,14 @@ internal class LanProtocol(
     private val connection: JSONObject,
     private val networkPolicy: SyncNetworkPolicy? = null,
     private val endpointObserver: EndpointObserver? = null,
+    private val meshAuth: MeshAuth? = null,
 ) : java.io.Closeable {
+    interface MeshAuth {
+        val meshKey: String
+        val localName: String
+        fun onMeshAuthenticated(response: JSONObject)
+    }
+
     interface EndpointObserver {
         fun onConnected(host: String, port: Int, viaLan: Boolean) {}
         fun onAdvertised(
@@ -78,19 +85,63 @@ internal class LanProtocol(
         }
         error("LAN retry budget exhausted")
     }
+    private fun ensureMeshToken() {
+        val provider = meshAuth ?: throw LanRemoteException("unauthorized", "Authorization denied")
+        if (!MeshTrust.isValidHex64(provider.meshKey)) throw LanRemoteException("unauthorized", "Missing mesh key")
+        val deviceId = connection.getString("deviceId")
+        val pin = connection.getString("pin")
+
+        close()
+        connect()
+        send(JSONObject().put("op", "mesh_challenge").put("deviceId", deviceId), 4096)
+        val challenge = receive(4096)
+        val nonce = challenge.optString("nonce")
+        require(MeshTrust.isValidHex64(nonce)) { "Upgrade the PC for mesh authorization" }
+        close()
+
+        val proof = MeshTrust.computeAuthProof(provider.meshKey, nonce, deviceId, pin)
+        connect()
+        send(
+            JSONObject()
+                .put("op", "mesh_auth")
+                .put("deviceId", deviceId)
+                .put("name", provider.localName)
+                .put("platform", "android")
+                .put("nonce", nonce)
+                .put("proof", proof),
+            4096,
+        )
+        val response = receive(2_000_000)
+        val issuedToken = response.optString("token")
+        require(MeshTrust.isValidHex64(issuedToken)) { "Invalid mesh authorization token" }
+        connection.put("token", issuedToken)
+        runCatching { provider.onMeshAuthenticated(response) }
+        close()
+    }
+
     private fun callOnce(op: String, args: JSONObject): JSONObject {
         try {
             pause(requestDelay())
-            if (input == null) connect()
             if (op != "pair" && !authenticated) {
+                if (connection.optString("token").isEmpty()) ensureMeshToken()
+                if (input == null) connect()
                 val auth = JSONObject().put("op", "auth").put("protocol", 4).put("deviceId", connection.getString("deviceId")).put("token", connection.getString("token"))
                 send(auth, 4096)
                 val accepted = try { receive(4096) } catch (e: LanRemoteException) {
-                    if(e.code == "request_refused") throw java.io.IOException("Upgrade the PC for LAN protocol 4", e)
-                    throw e
+                    if (e.code == "unauthorized" && meshAuth != null) {
+                        close()
+                        ensureMeshToken()
+                        connect()
+                        send(JSONObject().put("op", "auth").put("protocol", 4).put("deviceId", connection.getString("deviceId")).put("token", connection.getString("token")), 4096)
+                        receive(4096)
+                    } else if (e.code == "request_refused") {
+                        throw java.io.IOException("Upgrade the PC for LAN protocol 4", e)
+                    } else throw e
                 }
                 require(accepted.optInt("protocol") == 4 && accepted.optBoolean("authenticated")) { "Upgrade the PC for LAN protocol 4" }
                 authenticated = true
+            } else if (input == null) {
+                connect()
             }
             args.put("op", op).put("deviceId", connection.getString("deviceId"))
             if (op != "pair") args.put("token", connection.getString("token"))
@@ -104,7 +155,7 @@ internal class LanProtocol(
                 require(receive(4096).optBoolean("ready")) { "PC did not accept request" }
             }
             output!!.writeInt(bytes.size); output!!.write(bytes); output!!.flush()
-            var result = receive(if (op == "state") 32_000_000 else if(op.startsWith("group_"))4_000_000 else 2_000_000)
+            var result = receive(if (op == "state") 32_000_000 else if (op.startsWith("group_") || op.startsWith("mesh_")) 4_000_000 else 2_000_000)
             if (op in setOf("plan","file_probe","file_verify","file_ack","file_finish","file_delete","file_audio_layout","file_reuse_audio")) {
                 if(result.optBoolean("pending")) activePlan.set(result.getString("job"))
                 if(cancelled) cancelRemotePlan()
@@ -419,6 +470,7 @@ internal class LanProtocol(
         }
 
         internal fun retriesBusy(op: String): Boolean = op in setOf(
+            "mesh_gossip","mesh_pull","mesh_push",
             "group_info","group_join","group_push","group_pull","group_snapshot","group_snapshot_rows","group_ack","group_recover",
             "roots","tree","plan","plan_status","manifest","read","capabilities","state","preference_delta","preference_results",
             "app_release","app_apk_read",
@@ -428,7 +480,7 @@ internal class LanProtocol(
             "file_conflict","file_conflict_choose","file_conflict_clear","file_conflict_status")
 
         internal fun busyRetryDelayMs(op: String, attempt: Int): Long = when {
-            op.startsWith("group_") || op == "preference_delta" -> 600L * (attempt + 1)
+            op.startsWith("mesh_") || op.startsWith("group_") || op == "preference_delta" -> 600L * (attempt + 1)
             op == "app_apk_read" || op == "app_release" -> 1_100L * (attempt + 1)
             else -> 30_000L
         }
@@ -448,7 +500,7 @@ internal class LanProtocol(
                 throw LanRemoteException("upgrade_required", "Upgrade the PC to enable all paired-device sync capabilities; no individual permission selection is needed.")
         }
 
-        internal fun requestLimit(op: String): Int = when(op) { "pair", "auth" -> 4096; "state" -> 32_000_000; "preference_delta", "group_push" -> 4_000_000; "file_chunk" -> 512*1024; else -> 64 * 1024 }
+        internal fun requestLimit(op: String): Int = when(op) { "pair", "auth", "mesh_challenge", "mesh_auth" -> 4096; "state" -> 32_000_000; "preference_delta", "group_push", "mesh_push" -> 4_000_000; "mesh_gossip", "file_chunk" -> 512*1024; else -> 64 * 1024 }
 
         fun sha(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
         fun relative(path: String, root: Boolean = false): String {

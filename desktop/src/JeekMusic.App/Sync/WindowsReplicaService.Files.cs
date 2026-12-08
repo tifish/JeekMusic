@@ -12,12 +12,11 @@ public sealed partial class WindowsReplicaService
     static FileReconciliation.Baseline? Baseline(JsonObject? row)=>S(row?["version"]) is { Length:>0 } version?new(row?["localVersion"]?.GetValue<string>(),version,row?["remoteVersion"]?.GetValue<string>(),true,S(row?["migration"])=="legacy_metadata_unconfirmed"):null;
     async Task Round(JsonObject mapping,CancellationToken token)
     {
-        var id=S(mapping["mappingId"]);var group=app.GroupSync.Status();
-        if(S(group["groupId"])!=S(mapping["groupId"]) || S(group["peerId"])!=S(mapping["peerId"]))throw new LanFileDeferred("mapping_group_changed");
-        var collection=app.GroupSync.RequireCollection(S(mapping["collectionId"]));
-        if(S(collection["rootId"])!=S(mapping["rootId"]))throw new LanFileDeferred("collection_root_changed");
-        var connection=app.GroupSync.Upstream();
-        if(Digest(S(connection["pin"])+":"+S(connection["token"]))!=S(mapping["credentialIdentity"]))throw new LanFileDeferred("mapping_credential_changed");
+        var id=S(mapping["mappingId"]);
+        var peerId=S(mapping["peerId"]);
+        if(!app.GroupSync.IsPeerSyncEnabled(peerId))throw new LanFileDeferred("peer_sync_disabled");
+        var connection=app.GroupSync.PeerConnection(peerId);
+        if(S(mapping["pin"]).Length>0 && S(connection["pin"])!=S(mapping["pin"]))throw new LanFileDeferred("mapping_credential_changed");
         var folder=app.Db.Folders().SingleOrDefault(f=>f.Id==N(mapping["folderId"]) && f.Identity==S(mapping["folderIdentity"]));
         if(folder is not { Available:true } || !folder.Root.Equals(S(mapping["localRoot"]),StringComparison.OrdinalIgnoreCase))throw new LanFileDeferred("local_directory_unavailable");
         LanFiles.Resolve(folder.Root,"",true);
@@ -33,9 +32,10 @@ public sealed partial class WindowsReplicaService
         }
         var pin=LanFileMutation.PinRoot(folder.Root,S(mapping["nativeIdentity"]));using var pinned=pin.Handle;
         files??=new(Path.Combine(directory,"target"));
-        await using var client=new LanPeerClient(connection);
+        await using var client=app.GroupSync.CreatePeerClient(peerId,connection);
         var scope=S((await client.Operation("file_open",new() { ["fileProtocol"]=3,["rootId"]=S(mapping["rootId"]),["mapping"]=id,["selection"]=new JsonArray("") },token))["scope"]);
-        var localScope=S(files.Open(S(group["coordinatorDeviceId"]),id,S(mapping["localRootId"]),id,[""])["scope"]);
+        var remoteOwner=S(mapping["remoteDeviceId"]).Length>0?S(mapping["remoteDeviceId"]):peerId;
+        var localScope=S(files.Open(remoteOwner,id,S(mapping["localRootId"]),id,[""])["scope"]);
         if(S(mapping["scope"]) is { Length:>0 } oldScope && oldScope!=scope || S(mapping["localScope"]) is { Length:>0 } oldLocal && oldLocal!=localScope)throw new LanFileDeferred("mapping_scope_changed");
         mapping["scope"]=scope;mapping["localScope"]=localScope;
         Update(id,row=> { row["scope"]=scope;row["localScope"]=localScope;row["state"]="scanning"; });
@@ -130,7 +130,7 @@ public sealed partial class WindowsReplicaService
             }
             else
             {
-                store.Put("conflict:"+id,path,new() { ["id"]=Digest(id+"\n"+path+"\n"+S(baseline["version"])+"\n"+FileMetadata.Token(local)+"\n"+FileMetadata.Token(remote)),["mappingId"]=id,["path"]=path,["localReplicaId"]=S(mapping["localRootId"]),["remoteReplicaId"]=S(mapping["rootId"]),["localDeviceId"]=app.GroupSync.Status()["actorId"]!.DeepClone(),["remoteDeviceId"]=app.GroupSync.Status()["coordinatorDeviceId"]!.DeepClone(),["localVersion"]=local["metadataVersion"]?.DeepClone(),["remoteVersion"]=remote["metadataVersion"]?.DeepClone(),["baselineVersion"]=S(baseline["version"]),["reason"]=decision.Reason });
+                store.Put("conflict:"+id,path,new() { ["id"]=Digest(id+"\n"+path+"\n"+S(baseline["version"])+"\n"+FileMetadata.Token(local)+"\n"+FileMetadata.Token(remote)),["mappingId"]=id,["path"]=path,["localReplicaId"]=S(mapping["localRootId"]),["remoteReplicaId"]=S(mapping["rootId"]),["localDeviceId"]=app.GroupSync.LocalDeviceId,["remoteDeviceId"]=S(mapping["remoteDeviceId"]).Length>0?S(mapping["remoteDeviceId"]):S(mapping["peerId"]),["localVersion"]=local["metadataVersion"]?.DeepClone(),["remoteVersion"]=remote["metadataVersion"]?.DeepClone(),["baselineVersion"]=S(baseline["version"]),["reason"]=decision.Reason });
                 throw new LanFileConflict(decision.Reason??"both_modified");
             }
         }
@@ -161,7 +161,7 @@ public sealed partial class WindowsReplicaService
         var pin=LanFileMutation.PinRoot(root,S(mapping["nativeIdentity"]));using var handle=pin.Handle;
         lock(controlGate)
         {
-            if(Mapping(S(mapping["mappingId"]))["paused"]?.GetValue<bool>()==true || app.GroupSync.Status()["paused"]?.GetValue<bool>()==true)throw new LanFileDeferred("paused");
+            if(Mapping(S(mapping["mappingId"]))["paused"]?.GetValue<bool>()==true || app.GroupSync.Paused || !app.GroupSync.IsPeerSyncEnabled(S(mapping["peerId"])))throw new LanFileDeferred("paused");
             lock(Online.TagWriteCommit.Gate)
             {
                 token.ThrowIfCancellationRequested();if(app.Player.IsPathInUse(Path.Combine(root,path.Replace('/',Path.DirectorySeparatorChar))))throw new LanFileDeferred("playing_file");action();

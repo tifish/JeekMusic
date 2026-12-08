@@ -1,114 +1,160 @@
 using System.Text.Json.Nodes;
-using Avalonia.Threading;
 using JeekMusic.Core.Sync;
 
 namespace JeekMusic.Sync;
 
+/// <summary>
+/// Peer-to-peer shared music folder (collection) identity and remote root discovery.
+/// Every PC automatically shares its registered library folders with a stable collectionId
+/// (defaulting to its rootId, or adopting the shared collectionId when bound to a peer's folder).
+/// </summary>
 public sealed partial class GroupSyncService
 {
-    internal Microsoft.Win32.SafeHandles.SafeFileHandle? PinCollectionRoot(string rootId,string path)
+    readonly Lock peerRootsGate = new();
+    readonly Dictionary<string, JsonArray> cachedPeerRoots = new(StringComparer.Ordinal);
+
+    internal Microsoft.Win32.SafeHandles.SafeFileHandle? PinCollectionRoot(string rootId, string path) => null;
+
+    internal string CollectionIdForRoot(string rootId)
     {
-        if(!active)return null;
-        if(!coordinator)throw new GroupSyncException("not_coordinator");
-        JsonObject definition;lock(app.Db.Gate)definition=CollectionRows().Select(p=>p.Value).OfType<JsonObject>().SingleOrDefault(row=>S(row["rootId"])==rootId)?.DeepClone().AsObject()??throw new GroupSyncException("collection_unavailable");
-        return LanFileMutation.PinRoot(path,S(definition["nativeIdentity"])).Handle;
+        lock (app.Db.Gate)
+        {
+            var bindings = Bindings();
+            return bindings.GetValueOrDefault(rootId, rootId);
+        }
     }
-    JsonObject CollectionRows(bool remote=false)
-        =>JsonNode.Parse(app.Db.GetValue(remote?"group_remote_collections":"group_collections")??"{}")!.AsObject();
-    internal JsonArray CollectionDefinitions()
+
+    internal string? CollectionForRoot(string rootId) => CollectionIdForRoot(rootId);
+    internal string? CollectionNameForRoot(string rootId) => null;
+
+    internal void SaveCachedPeerRoots(string peerId, JsonArray roots)
     {
-        lock(app.Db.Gate)return new(CollectionRows().Select(p=>(JsonNode)new JsonObject {
-            ["collectionId"]=p.Key,["rootId"]=p.Value!["rootId"]!.DeepClone(),["name"]=p.Value["name"]!.DeepClone()
-        }).ToArray());
+        lock (peerRootsGate) cachedPeerRoots[peerId] = roots.DeepClone().AsObjectOrArray();
+        NotifyChanged();
     }
-    internal string? CollectionForRoot(string rootId)
+
+    internal void RemoveCachedPeerRoots(string peerId)
     {
-        if(!active || !coordinator)return null;
-        lock(app.Db.Gate)return CollectionRows().FirstOrDefault(p=>S(p.Value?["rootId"])==rootId).Key;
+        lock (peerRootsGate) cachedPeerRoots.Remove(peerId);
     }
-    internal string? CollectionNameForRoot(string rootId)
+
+    public async Task<JsonArray> FetchPeerRoots(string peerId, CancellationToken cancellation = default)
     {
-        if(!active || !coordinator)return null;
-        lock(app.Db.Gate)return CollectionRows().Select(p=>p.Value).OfType<JsonObject>().SingleOrDefault(r=>S(r["rootId"])==rootId)?["name"]?.GetValue<string>();
+        await using var client = CreatePeerClient(peerId);
+        var reply = await client.Call("roots", null, cancellation);
+        var roots = (reply["roots"] as JsonArray)?.DeepClone().AsArray() ?? new JsonArray();
+        SaveCachedPeerRoots(peerId, roots);
+        return roots;
     }
+
+    public JsonArray CachedPeerRoots(string peerId)
+    {
+        lock (peerRootsGate)
+        {
+            return cachedPeerRoots.TryGetValue(peerId, out var arr) ? arr.DeepClone().AsArray() : new JsonArray();
+        }
+    }
+
     public JsonObject Collections()
     {
-        lock(app.Db.Gate)return new() { ["groupId"]=info["groupId"]?.DeepClone(),["coordinator"]=coordinator,
-            ["collections"]=coordinator?CollectionDefinitions():new JsonArray(CollectionRows(true).Select(p=>p.Value!.DeepClone()).ToArray()),
-            ["bindings"]=JsonNode.Parse(app.Db.GetValue("group_collection_bindings")??"{}") };
-    }
-    internal void ReceiveCollections(JsonObject remote)
-    {
-        if(remote["collections"] is not JsonArray definitions)return; // P2 peer has no file collections.
-        if(definitions.Count>128)throw new GroupSyncException("collection_limit");
-        var rows=new JsonObject();
-        foreach(var definition in definitions.OfType<JsonObject>())
+        var localRoots = new JsonArray();
+        if (app.LanSync is not null)
         {
-            var id=S(definition["collectionId"]);var root=S(definition["rootId"]);var name=S(definition["name"]);
-            if(!Guid.TryParseExact(id,"N",out _) || !Guid.TryParseExact(root,"N",out _) || name.Length is <1 or >200 || rows.ContainsKey(id))throw new GroupSyncException("invalid_collection");
-            rows[id]=new JsonObject { ["collectionId"]=id,["rootId"]=root,["name"]=name };
+            var diag = app.LanSync.Diagnostics();
+            foreach (var r in diag["roots"]!.AsArray().OfType<JsonObject>())
+            {
+                if (r["revoked"]?.GetValue<bool>() == true) continue;
+                var rootId = S(r["rootId"]);
+                localRoots.Add((JsonNode)new JsonObject
+                {
+                    ["rootId"] = rootId,
+                    ["collectionId"] = CollectionIdForRoot(rootId),
+                    ["folderId"] = r["folderId"]?.DeepClone(),
+                    ["name"] = r["name"]?.DeepClone(),
+                    ["available"] = r["available"]?.DeepClone(),
+                });
+            }
         }
-        if(rows.Count!=definitions.Count)throw new GroupSyncException("invalid_collection");
-        app.Db.SetValue("group_remote_collections",rows.ToJsonString());
-    }
-    public JsonObject CreateCollection(long folderId,string name)
-    {
-        if(!coordinator)throw new GroupSyncException("not_coordinator");
-        name=name.Trim();if(name.Length is <1 or >200)throw new ArgumentException("Invalid collection name");
-        var folder=app.Db.Folders().Single(f=>f.Id==folderId);
-        if(!folder.Available)throw new LanFileDeferred("local_directory_unavailable");
-        var pin=LanFileMutation.PinRoot(folder.Root);using var handle=pin.Handle;
-        var oldContext=feature!.PrepareGroupContext(Bindings());CaptureLocal();
-        var root=app.LanSync.EnsureRootIdentity(folderId);
-        var prospective=Bindings().ToDictionary(p=>p.Key,p=>p.Value);prospective[root]=root;
-        var afterContext=feature.PrepareGroupContext(prospective);
-        return Frame(()=>
+        var remoteByPeer = new JsonObject();
+        lock (peerRootsGate)
         {
-            var rows=CollectionRows();
-            if(rows.ContainsKey(root))throw new GroupSyncException("collection_already_exists");
-            if(rows.Count>=128)throw new GroupSyncException("collection_limit");
-            rows[root]=new JsonObject { ["rootId"]=root,["name"]=name,["folderId"]=folderId,["folderIdentity"]=folder.Identity,["nativeIdentity"]=pin.Identity };
-            app.Db.SetValue("group_collections",rows.ToJsonString());
-            BindCollectionIdentity(root,root,oldContext,afterContext);
-            return new JsonObject { ["collectionId"]=root,["rootId"]=root,["name"]=name };
-        },initialContext:oldContext,resultingContext:afterContext);
-    }
-    void BindCollectionIdentity(string root,string collection,SyncFeature.GroupContext before,SyncFeature.GroupContext after)
-    {
-        var bindings=JsonNode.Parse(app.Db.GetValue("group_collection_bindings")??"{}")!.AsObject();
-        if(bindings[root] is not null && S(bindings[root])!=collection)throw new GroupSyncException("collection_already_bound");
-        if(bindings.Any(p=>p.Key!=root && S(p.Value)==collection))throw new GroupSyncException("collection_already_bound");
-        bindings[root]=collection;app.Db.SetValue("group_collection_bindings",bindings.ToJsonString());
-        var references=before.References.Where(p=>after.References.TryGetValue(p.Key,out var next) && next!=p.Value).ToDictionary(p=>p.Value,p=>after.References[p.Key],StringComparer.Ordinal);
-        journal.RebindReferences(reference=>references.GetValueOrDefault(reference,reference),feature!.GroupProjection(after));
-        // Playlist references are a deliberate identity edit. Per-track history keeps its HLC.
-        journal.Capture(feature.GroupProjection(after));
-        journal.ReapplyCaches();
-        projectedLibraryVersion=-1;
-    }
-    internal JsonObject RequireCollection(string collection)
-    {
-        lock(app.Db.Gate)
+            foreach (var (peerId, arr) in cachedPeerRoots)
+                remoteByPeer[peerId] = arr.DeepClone();
+        }
+        lock (app.Db.Gate)
         {
-            if(!active || coordinator)throw new GroupSyncException("not_member_replica");
-            return CollectionRows(true)[collection]?.DeepClone().AsObject()??throw new GroupSyncException("collection_unavailable");
+            return new JsonObject
+            {
+                ["mode"] = "mesh",
+                ["localRoots"] = localRoots,
+                ["remoteRoots"] = remoteByPeer,
+                ["bindings"] = JsonNode.Parse(app.Db.GetValue("group_collection_bindings") ?? "{}"),
+            };
         }
     }
-    internal JsonObject Upstream()
+
+    internal JsonObject RequireRemoteRoot(string peerId, string rootIdOrCollectionId)
     {
-        lock(app.Db.Gate)
+        lock (peerRootsGate)
         {
-            if(!active || coordinator)throw new GroupSyncException("not_member_replica");
-            return peers.Connection(S(info["peerId"]));
+            if (cachedPeerRoots.TryGetValue(peerId, out var arr))
+            {
+                var found = arr.OfType<JsonObject>().FirstOrDefault(r =>
+                    S(r["rootId"]) == rootIdOrCollectionId || S(r["collectionId"]) == rootIdOrCollectionId);
+                if (found is not null) return found.DeepClone().AsObject();
+            }
         }
+        throw new GroupSyncException("collection_unavailable");
     }
-    internal JsonObject BindReplicaIdentity(long folderId,string collection)
+
+    internal JsonObject PeerConnection(string peerId) => peers.Connection(peerId);
+
+    internal bool IsPeerSyncEnabled(string peerId)
     {
-        RequireCollection(collection);
-        var before=feature!.PrepareGroupContext(Bindings());CaptureLocal();
-        var root=app.LanSync.EnsureRootIdentity(folderId);
-        var prospective=Bindings().ToDictionary(p=>p.Key,p=>p.Value);prospective[root]=collection;
-        var after=feature.PrepareGroupContext(prospective);
-        return Frame(()=> { BindCollectionIdentity(root,collection,before,after);return new JsonObject { ["localRootId"]=root }; },initialContext:before,resultingContext:after);
+        var conn = peers.TryConnection(peerId);
+        if (conn is null) return false;
+        return conn["syncEnabled"]?.GetValue<bool>() ?? (S(conn["source"]) != "mesh");
     }
+
+    void BindCollectionIdentity(string root, string collection, SyncFeature.GroupContext before, SyncFeature.GroupContext after)
+    {
+        var bindings = JsonNode.Parse(app.Db.GetValue("group_collection_bindings") ?? "{}")!.AsObject();
+        if (bindings[root] is not null && S(bindings[root]) != collection)
+            throw new GroupSyncException("collection_already_bound");
+        if (bindings.Any(p => p.Key != root && S(p.Value) == collection))
+            throw new GroupSyncException("collection_already_bound");
+        bindings[root] = collection;
+        app.Db.SetValue("group_collection_bindings", bindings.ToJsonString());
+        var references = before.References
+            .Where(p => after.References.TryGetValue(p.Key, out var next) && next != p.Value)
+            .ToDictionary(p => p.Value, p => after.References[p.Key], StringComparer.Ordinal);
+        mesh.RebindReferences(reference => references.GetValueOrDefault(reference, reference), feature!.GroupProjection(after));
+        mesh.Capture(feature.GroupProjection(after));
+        mesh.ReapplyCaches();
+        projectedLibraryVersion = -1;
+    }
+
+    internal JsonObject BindReplicaIdentity(long folderId, string collection)
+    {
+        EnsureMeshInitialized();
+        var before = feature!.PrepareGroupContext(Bindings());
+        CaptureLocal();
+        var root = app.LanSync.EnsureRootIdentity(folderId);
+        var existing = Bindings();
+        if (existing.TryGetValue(root, out var boundCollection) && boundCollection == collection)
+            return new JsonObject { ["localRootId"] = root, ["collectionId"] = collection };
+        var prospective = existing.ToDictionary(p => p.Key, p => p.Value);
+        prospective[root] = collection;
+        var after = feature.PrepareGroupContext(prospective);
+        return Frame(() =>
+        {
+            BindCollectionIdentity(root, collection, before, after);
+            return new JsonObject { ["localRootId"] = root, ["collectionId"] = collection };
+        }, initialContext: before, resultingContext: after);
+    }
+}
+
+file static class JsonArrayExtensions
+{
+    public static JsonArray AsObjectOrArray(this JsonNode node) => node.AsArray();
 }

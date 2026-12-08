@@ -66,13 +66,24 @@ class LanSyncService @Inject constructor(
     @Volatile private var activeFilePeer: String? = null
     fun selectPeer(peerId: String) { store.selectPeer(peerId); report() }
     fun forgetPeer(peerId: String) {
-        check(groups.status.value.optString("peerId")!=peerId) { "This PC is the active group upstream" }
         check(job?.isActive != true) { "Cancel sync first" }
         store.forgetPeer(peerId); report(); automation.configure()
+    }
+    fun setPeerSyncEnabled(peerId: String, enabled: Boolean) {
+        store.setPeerSyncEnabled(peerId, enabled)
+        if (!enabled) {
+            if (activeFilePeer == peerId) cancelScheduled()
+        } else {
+            resumePeer(peerId)
+        }
+        report()
+        automation.configure()
+        if (enabled) automation.hint("peer_enabled")
     }
     private fun mappingPeer(mapping: JSONObject) = mapping.optString("peerId").ifEmpty { store.primaryPeerId() }
     internal fun peerReady(peerId: String): Boolean {
         val peer = store.peers().singleOrNull { it.getString("peerId") == peerId } ?: return false
+        if (!LanPeerSettings.isSyncEnabled(peer)) return false
         val schedule = peer.optJSONObject("schedule")
         return schedule?.optBoolean("cancelled") != true && (schedule?.optLong("backoffUntil") ?: 0) <= System.currentTimeMillis()
     }
@@ -163,12 +174,8 @@ class LanSyncService @Inject constructor(
         }
     }
     private fun groupMappingReady(mapping: JSONObject): Boolean {
-        val group=groups.status.value
-        if(!group.optBoolean("joined"))return true
-        if(group.optBoolean("paused") || mappingPeer(mapping)!=group.optString("peerId"))return false
-        val definitions=group.optJSONArray("collections") ?: return false
-        return (0 until definitions.length()).any { index -> val definition=definitions.getJSONObject(index)
-            definition.optString("rootId")==mapping.optString("rootId") && definition.optString("collectionId")==mapping.optString("collectionId") }
+        if (groups.status.value.optBoolean("paused")) return false
+        return store.isPeerSyncEnabled(mappingPeer(mapping))
     }
     private val fileSynchronizer by lazy { LanFileSynchronizer(context,fileDatabase,playing,localFileIndex) }
     private val automation by lazy { LanAutoSync(context,scope,this) }
@@ -240,7 +247,7 @@ class LanSyncService @Inject constructor(
         val peer = store.peers().singleOrNull { it.getString("peerId") == peerId } ?: return@withContext
         if (showChecking) store.recordConnectionChecking(peerId)
         try {
-            LanProtocol(peer, networkPolicy, endpointObserver(peerId)).use { client ->
+            protocol(peerId).use { client ->
                 client.call("capabilities")
             }
             val clearedPeer = clearPeerBackoff(peerId, allowFilePending = false)
@@ -270,7 +277,7 @@ class LanSyncService @Inject constructor(
     }
     internal fun pollFileRevision(mapping: JSONObject): String {
         val peerId = mappingPeer(mapping)
-        LanProtocol(store.connectionFor(mapping), networkPolicy, endpointObserver(peerId)).use { client ->
+        protocol(peerId).use { client ->
             val opened=client.call("file_open",JSONObject().put("fileProtocol",3).put("rootId",mapping.getString("rootId")).put("mapping",mapping.getString("key")).put("selection",mapping.getJSONArray("selection")))
             if(opened.optBoolean("deferred") || opened.optBoolean("conflict"))throw java.io.IOException("scope_unavailable")
             return client.call("file_revision",JSONObject().put("fileProtocol",3).put("scope",opened.getString("scope"))).getString("revision")
@@ -281,7 +288,7 @@ class LanSyncService @Inject constructor(
             val connection=store.connectionFor(mapping)
             val peerId=mappingPeer(mapping)
             if (!peerReady(peerId)) return@runCatching
-            LanProtocol(connection, networkPolicy, endpointObserver(peerId)).use { client ->
+            protocol(peerId).use { client ->
                 val schedule=JSONObject(value.toString()).put("paused",!mapping.optBoolean("enabled",true))
                 connection.optJSONObject("schedule")?.let { peer ->
                     schedule.put("backoffUntil",maxOf(value.optLong("backoffUntil"),peer.optLong("backoffUntil")))
@@ -330,7 +337,7 @@ class LanSyncService @Inject constructor(
             if(current.isEmpty())return
             for ((peerId,peerRows) in current.groupBy { mappingPeer(mappings.getValue(it.getString("mapping"))) }) {
               if (!peerReady(peerId)) continue
-              try { LanProtocol(store.connection(peerId), networkPolicy, endpointObserver(peerId)).use { client ->
+              try { protocol(peerId).use { client ->
                 if(client.call("capabilities").optInt("conflictStatusProtocol")<1)return@use
                 for((scopeId,group) in peerRows.groupBy { it.getString("scope") }) {
                     fun call(op: String,args: JSONObject)=client.call(op,args.put("fileProtocol",3).put("scope",scopeId))
@@ -392,38 +399,82 @@ class LanSyncService @Inject constructor(
         }
         return value.take(separator)+": "+context.getString(resource)
     }
-    private fun protocol(peerId: String = store.selectedPeerId(), tracked: Boolean = false) =
-        LanProtocol(store.connection(peerId), networkPolicy, endpointObserver(peerId)).also { if(tracked)transport = it }
-
-    private suspend fun exchangeUserData(includeFeatures: Boolean) {
-        val group=groups.refresh()
-        val peerId = if(group.optBoolean("joined"))group.getString("peerId") else store.primaryPeerId()
-        if (peerId.isEmpty()) return
-        val groupActive = group.optBoolean("joined") && !group.optBoolean("paused")
-        if (groupActive) groups.prepareLocal()
-        val client = protocol(peerId, tracked=true)
-        try {
-            client.use {
-                LanProtocol.requirePairedCapabilities(client.call("capabilities"))
-                if(group.optBoolean("joined"))groups.synchronize(client, alreadyCaptured = groupActive)
-                else sync.acceptLan(client.call("state", sync.exportLan(includeFeatures).put("includeFeatures", includeFeatures)))
+    private fun meshAuthFor(peerId: String): LanProtocol.MeshAuth {
+        val identity = store.meshIdentity()
+        return object : LanProtocol.MeshAuth {
+            override val meshKey: String = identity.meshKey
+            override val localName: String = Build.MODEL
+            override fun onMeshAuthenticated(response: JSONObject) {
+                val token = response.optString("token")
+                val remoteId = response.optString("deviceId")
+                val remoteName = response.optString("name")
+                store.updatePeerAuth(
+                    peerId,
+                    token,
+                    remoteId,
+                    remoteName,
+                    response.optJSONArray("lanEndpoints"),
+                    response.optJSONObject("externalEndpoint"),
+                )
+                store.mergeMeshDirectory(
+                    response.optJSONObject("meshDirectory"),
+                    response.optJSONObject("meshRevoked"),
+                    store.connection(peerId).optString("deviceId"),
+                    remoteName,
+                )
+                report()
             }
-            if (clearPeerBackoff(peerId, allowFilePending = false)) {
-                clearStaleConnectionProblems(peerId)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (isConnectionFailure(e)) store.recordConnectionOffline(peerId, problem(e))
-            throw e
-        } finally { if (transport === client) transport = null }
-        if(group.optBoolean("joined") && !group.optBoolean("paused"))preferences.synchronize(includeUserData=false,captureFeedback=false,fetchResults=false)
+        }
     }
 
-    /** No scan, audio hashing, inference, feedback capture or model download; relays existing group learning events. */
+    private fun protocol(peerId: String = store.selectedPeerId(), tracked: Boolean = false) =
+        LanProtocol(store.connection(peerId), networkPolicy, endpointObserver(peerId), meshAuthFor(peerId)).also { if (tracked) transport = it }
+
+    private suspend fun exchangeUserData(includeFeatures: Boolean, targetPeerId: String = "") {
+        val meshState = groups.refresh()
+        if (meshState.optBoolean("paused")) return
+        val targets = store.syncEnabledPeers()
+            .map { it.getString("peerId") }
+            .filter { targetPeerId.isEmpty() || it == targetPeerId }
+        if (targets.isEmpty()) return
+
+        groups.prepareLocal()
+        var firstError: Exception? = null
+        var anySuccess = false
+        for (peerId in targets) {
+            if (targetPeerId.isEmpty() && !peerReady(peerId)) continue
+            val client = protocol(peerId, tracked = true)
+            try {
+                client.use {
+                    val caps = client.call("capabilities")
+                    LanProtocol.requirePairedCapabilities(caps)
+                    if (caps.optInt("meshSyncProtocol") >= 1) {
+                        groups.synchronizePeer(peerId, client, caps, alreadyCaptured = true)
+                    } else {
+                        sync.acceptLan(client.call("state", sync.exportLan(includeFeatures).put("includeFeatures", includeFeatures)))
+                    }
+                }
+                if (clearPeerBackoff(peerId, allowFilePending = false)) {
+                    clearStaleConnectionProblems(peerId)
+                }
+                runCatching { preferences.synchronizePeer(peerId, includeUserData = false, captureFeedback = false, fetchResults = false) }
+                anySuccess = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isConnectionFailure(e)) store.recordConnectionOffline(peerId, problem(e))
+                if (firstError == null) firstError = e
+            } finally {
+                if (transport === client) transport = null
+            }
+        }
+        if (!anySuccess && firstError != null) throw firstError
+    }
+
+    /** No scan, audio hashing, inference, feedback capture or model download; relays existing mesh data & learning events. */
     internal suspend fun syncBackgroundMetadata() = withContext(Dispatchers.IO) {
         gate.withLock {
-            if ((!store.read().has("connection") && !groups.refresh().optBoolean("joined")) || store.read().optBoolean("autoCancelled")) return@withLock
+            if (store.syncEnabledPeers().isEmpty() || store.read().optBoolean("autoCancelled")) return@withLock
             networkPolicy.requireAllowed()
             exchangeUserData(includeFeatures = false)
         }
@@ -436,24 +487,43 @@ class LanSyncService @Inject constructor(
             val id = sync.lanDeviceId()
             val connection = JSONObject().put("host", uri.host).put("port", uri.port).put("pin", uri.pin).put("deviceId", id)
             val client = LanProtocol(connection, networkPolicy); transport = client
-            val response = client.call("pair", JSONObject().put("invitation", uri.token).put("name", Build.MODEL))
+            val response = client.call("pair", JSONObject().put("invitation", uri.token).put("name", Build.MODEL).put("platform", "android"))
             client.close()
             require(response.optInt("protocol") == 4) { "Upgrade the PC for LAN protocol 4" }
-            connection.put("token", response.getString("token")).put("name", response.optString("name", uri.host))
+            val remoteName = response.optString("name", uri.host)
+            connection.put("token", response.getString("token"))
+                .put("name", remoteName)
+                .put("platform", "windows")
+                .put("source", "paired")
+                .put("authorized", true)
+                .put("syncEnabled", true)
+            response.optString("deviceId").takeIf { it.isNotEmpty() }?.let { connection.put("remoteDeviceId", it) }
             val lanEndpoints = LanProtocol.readLanEndpoints(response)
             if (lanEndpoints.isNotEmpty()) connection.put("lanEndpoints", LanProtocol.encodeEndpoints(lanEndpoints))
             LanProtocol.readEndpoint(response.optJSONObject("externalEndpoint"))?.let { ext ->
                 connection.put("externalEndpoint", JSONObject().put("host", ext.host).put("port", ext.port))
             }
-            store.addPeer(connection); report()
+            val peerId = store.addPeer(connection)
+            val meshId = response.optString("meshId")
+            val meshKey = response.optString("meshKey")
+            if (MeshTrust.isValidHex32(meshId) && MeshTrust.isValidHex64(meshKey)) {
+                store.adoptMeshKey(meshId, meshKey)
+            }
+            store.mergeMeshDirectory(
+                response.optJSONObject("meshDirectory"),
+                response.optJSONObject("meshRevoked"),
+                id,
+                remoteName,
+            )
+            report()
             automation.configure()
-            _status.value = LanStatus(text = context.getString(R.string.lan_paired_identity, connection.getString("name"), uri.endpoint))
+            _status.value = LanStatus(text = context.getString(R.string.lan_paired_identity, remoteName, uri.endpoint))
+            scope.launch(Dispatchers.IO) { runCatching { synchronizeMesh(peerId) } }
         }
     }
-    suspend fun joinGroup(peer: String=store.selectedPeerId()) {
-        groups.join(peer);automation.configure();syncBackgroundMetadata();report()
+    suspend fun synchronizeMesh(peerId: String = "") = withContext(Dispatchers.IO) {
+        gate.withLock { networkPolicy.requireAllowed(); exchangeUserData(false, targetPeerId = peerId); report() }
     }
-    suspend fun synchronizeGroup()=withContext(Dispatchers.IO) { gate.withLock { networkPolicy.requireAllowed();exchangeUserData(false);report() } }
     suspend fun roots(peerId: String = store.selectedPeerId()): List<JSONObject> = withContext(Dispatchers.IO) {
       try {
         protocol(peerId).use { client ->
@@ -494,27 +564,21 @@ class LanSyncService @Inject constructor(
             val previousMapping=store.mappings().firstOrNull { mappingPeer(it)==peerId && it.optString("rootId")==rootId }
             val unchanged=previousMapping!=null && previousMapping.optString("treeUri")==target.toString() && previousMapping.getJSONArray("selection").let { a -> List(a.length()) { a.getString(it) }.toSet()==selected }
             if(!unchanged && previousMapping!=null && fileDatabase.hasPendingTransactions(previousMapping.getString("key")))throw LanLocalDeferred("confirm_transactions_before_rebind")
-            val group=groups.refresh()
-            var collectionId=""
-            if(group.optBoolean("joined")) {
-                require(group.getString("peerId")==peerId) { "group_upstream_required" }
-                val definitions=group.optJSONArray("collections") ?: JSONArray()
-                collectionId=(0 until definitions.length()).map { definitions.getJSONObject(it) }.singleOrNull { it.optString("rootId")==rootId }?.getString("collectionId") ?: throw GroupSyncException("collection_unavailable")
-            }
+            val collectionId = root.optString("collectionId").ifEmpty { rootId }
             store.connection(peerId)
             context.contentResolver.takePersistableUriPermission(target, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
             val id = DocumentsContract.getTreeDocumentId(target)
             val path = SafPaths.fromTreeDocumentId(id) ?: error("Unsupported local storage")
             val parent = LibraryFolderEntity(treeUri = target.toString(), treeDocumentId = id, volumeName = path.volumeName, relativePath = path.relativePath,
                 displayName = root.getString("name"), addedAt = System.currentTimeMillis())
-            LanMappingTargets.requireSeparate(store.mappings(), rootId, path.volumeName, path.relativePath, peerId)
+            LanMappingTargets.requireSeparate(store.mappings(), rootId, path.volumeName, path.relativePath, peerId, collectionId)
             localBoundary(parent)
             library.registerSyncDestination(parent)
             val old = store.mappings().firstOrNull { LanMappingTargets.isCurrent(it) && mappingPeer(it) == peerId && it.getString("rootId") == rootId && it.optString("treeUri") == target.toString() && it.getJSONArray("selection").let { a -> List(a.length()) { a.getString(it) }.toSet()==selected } }
             val mapping = JSONObject().put("layoutVersion",LanMappingTargets.VERSION).put("rootId", rootId).put("name", root.getString("name")).put("selection", JSONArray(selected.toList().sorted()))
                 .put("treeUri", target.toString()).put("documentId", id).put("volume", path.volumeName).put("relative", path.relativePath)
                 .put("key", old?.getString("key") ?: java.util.UUID.randomUUID().toString()).put("enabled", true).put("peerId", peerId)
-            if(collectionId.isNotEmpty())mapping.put("collectionId",collectionId).put("groupId",group.getString("groupId"))
+                .put("collectionId", collectionId)
             old?.optString("directoryIdentity")?.takeIf { it.isNotEmpty() }?.let { mapping.put("directoryIdentity",it) }
             if(old?.optBoolean("stfolderInitialized")==true)mapping.put("stfolderInitialized",true)
             (old?.optString("direction")?.takeIf { it.isNotEmpty() } ?: previousMapping?.optString("direction")?.takeIf { it.isNotEmpty() })?.let { mapping.put("direction",it) }
@@ -574,7 +638,7 @@ class LanSyncService @Inject constructor(
         if (networkPolicy.waitingForWifi) { _status.update { it.copy(running=false,text=networkPolicy.waitingMessage()) };return }
         val stop=StopState();stopState=stop
         val requestedPeer=store.read().optString("manualPeerId")
-        val includeUserData=(reason=="manual" || store.read().optBoolean("manualPending")) && (requestedPeer.isEmpty() || requestedPeer==store.primaryPeerId())
+        val includeUserData=(reason=="manual" || store.read().optBoolean("manualPending"))
         fun stoppedText()=context.getString(when(stop.reason) { "background"->R.string.lan_background_waiting;"cancelled"->R.string.lan_cancelled;else->R.string.lan_interrupted })
         automation.begin(reason)
         // Status reporting is advisory. An offline PC must not delay the actual sync round
@@ -674,7 +738,7 @@ class LanSyncService @Inject constructor(
                     }
                     store.update { it.remove("manualPeerId");if(!includeUserData)it.remove("manualPending") }
                     if(includeUserData) {
-                        exchangeUserData(includeFeatures = true)
+                        exchangeUserData(includeFeatures = true, targetPeerId = requestedPeer)
                         try { preferences.synchronize(includeUserData=false) } catch(e: CancellationException) { throw e } catch(e: Exception) { problems += if(e is LanRemoteException) problem(e) else "Personal preference delta pending: peer offline or older protocol" }
                         store.update { it.remove("manualPending");it.remove("manualPeerId") }
                     }

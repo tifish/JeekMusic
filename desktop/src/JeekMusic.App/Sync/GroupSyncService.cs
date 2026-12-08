@@ -4,345 +4,698 @@ using JeekMusic.Core.Sync;
 
 namespace JeekMusic.Sync;
 
-/// <summary>One upstream per group. Business projection and protocol checkpoints share the library commit.</summary>
+/// <summary>
+/// Peer-to-peer mesh sync service (Syncthing-style):
+/// - No sync groups, no coordinator, no member roles: all synced machines share one unified dataset.
+/// - Pairing with any node automatically grants mesh trust/authorization for all other nodes in the mesh.
+/// - Each peer has an explicit local syncEnabled toggle so the user chooses which peers to sync with.
+/// </summary>
 public sealed partial class GroupSyncService
 {
     readonly AppServices app;
-    readonly GroupJournal journal;
+    readonly MeshJournal mesh;
     readonly LanPeerStore peers = new();
     readonly CancellationTokenSource lifetime = new();
-    readonly SemaphoreSlim network = new(1,1);
+    readonly SemaphoreSlim network = new(1, 1);
     readonly Lock frameGate = new();
     CancellationTokenSource? runningNetwork;
     SyncFeature? feature;
     DispatcherTimer? timer;
     JsonObject info = new();
-    volatile HashSet<string> members = new(StringComparer.Ordinal);
-    IReadOnlyDictionary<string,string> memberNames = new Dictionary<string,string>();
-    volatile bool active, coordinator, paused;
+    volatile bool active, paused;
     string lastError = "";
     long lastSuccess;
-    int projectedLibraryVersion=-1;
+    int projectedLibraryVersion = -1;
+
     public bool Active => active;
-    public bool Coordinator => coordinator;
+    public bool Coordinator => true; // Every peer is equal in the mesh.
+    public bool Paused => paused;
+    public string LocalDeviceId => feature?.DeviceId ?? "";
     public event Action? Changed;
+
     static string S(JsonNode? node) => node?.GetValue<string>() ?? "";
-    internal static long Integer(JsonObject value,string key,long minimum=0)
+    static long N(JsonNode? node) => SyncMerge.Number(node);
+
+    internal static long Integer(JsonObject value, string key, long minimum = 0)
     {
-        if(value[key] is not JsonValue node)throw new GroupSyncException("invalid_contract");
-        long number;if(node.TryGetValue<long>(out var wide))number=wide;else if(node.TryGetValue<int>(out var narrow))number=narrow;else throw new GroupSyncException("invalid_contract");
-        if(number<minimum || number>GroupSyncContract.MaxInteger)throw new GroupSyncException("invalid_contract");
+        if (value[key] is not JsonValue node) throw new GroupSyncException("invalid_contract");
+        long number;
+        if (node.TryGetValue<long>(out var wide)) number = wide;
+        else if (node.TryGetValue<int>(out var narrow)) number = narrow;
+        else throw new GroupSyncException("invalid_contract");
+        if (number < minimum || number > GroupSyncContract.MaxInteger) throw new GroupSyncException("invalid_contract");
         return number;
     }
+
     public GroupSyncService(AppServices app)
     {
-        this.app=app;
-        journal=new(new GroupSqlRows(app.Db),()=>DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        this.app = app;
+        mesh = new MeshJournal(new GroupSqlRows(app.Db), () => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         Refresh();
-        app.OnExit+=Stop;
+        app.OnExit += Stop;
     }
+
     internal void Bind(SyncFeature value)
     {
-        feature=value;
+        feature = value;
         feature.ApplyPendingGroupRules();
-        timer=new DispatcherTimer { Interval=TimeSpan.FromSeconds(30) };
-        timer.Tick+=async (_,_)=>await Synchronize();
+        EnsureMeshInitialized();
+        timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
+        timer.Tick += async (_, _) => await Synchronize(waitIfBusy: false);
         timer.Start();
-        if(active)_ = Task.Run(() => Synchronize());
+        if (peers.SyncEnabledPeerIds().Count > 0 && !paused)
+            _ = Task.Run(() => Synchronize(waitIfBusy: false));
     }
-    void Stop() { timer?.Stop();lifetime.Cancel(); }
+
+    void Stop()
+    {
+        timer?.Stop();
+        lifetime.Cancel();
+        runningNetwork?.Cancel();
+    }
+
+    void EnsureMeshInitialized()
+    {
+        if (feature is null) return;
+        lock (frameGate)
+        {
+            if (!mesh.Active)
+            {
+                app.Db.InTransaction(() => mesh.EnsureInitialized(feature.DeviceId));
+            }
+            Refresh();
+        }
+        UpdateSelfDirectoryEntry();
+    }
+
     void Refresh()
     {
-        var names=app.LanSync?.DeviceNames()??new Dictionary<string,string>();
-        lock(app.Db.Gate)
+        lock (app.Db.Gate)
         {
-            active=journal.Active;
-            info=active?journal.Info():new();
-            coordinator=active && S(info["role"])=="coordinator";
-            paused=app.Db.GetValue("group_paused")=="1";
-            var allowed=new HashSet<string>(StringComparer.Ordinal);
-            if(coordinator)
-            {
-                using var command=app.Db.Command("SELECT key FROM sync_group_row WHERE kind=$kind AND json_extract(value,'$.active')=1");
-                command.Parameters.AddWithValue("$kind","member:"+S(info["groupId"]));
-                using var reader=command.ExecuteReader();while(reader.Read())allowed.Add(reader.GetString(0));
-            }
-            members=allowed;
-            memberNames=names;
+            active = mesh.Active;
+            info = active ? mesh.Info() : new JsonObject();
+            paused = app.Db.GetValue("group_paused") == "1";
         }
     }
+
     // Called while LAN authorization is locked. Never acquire the database gate here.
-    internal void RequireGroupAccess(string actor,string? operation)
+    internal void RequireGroupAccess(string actor, string? operation)
     {
-        if(!active || operation=="capabilities")return;
-        if(operation=="state")throw new GroupSyncException("upgrade_required");
-        if(!coordinator)throw new GroupSyncException("not_coordinator");
-        if(paused && (operation?.StartsWith("group_",StringComparison.Ordinal)==true && operation!="group_info" || operation=="preference_delta"))throw new GroupSyncException("group_paused");
-        if(paused && operation is "file_open" or "file_delta_commit" or "file_begin" or "file_chunk" or "file_finish" or "file_delete" or "file_ack" or "file_reuse_audio" or "preference_training_start")throw new GroupSyncException("group_paused");
-        if(operation is "group_info" or "group_join" or "group_recover")return;
-        if(!members.Contains(actor))throw new GroupSyncException("member_not_active");
+        if (operation == "capabilities") return;
+        if (paused && (operation?.StartsWith("mesh_", StringComparison.Ordinal) == true
+            || operation is "preference_delta" or "file_open" or "file_delta_commit" or "file_begin" or "file_chunk" or "file_finish" or "file_delete" or "file_ack" or "file_reuse_audio" or "preference_training_start"))
+        {
+            throw new GroupSyncException("sync_paused");
+        }
     }
+
     public JsonObject Status()
     {
-        lock(app.Db.Gate)
+        var (meshId, _, _) = peers.MeshIdentity();
+        var (directory, revoked) = peers.MeshDirectorySnapshot();
+        var peerList = peers.List();
+        var enabledCount = peerList.OfType<JsonObject>().Count(p => p["syncEnabled"]?.GetValue<bool>() == true);
+        lock (app.Db.Gate)
         {
-            var result=active?journal.Info():new JsonObject { ["joined"]=false };
-            result["joined"]=active;result["paused"]=paused;result["lastError"]=lastError;result["lastSuccess"]=lastSuccess;
-            if(coordinator)
-            {
-                using var cmd=app.Db.Command("SELECT key,value FROM sync_group_row WHERE kind=$kind ORDER BY key");
-                cmd.Parameters.AddWithValue("$kind","member:"+S(info["groupId"]));
-                using var reader=cmd.ExecuteReader();var array=new JsonArray();
-                while(reader.Read()) { var item=JsonNode.Parse(reader.GetString(1))!.AsObject();var actor=reader.GetString(0);item["actorId"]=actor;item["name"]=memberNames.GetValueOrDefault(actor,actor==S(info["actorId"])?Environment.MachineName:actor);array.Add((JsonNode)item); }
-                result["memberDetails"]=array;
-            }
+            var result = active ? mesh.Info() : new JsonObject { ["deviceId"] = feature?.DeviceId ?? "" };
+            result["mode"] = "mesh";
+            result["joined"] = active;
+            result["meshId"] = meshId;
+            result["paused"] = paused;
+            result["lastError"] = lastError;
+            result["lastSuccess"] = lastSuccess;
+            result["peerCount"] = peerList.Count;
+            result["syncEnabledPeerCount"] = enabledCount;
+            result["knownDirectoryCount"] = directory.Count;
+            result["revokedCount"] = revoked.Count;
+            result["peers"] = peerList;
             return result;
         }
     }
+
     void NotifyChanged()
     {
-        if(Dispatcher.UIThread.CheckAccess())Changed?.Invoke();
-        else Dispatcher.UIThread.Post(()=>Changed?.Invoke());
+        if (Dispatcher.UIThread.CheckAccess()) Changed?.Invoke();
+        else Dispatcher.UIThread.Post(() => Changed?.Invoke());
     }
-    T Frame<T>(Func<T> operation,Action<Action>? authorization=null,SyncFeature.GroupContext? initialContext=null,SyncFeature.GroupContext? resultingContext=null,bool captureLocal=true)
+
+    T Frame<T>(Func<T> operation, Action<Action>? authorization = null, SyncFeature.GroupContext? initialContext = null, SyncFeature.GroupContext? resultingContext = null, bool captureLocal = true, bool applyPending = true)
     {
-        var bridge=feature??throw new GroupSyncException("sync_not_ready");
-        if(captureLocal && Dispatcher.UIThread.CheckAccess())bridge.ApplyPendingGroupRules();
-        T result=default!;bool changed=false;
-        lock(frameGate)
+        var bridge = feature ?? throw new GroupSyncException("sync_not_ready");
+        if (captureLocal && Dispatcher.UIThread.CheckAccess()) bridge.ApplyPendingGroupRules();
+        T result = default!;
+        bool changed = false;
+        lock (frameGate)
         {
-            if(!captureLocal)
+            if (!captureLocal && !applyPending)
             {
-                void CommitFast()=>app.Db.InTransaction(()=> { result=operation(); });
-                if(authorization is null)CommitFast();else authorization(CommitFast);
+                void CommitFast() => app.Db.InTransaction(() =>
+                {
+                    if (!mesh.Active) mesh.EnsureInitialized(bridge.DeviceId);
+                    result = operation();
+                });
+                if (authorization is null) CommitFast(); else authorization(CommitFast);
+                Refresh();
                 return result;
             }
-            var context=initialContext??bridge.PrepareGroupContext(Bindings());
-            var libraryVersion=app.Library.Snapshot.Version;
-            void Commit()=>app.Db.InTransaction(()=>
+            var context = initialContext ?? bridge.PrepareGroupContext(Bindings());
+            var libraryVersion = app.Library.Snapshot.Version;
+            void Commit() => app.Db.InTransaction(() =>
             {
-                var existed=journal.Active;
-                Dictionary<string,GroupSeed>? projection=null;
-                if(journal.Active)
+                var existed = mesh.Active;
+                if (!existed) mesh.EnsureInitialized(bridge.DeviceId);
+                Dictionary<string, GroupSeed>? projection = null;
+                if (captureLocal)
                 {
-                    changed=bridge.NormalizeGroupLocal(context);
-                    projection=bridge.GroupProjection(context);
-                    journal.Capture(projection);
+                    if (existed)
+                    {
+                        changed = bridge.NormalizeGroupLocal(context);
+                        projection = bridge.GroupProjection(context);
+                        mesh.Capture(projection);
+                    }
                 }
-                result=operation();
-                if(!journal.Active)return;
-                if(resultingContext is not null) { context=resultingContext;projection=null; }
-                if(!existed)
+                result = operation();
+                if (resultingContext is not null) { context = resultingContext; projection = null; }
+                if (!existed && captureLocal)
                 {
-                    projection=bridge.GroupProjection(context);
-                    journal.Capture(projection);
+                    projection = bridge.GroupProjection(context);
+                    mesh.Capture(projection);
                 }
-                if(projectedLibraryVersion!=libraryVersion)
-                    journal.ReapplyCaches(projection,key=>GroupUserData.TryParseCacheKey(key) is { } parsed && context.Match(parsed.Reference) is not null);
-                while(true)
+                if (captureLocal && projectedLibraryVersion != libraryVersion)
+                    mesh.ReapplyCaches(projection, key => GroupUserData.TryParseCacheKey(key) is { } parsed && context.Match(parsed.Reference) is not null);
+                while (applyPending)
                 {
-                    var apply=journal.PendingApply();if(apply.Count==0)break;
-                    bridge.ApplyGroupRegisters(context,apply);
-                    journal.Projected(bridge.GroupProjectionForKeys(context,apply),apply);changed=true;
+                    var apply = mesh.PendingApply();
+                    if (apply.Count == 0) break;
+                    bridge.ApplyGroupRegisters(context, apply);
+                    mesh.Projected(bridge.GroupProjectionForKeys(context, apply), apply);
+                    changed = true;
                 }
-                var current=journal.Info();
-                if(S(current["role"])=="coordinator")journal.Acknowledge(S(current["actorId"]),Integer(current,"generation",1),Integer(current,"head"));
             });
-            if(authorization is null)Commit();else authorization(Commit);
-            projectedLibraryVersion=libraryVersion;
+            if (authorization is null) Commit(); else authorization(Commit);
+            if (captureLocal) projectedLibraryVersion = libraryVersion;
             Refresh();
         }
         bridge.ApplyPendingGroupRules();
-        if(changed)bridge.GroupProjectionChanged();
-        NotifyChanged();return result;
+        if (changed) bridge.GroupProjectionChanged();
+        NotifyChanged();
+        return result;
     }
-    internal IReadOnlyDictionary<string,string> Bindings()
+
+    internal IReadOnlyDictionary<string, string> Bindings()
     {
-        var text=app.Db.GetValue("group_collection_bindings");
-        return text is null?new Dictionary<string,string>():JsonNode.Parse(text)!.AsObject().ToDictionary(p=>p.Key,p=>S(p.Value));
+        var text = app.Db.GetValue("group_collection_bindings");
+        return text is null ? new Dictionary<string, string>() : JsonNode.Parse(text)!.AsObject().ToDictionary(p => p.Key, p => S(p.Value));
     }
-    public JsonObject Create()
+
+    public void CaptureLocal()
     {
-        return Frame(()=>
+        if (feature is null) return;
+        Frame(() => true);
+    }
+
+    public JsonObject Pause(bool value) => Frame(() =>
+    {
+        app.Db.SetValue("group_paused", value ? "1" : "0");
+        if (value) runningNetwork?.Cancel();
+        return new JsonObject { ["paused"] = value };
+    }, captureLocal: false, applyPending: false);
+
+    internal JsonObject BuildSelfDirectoryEntry()
+    {
+        var deviceId = feature?.DeviceId ?? "";
+        var (lanEndpoints, externalEndpoint) = app.LanSync?.AdvertisedEndpoints() ?? (new JsonArray(), null);
+        if (lanEndpoints.Count == 0 && externalEndpoint is null && app.LanSync is { Port: > 0 } listening)
         {
-            journal.Create(Guid.NewGuid().ToString("N"),feature!.DeviceId,Guid.NewGuid().ToString("N"));
-            app.Db.SetValue("legacy_directory_sync","0");
-            return journal.Info();
-        });
-    }
-    public void CaptureLocal() { if(active)Frame(()=>true); }
-    public JsonObject Pause(bool value) => Frame(()=> { app.Db.SetValue("group_paused",value?"1":"0");if(value)runningNetwork?.Cancel();return new JsonObject { ["paused"]=value }; });
-    public JsonObject RemoveMember(string actor) => Frame(()=> { journal.RemoveMember(actor);return journal.Info(); });
-    public JsonObject AllowRecovery(string actor)=>Frame(()=> { journal.AllowRecovery(actor);return journal.Info(); });
-    public JsonObject Compact()=>Frame(()=>new JsonObject { ["compactedThrough"]=journal.Compact() });
-    internal void Revoke(string actor)
-    {
-        if(!coordinator || !members.Contains(actor))return;
-        var copy=new HashSet<string>(members,StringComparer.Ordinal);copy.Remove(actor);members=copy;
-        _ = Task.Run(()=> { if(coordinator && !lifetime.IsCancellationRequested)RemoveMember(actor); });
-    }
-    public JsonArray Peers()=>peers.List();
-    public async Task<JsonObject> Pair(string invitation,CancellationToken cancellation=default)
-    {
-        var parsed=LanPeerStore.Invitation(invitation,feature?.DeviceId??throw new GroupSyncException("sync_not_ready"));
-        await using var client=new LanPeerClient(parsed.Connection);
-        var response=await client.Call("pair",new() { ["invitation"]=parsed.Invitation,["name"]=Environment.MachineName },cancellation);
-        var token=S(response["token"]);if(token.Length!=64 || token.Any(c=>!char.IsAsciiHexDigit(c)))throw new GroupSyncException("invalid_contract");
-        parsed.Connection["token"]=token;parsed.Connection["name"]=S(response["name"]);
-        var peer=peers.SavePaired(parsed.Connection);
-        return new() { ["peerId"]=peer,["name"]=S(response["name"]) };
-    }
-    public void Forget(string peer)
-    {
-        if(active && S(info["peerId"])==peer)throw new GroupSyncException("active_group_peer");
-        peers.Forget(peer);
-    }
-    public async Task<JsonObject> Join(string peer,CancellationToken cancellation=default)
-    {
-        if(active)throw new GroupSyncException("group_already_joined");
-        var connection=peers.Connection(peer);
-        var incarnation=S(connection["pendingGroupIncarnation"]);
-        if(incarnation.Length==0) { incarnation=Guid.NewGuid().ToString("N");connection["pendingGroupIncarnation"]=incarnation;peers.Save(peer,connection); }
-        await using var client=new LanPeerClient(connection);
-        var server=await client.Call("group_join",new() { ["syncGroupProtocol"]=1,["incarnation"]=incarnation },cancellation);
-        return await Task.Run(()=>Frame(()=>
-        {
-            journal.JoinClient(server,feature!.DeviceId,incarnation,peer);
-            ReceiveCollections(server);
-            app.Db.SetValue("legacy_directory_sync","0");
-            return journal.Info();
-        }),cancellation);
-    }
-    public async Task<JsonObject> Recover(CancellationToken cancellation=default)
-    {
-        if(!active || coordinator)throw new GroupSyncException("not_member_replica");
-        await Task.Run(CaptureLocal,cancellation);
-        var local=Status();var peer=S(local["peerId"]);var connection=peers.Connection(peer);
-        var incarnation=S(connection["pendingRecoveryIncarnation"]);
-        if(incarnation.Length==0) { incarnation=Guid.NewGuid().ToString("N");connection["pendingRecoveryIncarnation"]=incarnation;peers.Save(peer,connection); }
-        await using var client=new LanPeerClient(connection);
-        var remote=await client.Call("group_recover",new() { ["syncGroupProtocol"]=1,["groupId"]=S(local["groupId"]),["incarnation"]=incarnation },cancellation);
-        var result=await Task.Run(()=>Frame(()=> { journal.RecoverClient(remote,incarnation);return journal.Info(); }),cancellation);
-        connection.Remove("pendingRecoveryIncarnation");peers.Save(peer,connection);return result;
-    }
-    internal JsonObject Handle(string operation,string actor,JsonObject request,Action<Action> authorization)
-    {
-        if(Integer(request,"syncGroupProtocol",1)!=1)throw new GroupSyncException("upgrade_required");
-        if(!coordinator)throw new GroupSyncException("not_coordinator");
-        JsonObject? aliases=null;
-        if(operation is "group_join" or "group_recover" or "group_info")
-        {
-            var bindings=Bindings();aliases=new JsonObject();
-            foreach(var root in app.LanSync.Diagnostics()["roots"]!.AsArray().OfType<JsonObject>())
-                if(root["revoked"]?.GetValue<bool>()!=true && root["rootId"] is { } id)aliases[id.ToString()]=bindings.GetValueOrDefault(id.ToString(),id.ToString());
+            lanEndpoints.Add((JsonNode)new JsonObject { ["host"] = listening.BindAddress, ["port"] = listening.Port });
         }
-        JsonObject Describe(JsonObject value) { value["rootAliases"]=aliases!.DeepClone();value["collections"]=CollectionDefinitions();return value; }
-        var needsLocalCapture = operation is not ("group_snapshot_rows" or "group_ack") &&
-            !(operation == "group_pull" && request.ContainsKey("through"));
-        return Frame(()=>
+        var pin = app.LanSync is { Port: > 0 } lan ? lan.Fingerprint : (app.LanSync?.TryExistingFingerprint() ?? "");
+        var entry = new JsonObject
         {
-            if(operation=="group_join")return Describe(journal.JoinMember(actor,S(request["incarnation"])));
-            if(operation=="group_recover")
-            {
-                if(S(request["groupId"])!=S(journal.Info()["groupId"]))throw new GroupSyncException("group_mismatch");
-                return Describe(journal.RecoverMember(actor,S(request["incarnation"])));
-            }
-            journal.RequireMember(actor,S(request["incarnation"]));
-            return operation switch
-            {
-                "group_info"=>Describe(journal.Info()),
-                "group_push"=>journal.Push(actor,S(request["incarnation"]),(request["mutations"] as JsonArray??throw new GroupSyncException("invalid_contract")).Select(n=>GroupSyncContract.ReadMutation(n as JsonObject??throw new GroupSyncException("invalid_contract"))).ToArray()),
-                "group_pull"=>journal.Pull(S(request["groupId"]),Integer(request,"generation",1),Integer(request,"cursor"),request.ContainsKey("through")?Integer(request,"through"):null),
-                "group_snapshot"=>journal.Snapshot(actor,S(request["snapshotId"])),
-                "group_snapshot_rows"=>journal.SnapshotPage(actor,S(request["snapshotId"]),Integer(request,"after")),
-                "group_ack"=>Acknowledge(),
-                _=>throw new GroupSyncException("unsupported_group_operation")
-            };
-            JsonObject Acknowledge() { journal.Acknowledge(actor,Integer(request,"generation",1),Integer(request,"cursor"));return journal.Info(); }
-        },authorization,captureLocal:needsLocalCapture);
+            ["deviceId"] = deviceId,
+            ["name"] = Environment.MachineName,
+            ["platform"] = "windows",
+            ["pin"] = pin,
+            ["lanEndpoints"] = lanEndpoints,
+            ["updatedAt"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+        };
+        if (externalEndpoint is not null) entry["externalEndpoint"] = externalEndpoint;
+        return entry;
     }
-    public async Task<JsonObject> Synchronize(CancellationToken cancellation=default)
+
+    internal void UpdateSelfDirectoryEntry()
     {
-        if(!active || paused)return Status();
-        if(!await network.WaitAsync(0,cancellation))return Status();
-        using var linked=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token,cancellation);
-        runningNetwork=linked;
+        if (feature is null) return;
+        var entry = BuildSelfDirectoryEntry();
+        if (MeshTrust.IsValidDeviceId(S(entry["deviceId"])))
+            peers.UpsertDirectoryEntry(entry);
+    }
+
+    internal bool VerifyMeshAuth(string nonce, string clientDeviceId, string serverPin, string proof)
+    {
+        if (peers.IsRevoked(clientDeviceId)) return false;
+        var (_, _, allKeys) = peers.MeshIdentity();
+        return MeshTrust.VerifyAuthProof(allKeys, nonce, clientDeviceId, serverPin, proof);
+    }
+
+    internal bool IsRevoked(string deviceId) => peers.IsRevoked(deviceId);
+
+    internal void RecordRevocation(string deviceId)
+    {
+        peers.RecordRevocation(deviceId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        NotifyChanged();
+    }
+
+    internal void ClearRevocation(string deviceId) => peers.ClearRevocation(deviceId);
+
+    internal JsonObject BuildMeshPairingBundle(bool includeKey)
+    {
+        UpdateSelfDirectoryEntry();
+        var (meshId, meshKey, _) = peers.MeshIdentity();
+        var (directory, revoked) = peers.MeshDirectorySnapshot();
+        var bundle = new JsonObject
+        {
+            ["meshId"] = meshId,
+            ["meshDirectory"] = directory,
+            ["meshRevoked"] = revoked,
+        };
+        if (includeKey) bundle["meshKey"] = meshKey;
+        return bundle;
+    }
+
+    static JsonObject? ParseEndpointString(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var idx = text.LastIndexOf(':');
+        if (idx <= 0 || idx >= text.Length - 1) return null;
+        var host = text[..idx].Trim();
+        if (!int.TryParse(text[(idx + 1)..], out var port) || port is < 1 or > 65535 || host.Length > 253) return null;
+        return new JsonObject { ["host"] = host, ["port"] = port };
+    }
+
+    internal void OnPeerAuthenticatedInbound(
+        string remoteDeviceId,
+        string name,
+        string platform,
+        string? remotePin,
+        string? remoteEndpoint,
+        bool defaultSyncEnabled,
+        string source)
+    {
+        if (!MeshTrust.IsValidDeviceId(remoteDeviceId)) return;
+        var lan = new JsonArray();
+        if (ParseEndpointString(remoteEndpoint) is { } ep) lan.Add((JsonNode)ep);
+        var entry = new JsonObject
+        {
+            ["deviceId"] = remoteDeviceId,
+            ["name"] = string.IsNullOrWhiteSpace(name) ? remoteDeviceId[..Math.Min(8, remoteDeviceId.Length)] : name,
+            ["platform"] = platform is "windows" or "android" ? platform : "windows",
+            ["pin"] = MeshTrust.IsValidHex64(remotePin) ? remotePin : "",
+            ["lanEndpoints"] = lan,
+            ["updatedAt"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+        };
+        peers.UpsertDirectoryEntry(entry);
+        var localId = feature?.DeviceId ?? "";
+        var localPin = app.LanSync?.TryExistingFingerprint() ?? "";
+        if (MeshTrust.IsValidHex64(remotePin)
+            && !string.Equals(remotePin, localPin, StringComparison.OrdinalIgnoreCase)
+            && lan.Count > 0
+            && localId.Length > 0)
+        {
+            peers.UpsertConnectablePeer(entry, localId, defaultSyncEnabled, source, "");
+        }
+        NotifyChanged();
+    }
+
+    internal LanPeerClient CreatePeerClient(string peerId)
+    {
+        var connection = peers.Connection(peerId);
+        return CreatePeerClient(peerId, connection);
+    }
+
+    internal LanPeerClient CreatePeerClient(string peerId, JsonObject connection)
+    {
+        var (_, meshKey, _) = peers.MeshIdentity();
+        var localPin = app.LanSync is { Port: > 0 } lan ? lan.Fingerprint : (app.LanSync?.TryExistingFingerprint() ?? "");
+        var localEndpoint = app.LanSync?.PrimaryEndpointString();
+        var auth = new MeshClientAuth(
+            MeshKey: meshKey,
+            LocalName: Environment.MachineName,
+            LocalPin: localPin,
+            LocalEndpoint: localEndpoint,
+            OnMeshAuthenticated: (response, host, port) =>
+            {
+                var remoteId = S(response["deviceId"]);
+                var remoteName = S(response["name"]);
+                var token = S(response["token"]);
+                peers.UpdatePeerCredentials(
+                    peerId,
+                    token,
+                    remoteId,
+                    remoteName,
+                    host,
+                    port,
+                    response["lanEndpoints"] as JsonArray,
+                    response["externalEndpoint"] as JsonObject);
+                ApplyRemoteDirectory(response["meshDirectory"] as JsonObject, response["meshRevoked"] as JsonObject, remoteName);
+                NotifyChanged();
+            });
+        return new LanPeerClient(connection, auth);
+    }
+
+    void ApplyRemoteDirectory(JsonObject? remoteDir, JsonObject? remoteRevoked, string introducerName)
+    {
+        if (remoteDir is null && remoteRevoked is null) return;
+        var localId = feature?.DeviceId ?? "";
+        var localPin = app.LanSync?.TryExistingFingerprint() ?? "";
+        var newlyRevoked = peers.MergeMeshDirectory(remoteDir, remoteRevoked, localId, introducerName, localPin);
+        foreach (var revokedId in newlyRevoked)
+            app.LanSync?.RevokeLocalOnly(revokedId);
+    }
+
+    public JsonArray Peers() => peers.List();
+
+    public JsonObject SetPeerSyncEnabled(string peerId, bool enabled)
+    {
+        peers.SetSyncEnabled(peerId, enabled);
+        NotifyChanged();
+        if (enabled && !paused) _ = Task.Run(() => Synchronize(peerId, waitIfBusy: false));
+        return peers.List().OfType<JsonObject>().Single(p => S(p["peerId"]) == peerId).DeepClone().AsObject();
+    }
+
+    public async Task<JsonObject> Pair(string invitation, CancellationToken cancellation = default)
+    {
+        var localId = feature?.DeviceId ?? throw new GroupSyncException("sync_not_ready");
+        EnsureMeshInitialized();
+        var parsed = LanPeerStore.Invitation(invitation, localId);
+        var pairArgs = new JsonObject
+        {
+            ["invitation"] = parsed.Invitation,
+            ["name"] = Environment.MachineName,
+            ["platform"] = "windows",
+        };
+        var localPin = app.LanSync is { Port: > 0 } lan ? lan.Fingerprint : (app.LanSync?.TryExistingFingerprint() ?? "");
+        if (MeshTrust.IsValidHex64(localPin)) pairArgs["pin"] = localPin;
+        if (app.LanSync?.PrimaryEndpointString() is { Length: > 0 } ep) pairArgs["endpoint"] = ep;
+
+        await using var client = new LanPeerClient(parsed.Connection);
+        var response = await client.Call("pair", pairArgs, cancellation);
+        var token = S(response["token"]);
+        if (!MeshTrust.IsValidHex64(token)) throw new GroupSyncException("invalid_contract");
+
+        var remoteId = S(response["deviceId"]);
+        var remoteName = S(response["name"]);
+        parsed.Connection["token"] = token;
+        parsed.Connection["name"] = remoteName;
+        parsed.Connection["platform"] = "windows";
+        if (remoteId.Length > 0) parsed.Connection["remoteDeviceId"] = remoteId;
+        if (response["lanEndpoints"] is JsonArray lanEndpoints && lanEndpoints.Count > 0)
+            parsed.Connection["lanEndpoints"] = lanEndpoints.DeepClone();
+        if (response["externalEndpoint"] is JsonObject ext && MeshTrust.IsValidEndpoint(ext))
+            parsed.Connection["externalEndpoint"] = ext.DeepClone();
+
+        var peerId = peers.SavePaired(parsed.Connection);
+        if (MeshTrust.IsValidHex32(S(response["meshId"])) && MeshTrust.IsValidHex64(S(response["meshKey"])))
+            peers.AdoptMeshKey(S(response["meshId"]), S(response["meshKey"]));
+        UpdateSelfDirectoryEntry();
+        if (remoteId.Length > 0)
+        {
+            var remoteEndpoints = parsed.Connection["lanEndpoints"] is JsonArray existingLan && existingLan.Count > 0
+                ? existingLan.DeepClone().AsArray()
+                : new JsonArray(new JsonObject { ["host"] = parsed.Connection["host"]!.DeepClone(), ["port"] = parsed.Connection["port"]!.DeepClone() });
+            var remoteEntry = new JsonObject
+            {
+                ["deviceId"] = remoteId,
+                ["name"] = remoteName,
+                ["platform"] = "windows",
+                ["pin"] = parsed.Connection["pin"]!.DeepClone(),
+                ["lanEndpoints"] = remoteEndpoints,
+                ["updatedAt"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            };
+            if (parsed.Connection["externalEndpoint"] is JsonObject remoteExt)
+                remoteEntry["externalEndpoint"] = remoteExt.DeepClone();
+            peers.UpsertDirectoryEntry(remoteEntry);
+        }
+        ApplyRemoteDirectory(response["meshDirectory"] as JsonObject, response["meshRevoked"] as JsonObject, remoteName);
+        NotifyChanged();
+
+        // Kick off an immediate peer sync (gossip + personal data + roots discovery).
+        if (!paused) _ = Task.Run(() => Synchronize(peerId, waitIfBusy: false));
+        return new JsonObject
+        {
+            ["peerId"] = peerId,
+            ["remoteDeviceId"] = remoteId,
+            ["name"] = remoteName,
+            ["syncEnabled"] = true,
+            ["meshPeerCount"] = peers.List().Count,
+        };
+    }
+
+    public void Forget(string peerId)
+    {
+        peers.Forget(peerId);
+        RemoveCachedPeerRoots(peerId);
+        NotifyChanged();
+    }
+
+    internal JsonObject HandleMesh(string operation, string actor, JsonObject request, Action<Action> authorization)
+    {
+        if (Integer(request, "meshSyncProtocol", 1) != 1) throw new GroupSyncException("upgrade_required");
+        if (operation == "mesh_gossip")
+        {
+            var remoteName = app.LanSync?.DeviceNames().GetValueOrDefault(actor, actor) ?? actor;
+            if (request["self"] is JsonObject selfObj)
+            {
+                selfObj["deviceId"] = actor;
+                var wrapper = new JsonObject { [actor] = selfObj.DeepClone() };
+                ApplyRemoteDirectory(wrapper, null, remoteName);
+            }
+            ApplyRemoteDirectory(request["directory"] as JsonObject, request["revoked"] as JsonObject, remoteName);
+            UpdateSelfDirectoryEntry();
+            var (meshId, _, _) = peers.MeshIdentity();
+            var (directory, revoked) = peers.MeshDirectorySnapshot();
+            NotifyChanged();
+            return new JsonObject
+            {
+                ["meshSyncProtocol"] = 1,
+                ["meshId"] = meshId,
+                ["deviceId"] = feature?.DeviceId ?? "",
+                ["directory"] = directory,
+                ["revoked"] = revoked,
+            };
+        }
+
+        if (operation == "mesh_pull")
+        {
+            var afterSeq = Integer(request, "afterSeq", 0);
+            var limit = request.ContainsKey("limit") ? (int)Integer(request, "limit", 1) : MeshJournal.PageSize;
+            // Only re-capture local library changes on the first page (afterSeq == 0) or initial pull;
+            // subsequent pages read directly from the SQLite cursor index without rescanning the library.
+            var needsCapture = afterSeq == 0 || request["refresh"]?.GetValue<bool>() == true;
+            return Frame(() => mesh.PullPage(afterSeq, limit), authorization, captureLocal: needsCapture, applyPending: false);
+        }
+
+        if (operation == "mesh_push")
+        {
+            var list = (request["mutations"] as JsonArray ?? throw new GroupSyncException("invalid_contract"))
+                .Select(n => GroupSyncContract.ReadMutation(n as JsonObject ?? throw new GroupSyncException("invalid_contract")))
+                .ToArray();
+            return Frame(() => mesh.MergeIncoming(list), authorization, captureLocal: false, applyPending: true);
+        }
+
+        throw new GroupSyncException("unsupported_mesh_operation");
+    }
+
+    public async Task<JsonObject> Synchronize(string? onlyPeerId = null, CancellationToken cancellation = default, bool waitIfBusy = true)
+    {
+        if (feature is null || paused) return Status();
+        EnsureMeshInitialized();
+        var targets = onlyPeerId is not null
+            ? new[] { onlyPeerId }
+            : peers.SyncEnabledPeerIds().ToArray();
+        if (targets.Length == 0) return Status();
+        if (waitIfBusy) await network.WaitAsync(cancellation);
+        else if (!await network.WaitAsync(0, cancellation)) return Status();
+
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, cancellation);
+        runningNetwork = linked;
         try
         {
-            await Task.Run(CaptureLocal,linked.Token);
-            if(coordinator)return Status();
-            var local=Status();
-            await using var client=new LanPeerClient(peers.Connection(S(local["peerId"])));
-            JsonObject Args()=>new() { ["syncGroupProtocol"]=1,["incarnation"]=S(local["incarnation"]),["groupId"]=S(local["groupId"]) };
-            async Task<JsonObject> Call(string operation,JsonObject? extra=null)
+            await Task.Run(CaptureLocal, linked.Token);
+            UpdateSelfDirectoryEntry();
+            string? firstError = null;
+            bool anySuccess = false;
+            foreach (var peerId in targets)
             {
-                var arguments=Args();if(extra is not null)foreach(var pair in extra)arguments[pair.Key]=pair.Value?.DeepClone();
-                return await client.Call(operation,arguments,linked.Token);
-            }
-            var remote=await Call("group_info");
-            if(S(remote["groupId"])!=S(local["groupId"]) || S(remote["coordinatorDeviceId"])!=S(local["coordinatorDeviceId"]))throw new GroupSyncException("group_mismatch");
-            await Task.Run(()=>Frame(()=> { journal.ResetGeneration(Integer(remote,"generation",1));ReceiveCollections(remote);return true; }),linked.Token);
-            for(int batch=0;batch<100;batch++)
-            {
-                var outbox=await Task.Run(()=> { lock(app.Db.Gate)return journal.Outbox(); },linked.Token);
-                if(outbox.Count==0)break;
-                var response=await Call("group_push",new() { ["mutations"]=new JsonArray(outbox.Select(m=>(JsonNode)GroupSyncContract.WriteMutation(m)).ToArray()) });
-                await Task.Run(()=>Frame(()=> { journal.AcceptReceipts(response["receipts"]!.AsArray());return true; }),linked.Token);
-            }
-            var progress=await Task.Run(()=> { lock(app.Db.Gate)return journal.SnapshotProgress(); },linked.Token);
-            if(progress["required"]!.GetValue<bool>())
-            {
-                // A fresh fixed snapshot also recovers an expired page lease without discarding the outbox.
-                await Task.Run(()=>Frame(()=> { journal.RestartSnapshot();return true; }),linked.Token);
-                var snapshot=Guid.NewGuid().ToString("N");
-                var page=await Call("group_snapshot",new() { ["snapshotId"]=snapshot });
-                while(true)
+                linked.Token.ThrowIfCancellationRequested();
+                try
                 {
-                    await Task.Run(()=>Frame(()=> { journal.ReceiveSnapshot(page);return true; }),linked.Token);
-                    if(!page["hasMore"]!.GetValue<bool>())break;
-                    page=await Call("group_snapshot_rows",new() { ["snapshotId"]=snapshot,["after"]=Integer(page,"next") });
+                    await SynchronizeSinglePeer(peerId, linked.Token);
+                    peers.UpdatePeerOutcome(peerId, "", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                    anySuccess = true;
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception e) when (e is IOException or ArgumentException or System.Net.Sockets.SocketException)
+                {
+                    var code = e is LanPeerException pe ? pe.Code : e is GroupSyncException ge ? ge.Code : "connection_failed";
+                    peers.UpdatePeerOutcome(peerId, code, null);
+                    firstError ??= code;
                 }
             }
-            long? through=null;
-            for(int batch=0;batch<100;batch++)
-            {
-                local=Status();
-                var args=new JsonObject { ["generation"]=Integer(local,"generation",1),["cursor"]=Integer(local,"cursor") };
-                if(through is not null)args["through"]=through.Value;
-                JsonObject page;
-                try { page=await Call("group_pull",args); }
-                catch(LanPeerException e) when(e.Code=="reset_required")
-                {
-                    await Task.Run(()=>Frame(()=> { journal.RestartSnapshot();return true; }),linked.Token);throw;
-                }
-                through=Integer(page,"head");
-                await Task.Run(()=>Frame(()=> { journal.Receive(page);return true; }),linked.Token);
-                if(!page["hasMore"]!.GetValue<bool>())break;
-            }
-            local=Status();
-            await Call("group_ack",new() { ["generation"]=Integer(local,"generation",1),["cursor"]=Integer(local,"cursor") });
-            await SynchronizeLearning(client,S(local["peerId"]),linked.Token);
-            lastError="";lastSuccess=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            if (anySuccess) lastSuccess = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            lastError = firstError ?? "";
         }
-        catch(Exception e) when(e is IOException or ArgumentException or OperationCanceledException or System.Net.Sockets.SocketException)
+        catch (OperationCanceledException)
         {
-            lastError=e is LanPeerException peer?peer.Code:e is GroupSyncException group?group.Code:e is OperationCanceledException?"cancelled":"connection_failed";
+            lastError = "cancelled";
         }
-        finally { runningNetwork=null;network.Release(); }
-        NotifyChanged();return Status();
+        finally
+        {
+            runningNetwork = null;
+            network.Release();
+        }
+        NotifyChanged();
+        return Status();
     }
-    async Task SynchronizeLearning(LanPeerClient client,string peerId,CancellationToken cancellation)
+
+    async Task SynchronizeSinglePeer(string peerId, CancellationToken cancellation)
     {
-        var service=app.Preferences;var store=service.Store;var peer="group:"+peerId;
-        var upload=long.TryParse(store.Local("upload:"+peer),out var stored)?stored:0;
-        for(int batch=0;batch<100;batch++)
+        var connection = peers.TryConnection(peerId);
+        if (connection is null) return;
+        await using var client = CreatePeerClient(peerId, connection);
+        var caps = await client.Call("capabilities", null, cancellation);
+        var remoteDeviceId = S(caps["deviceId"]);
+        if (remoteDeviceId.Length == 0) remoteDeviceId = S(connection["remoteDeviceId"]);
+        if (remoteDeviceId.Length == 0) remoteDeviceId = peerId;
+        var remoteName = S(connection["name"]);
+        peers.UpdatePeerCredentials(
+            peerId,
+            S(connection["token"]),
+            remoteDeviceId,
+            null,
+            S(connection["host"]),
+            connection["port"]?.GetValue<int>(),
+            caps["lanEndpoints"] as JsonArray,
+            caps["externalEndpoint"] as JsonObject);
+
+        // 1. Exchange mesh directory & revocations (auto-introducing all devices in the mesh).
+        if (caps["meshSyncProtocol"]?.GetValue<int>() >= 1)
         {
-            var page=store.Page(upload);
-            var reply=await client.Call("preference_delta",new() { ["protocol"]=3,["sender"]=store.DeviceId,["page"]=page,["after"]=store.Cursor(peer) },cancellation);
-            // Reuse reset-boundary cleanup and model invalidation; imported events keep their original identity.
-            service.Delta(new() { ["protocol"]=3,["sender"]=peer,["page"]=reply,["after"]=0L });
-            upload=Integer(reply,"acceptedCursor");store.SetLocal("upload:"+peer,upload.ToString(System.Globalization.CultureInfo.InvariantCulture));
-            if(reply["hasMore"]?.GetValue<bool>()!=true && page["hasMore"]?.GetValue<bool>()!=true)break;
+            var (meshId, _, _) = peers.MeshIdentity();
+            var (directory, revoked) = peers.MeshDirectorySnapshot();
+            var gossipReply = await client.Call("mesh_gossip", new JsonObject
+            {
+                ["meshSyncProtocol"] = 1,
+                ["meshId"] = meshId,
+                ["self"] = BuildSelfDirectoryEntry(),
+                ["directory"] = directory,
+                ["revoked"] = revoked,
+            }, cancellation);
+            ApplyRemoteDirectory(gossipReply["directory"] as JsonObject, gossipReply["revoked"] as JsonObject, remoteName);
+
+            // 2. Refresh this peer's advertised shared music folders for peer-to-peer file binding.
+            try
+            {
+                var rootsReply = await client.Call("roots", null, cancellation);
+                if (rootsReply["roots"] is JsonArray rootsArr) SaveCachedPeerRoots(peerId, rootsArr);
+            }
+            catch (Exception e) when (e is IOException or ArgumentException) { }
+
+            // 3. Peer-to-peer CRDT register pull & push.
+            var cursor = await Task.Run(() => { lock (app.Db.Gate) return mesh.ReadPeerCursor(remoteDeviceId); }, cancellation);
+            var pullSeq = cursor.PullSeq;
+            var pushSeq = cursor.PushSeq;
+            var remoteIncarnation = cursor.RemoteIncarnation;
+
+            for (int batch = 0; batch < 200; batch++)
+            {
+                var pullArgs = new JsonObject
+                {
+                    ["meshSyncProtocol"] = 1,
+                    ["afterSeq"] = pullSeq,
+                    ["limit"] = MeshJournal.PageSize,
+                };
+                if (batch == 0) pullArgs["refresh"] = true;
+                var page = await client.Call("mesh_pull", pullArgs, cancellation);
+                var inc = S(page["incarnation"]);
+                if (inc.Length > 0 && remoteIncarnation.Length > 0 && inc != remoteIncarnation)
+                {
+                    // Remote peer was wiped/reinstalled: reset cursors and restart from 0.
+                    remoteIncarnation = inc;
+                    pullSeq = 0;
+                    pushSeq = 0;
+                    page = await client.Call("mesh_pull", new JsonObject { ["meshSyncProtocol"] = 1, ["afterSeq"] = 0, ["limit"] = MeshJournal.PageSize, ["refresh"] = true }, cancellation);
+                }
+                else if (inc.Length > 0)
+                {
+                    remoteIncarnation = inc;
+                }
+                var rows = (page["rows"] as JsonArray ?? [])
+                    .OfType<JsonObject>()
+                    .Select(r => GroupSyncContract.ReadMutation(r["mutation"]!.AsObject()))
+                    .ToArray();
+                if (rows.Length > 0)
+                {
+                    await Task.Run(() => Frame(() => mesh.MergeIncoming(rows), captureLocal: false, applyPending: true), cancellation);
+                }
+                pullSeq = Integer(page, "next");
+                if (page["hasMore"]?.GetValue<bool>() != true) break;
+            }
+
+            for (int batch = 0; batch < 200; batch++)
+            {
+                var localPage = await Task.Run(() => { lock (app.Db.Gate) return mesh.PullPage(pushSeq, MeshJournal.PageSize); }, cancellation);
+                var rows = localPage["rows"]!.AsArray().OfType<JsonObject>().ToArray();
+                if (rows.Length == 0) break;
+                var mutations = new JsonArray(rows.Select(r => r["mutation"]!.DeepClone()).ToArray());
+                var pushReply = await client.Call("mesh_push", new JsonObject
+                {
+                    ["meshSyncProtocol"] = 1,
+                    ["mutations"] = mutations,
+                }, cancellation);
+                var inc = S(pushReply["incarnation"]);
+                if (inc.Length > 0) remoteIncarnation = inc;
+                pushSeq = Integer(localPage, "next");
+                if (localPage["hasMore"]?.GetValue<bool>() != true) break;
+            }
+
+            var finalInc = remoteIncarnation;
+            var finalPull = pullSeq;
+            var finalPush = pushSeq;
+            await Task.Run(() =>
+            {
+                lock (app.Db.Gate)
+                    app.Db.InTransaction(() => mesh.SavePeerCursor(remoteDeviceId, finalInc, finalPull, finalPush));
+            }, cancellation);
+        }
+
+        // 4. Synchronize personal learning events via protocol 3 delta.
+        await SynchronizeLearning(client, remoteDeviceId, cancellation);
+    }
+
+    async Task SynchronizeLearning(LanPeerClient client, string peerKey, CancellationToken cancellation)
+    {
+        var service = app.Preferences;
+        var store = service.Store;
+        var peer = "mesh:" + peerKey;
+        var upload = long.TryParse(store.Local("upload:" + peer), out var stored) ? stored : 0;
+        for (int batch = 0; batch < 100; batch++)
+        {
+            var page = store.Page(upload);
+            var reply = await client.Call("preference_delta", new JsonObject
+            {
+                ["protocol"] = 3,
+                ["sender"] = store.DeviceId,
+                ["page"] = page,
+                ["after"] = store.Cursor(peer),
+            }, cancellation);
+            service.Delta(new JsonObject { ["protocol"] = 3, ["sender"] = peer, ["page"] = reply, ["after"] = 0L });
+            upload = Integer(reply, "acceptedCursor");
+            store.SetLocal("upload:" + peer, upload.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            if (reply["hasMore"]?.GetValue<bool>() != true && page["hasMore"]?.GetValue<bool>() != true) break;
         }
     }
+
+    // Legacy compatibility shims kept for existing callers/tests.
+    internal void Revoke(string actor) => RecordRevocation(actor);
 }

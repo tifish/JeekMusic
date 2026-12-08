@@ -38,7 +38,12 @@ internal object LanPeerSettings {
         val peers = rows(state)
         require(peers.size <= MAX_PEERS && peers.map { it.getString("peerId") }.toSet().size == peers.size) { "Invalid peer list" }
         require(peers.all { it.getString("peerId").matches(Regex("[a-zA-Z0-9_-]{1,64}")) }) { "Invalid peer identity" }
-        for (peer in peers) seedDualEndpoints(peer)
+        for (peer in peers) {
+            seedDualEndpoints(peer)
+            if (!peer.has("source")) peer.put("source", "paired")
+            if (!peer.has("authorized")) peer.put("authorized", true)
+            if (!peer.has("syncEnabled")) peer.put("syncEnabled", peer.optString("source") != "mesh")
+        }
         val primary = state.optString("primaryPeerId")
         val connection = peers.singleOrNull { it.getString("peerId") == primary }
         if (connection != null) state.put("connection", JSONObject(connection.toString())) else state.remove("connection")
@@ -91,8 +96,15 @@ internal object LanPeerSettings {
         val index = peers.indexOfFirst { it.getString("peerId") == id }
         require(index >= 0 || peers.size < MAX_PEERS) { "Too many paired computers" }
         val peer = JSONObject(connection.toString()).put("peerId", id)
+        if (!peer.has("source")) peer.put("source", "paired")
+        if (!peer.has("authorized")) peer.put("authorized", true)
+        if (!peer.has("syncEnabled")) peer.put("syncEnabled", peer.optString("source") != "mesh")
         if (index >= 0) {
-            peers[index].optJSONObject("schedule")?.let { oldSchedule ->
+            val old = peers[index]
+            if (old.has("syncEnabled") && peer.optString("source") != "paired") {
+                peer.put("syncEnabled", old.optBoolean("syncEnabled", true))
+            }
+            old.optJSONObject("schedule")?.let { oldSchedule ->
                 val nextSchedule = JSONObject(oldSchedule.toString())
                 if (nextSchedule.optString("state") == "backoff") {
                     nextSchedule.put("failures", 0).put("backoffUntil", 0).remove("lastError")
@@ -107,6 +119,9 @@ internal object LanPeerSettings {
         normalize(state)
         return id
     }
+
+    fun isSyncEnabled(peer: JSONObject): Boolean =
+        peer.optBoolean("syncEnabled", peer.optString("source") != "mesh")
 
     fun sameMapping(left: JSONObject, right: JSONObject) =
         left.optString("peerId") == right.optString("peerId") && left.getString("rootId") == right.getString("rootId")

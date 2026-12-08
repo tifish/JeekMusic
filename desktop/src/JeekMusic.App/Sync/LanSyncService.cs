@@ -37,6 +37,7 @@ public sealed partial class LanSyncService : IDisposable
         public DateTime Created = DateTime.UtcNow;
     }
     readonly Dictionary<string, (DateTime Window, long Bytes)> _transfers = new();
+    readonly Dictionary<string, (string DeviceId, DateTime Expires)> _meshChallenges = new(StringComparer.Ordinal);
     DateTime _transferWindow;
     long _transferBytes;
     long _authFailures, _protocolFailures, _limited, _overload;
@@ -66,7 +67,35 @@ public sealed partial class LanSyncService : IDisposable
     public int RootRevision { get; private set; }
     int _rootAuthorizationRevision;
     public int Port => (_listener?.LocalEndpoint as IPEndPoint)?.Port ?? 0;
+    internal string BindAddress { get { lock (_gate) return _config["bindAddress"]?.GetValue<string>() ?? "0.0.0.0"; } }
     public string Fingerprint => Convert.ToHexStringLower(SHA256.HashData(Certificate().RawData));
+    internal string TryExistingFingerprint()
+    {
+        lock (_gate)
+        {
+            if (_certificate is not null) return Convert.ToHexStringLower(SHA256.HashData(_certificate.RawData));
+            var thumbprint = _config["certificate"]?.GetValue<string>();
+            if (string.IsNullOrEmpty(thumbprint)) return "";
+            try { return Convert.ToHexStringLower(SHA256.HashData(Certificate().RawData)); }
+            catch (CryptographicException) { return ""; }
+        }
+    }
+    internal (JsonArray LanEndpoints, JsonObject? ExternalEndpoint) AdvertisedEndpoints()
+    {
+        lock (_gate) return BuildAdvertisedEndpointsLocked();
+    }
+    internal string? PrimaryEndpointString()
+    {
+        lock (_gate)
+        {
+            var (lan, ext) = BuildAdvertisedEndpointsLocked();
+            if (lan.OfType<JsonObject>().FirstOrDefault() is { } first)
+                return $"{first["host"]}:{first["port"]}";
+            if (ext is not null)
+                return $"{ext["host"]}:{ext["port"]}";
+            return null;
+        }
+    }
     public string ExternalAddress { get { lock (_gate) return _config["externalAddress"]?.GetValue<string>() ?? ""; } }
 
     public void SetExternalAddress(string address)
@@ -304,6 +333,7 @@ public sealed partial class LanSyncService : IDisposable
         lock (_gate) return Port != 0 && _invitation is not null && DateTime.UtcNow < _invitationUntil && value.EndsWith("/" + _invitation, StringComparison.Ordinal);
     }
     public void Revoke(string id) { lock (_gate) { Invalidate(id); Devices.Remove(id); _rates.Remove(id); _transfers.Remove(id); _app.GroupSync.Revoke(id); Save(); } Notify(); }
+    internal void RevokeLocalOnly(string id) { lock (_gate) { Invalidate(id); if (Devices.Remove(id)) { _rates.Remove(id); _transfers.Remove(id); Save(); } } Notify(); }
     public void Authorize(string id, JsonObject permissions, int credentialDays = 90) =>
         throw new NotSupportedException("Per-permission authorization is retired. Paired devices have all sync capabilities. Use revoke to remove access.");
     public void Configure(string bindAddress, int port)
@@ -364,7 +394,7 @@ public sealed partial class LanSyncService : IDisposable
             if(operation=="file_delete") { Require(device,"writeFiles");Require(device,"deleteFiles"); }
             return;
         }
-        if (operation is "state" or "preference_delta" || operation?.StartsWith("group_",StringComparison.Ordinal)==true) Require(device, "writeSync");
+        if (operation is "state" or "preference_delta" || operation?.StartsWith("group_",StringComparison.Ordinal)==true || operation?.StartsWith("mesh_",StringComparison.Ordinal)==true) Require(device, "writeSync");
         else if (operation is "preference_training" or "preference_results")
         {
             Require(device, "readMusic");
@@ -448,7 +478,6 @@ public sealed partial class LanSyncService : IDisposable
     {
         ReconcileRoots();
         var folders = _app.Db.Folders();
-        var collectionRoots=_app.GroupSync.Active?_app.GroupSync.CollectionDefinitions().OfType<JsonObject>().Select(r=>r["rootId"]!.ToString()).ToHashSet(StringComparer.Ordinal):null;
         lock (_gate)
         {
         var advertised = BuildAdvertisedEndpointsLocked();
@@ -471,8 +500,8 @@ public sealed partial class LanSyncService : IDisposable
             ["invitationActive"] = _invitation is not null && DateTime.UtcNow < _invitationUntil,
             ["lastOperation"] = _lastOperation, ["bytesServed"] = _bytesServed,
             ["metadataSync"] = MetadataDiagnostics(),
-            ["sharingMode"] = _app.GroupSync.Active?"collections":"library", ["libraryFolderCount"] = folders.Count,
-            ["sharedFolderCount"] = Port == 0 ? 0 : Roots.Count(p => p.Value?["enabled"]?.GetValue<bool>() == true && p.Value?["revoked"]?.GetValue<bool>() != true && (collectionRoots is null || collectionRoots.Contains(p.Key))),
+            ["sharingMode"] = "library", ["libraryFolderCount"] = folders.Count,
+            ["sharedFolderCount"] = Port == 0 ? 0 : Roots.Count(p => p.Value?["enabled"]?.GetValue<bool>() == true && p.Value?["revoked"]?.GetValue<bool>() != true),
             ["addresses"] = new JsonArray(NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up)
                 .OrderByDescending(n => n.GetIPProperties().GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any)))
                 .SelectMany(n => n.GetIPProperties().UnicastAddresses).Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a.Address))
@@ -624,10 +653,11 @@ public sealed partial class LanSyncService : IDisposable
                 await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = Certificate(), EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13 }, deadline.Token);
                 deadline.CancelAfter(TimeSpan.FromSeconds(5));
                 var first = await ReadFrame(ssl, deadline.Token, LanLimits.AuthFrame, authentication: true);
-                if (first["op"]?.GetValue<string>() == "pair")
+                var firstOp = first["op"]?.GetValue<string>();
+                if (firstOp is "pair" or "mesh_challenge" or "mesh_auth")
                 {
-                    var paired = await Dispatch(first, deadline.Token);
-                    deadline.CancelAfter(TimeSpan.FromSeconds(15)); await WriteFrame(ssl, paired, deadline.Token); return;
+                    var reply = await Dispatch(first, deadline.Token);
+                    deadline.CancelAfter(TimeSpan.FromSeconds(15)); await WriteFrame(ssl, reply, deadline.Token); return;
                 }
                 var auth = Authenticate(first);
                 if (!_admission.Authenticate(lease, auth.Device)) { await WriteFrame(ssl, BusyResponse(), deadline.Token); return; }
@@ -700,31 +730,118 @@ public sealed partial class LanSyncService : IDisposable
     async Task<JsonObject> Dispatch(JsonObject a, CancellationToken cancel, bool modern = false)
     {
         var op = a["op"]?.GetValue<string>();
+        if (op == "mesh_challenge")
+        {
+            lock (_gate)
+            {
+                var id = a["deviceId"]?.GetValue<string>() ?? "";
+                if (!MeshTrust.IsValidDeviceId(id) || _app.GroupSync.IsRevoked(id)) throw new UnauthorizedAccessException();
+                var now = DateTime.UtcNow;
+                foreach (var key in _meshChallenges.Where(p => p.Value.Expires < now).Select(p => p.Key).ToArray())
+                    _meshChallenges.Remove(key);
+                if (_meshChallenges.Count >= 64) throw Busy();
+                var nonce = MeshTrust.GenerateKeyHex();
+                _meshChallenges[nonce] = (id, now.AddSeconds(30));
+                return new JsonObject
+                {
+                    ["nonce"] = nonce,
+                    ["deviceId"] = _app.GroupSync.LocalDeviceId,
+                    ["pin"] = Fingerprint,
+                    ["protocol"] = 4,
+                };
+            }
+        }
+        if (op == "mesh_auth")
+        {
+            string id, name, platform, remotePin, remoteEndpoint, token;
+            JsonArray lanEndpoints;
+            JsonObject? externalEndpoint;
+            lock (_gate)
+            {
+                id = a["deviceId"]?.GetValue<string>() ?? "";
+                var nonce = a["nonce"]?.GetValue<string>() ?? "";
+                var proof = a["proof"]?.GetValue<string>() ?? "";
+                name = a["name"]?.GetValue<string>() ?? "Device";
+                platform = a["platform"]?.GetValue<string>() ?? "windows";
+                remotePin = a["pin"]?.GetValue<string>() ?? "";
+                remoteEndpoint = a["endpoint"]?.GetValue<string>() ?? "";
+                if (!MeshTrust.IsValidDeviceId(id) || name.Length > 100 || !_meshChallenges.Remove(nonce, out var challenge)
+                    || challenge.DeviceId != id || challenge.Expires < DateTime.UtcNow)
+                    throw new UnauthorizedAccessException();
+                if (!_app.GroupSync.VerifyMeshAuth(nonce, id, Fingerprint, proof))
+                    throw new UnauthorizedAccessException();
+                if (Devices[id] is null && Devices.Count >= 64) throw Busy();
+                token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+                Invalidate(id);
+                Devices[id] = new JsonObject
+                {
+                    ["name"] = name,
+                    ["tokenHash"] = Hash(token),
+                    ["generation"] = Stamp(),
+                    ["permissions"] = LanPairingPolicy.Permissions(),
+                    ["permissionMigration"] = LanPairingPolicy.Mode,
+                    ["source"] = "mesh",
+                };
+                Save();
+                Notify();
+                (lanEndpoints, externalEndpoint) = BuildAdvertisedEndpointsLocked();
+            }
+            _app.GroupSync.OnPeerAuthenticatedInbound(id, name, platform, remotePin, remoteEndpoint, defaultSyncEnabled: false, source: "mesh");
+            var bundle = _app.GroupSync.BuildMeshPairingBundle(includeKey: false);
+            return new JsonObject
+            {
+                ["token"] = token,
+                ["protocol"] = 4,
+                ["deviceId"] = _app.GroupSync.LocalDeviceId,
+                ["pin"] = Fingerprint,
+                ["name"] = Environment.MachineName,
+                ["lanEndpoints"] = lanEndpoints,
+                ["externalEndpoint"] = externalEndpoint,
+                ["meshId"] = bundle["meshId"]?.DeepClone(),
+                ["meshDirectory"] = bundle["meshDirectory"]?.DeepClone(),
+                ["meshRevoked"] = bundle["meshRevoked"]?.DeepClone(),
+            };
+        }
         if (op == "pair")
         {
+            string id, name, platform, remotePin, remoteEndpoint, token;
+            JsonArray lanEndpoints;
+            JsonObject? externalEndpoint;
             lock (_gate)
             {
                 var invitation = a["invitation"]?.GetValue<string>() ?? "";
                 if (_invitation is null || _invitationUntil < DateTime.UtcNow || !Fixed(invitation, _invitation)) { throw new UnauthorizedAccessException(); }
-                var id = a["deviceId"]?.GetValue<string>() ?? "";
+                id = a["deviceId"]?.GetValue<string>() ?? "";
                 if (id.Length is < 16 or > 64 || id.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-')) throw new ArgumentException("Invalid device id");
-                var name = a["name"]?.GetValue<string>() ?? "Android";
+                name = a["name"]?.GetValue<string>() ?? "Android";
                 if (name.Length > 100) throw new ArgumentException("Invalid device name");
-                var token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+                platform = a["platform"]?.GetValue<string>() ?? "android";
+                remotePin = a["pin"]?.GetValue<string>() ?? "";
+                remoteEndpoint = a["endpoint"]?.GetValue<string>() ?? "";
+                token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
                 if (Devices[id] is null && Devices.Count >= 64) throw Busy();
                 Invalidate(id);
-                Devices[id] = new JsonObject { ["name"] = name, ["tokenHash"] = Hash(token), ["generation"] = Stamp(), ["permissions"] = LanPairingPolicy.Permissions(), ["permissionMigration"] = LanPairingPolicy.Mode };
+                Devices[id] = new JsonObject { ["name"] = name, ["tokenHash"] = Hash(token), ["generation"] = Stamp(), ["permissions"] = LanPairingPolicy.Permissions(), ["permissionMigration"] = LanPairingPolicy.Mode, ["source"] = "paired" };
                 _invitation = null; Save(); Notify();
-                var (lanEndpoints, externalEndpoint) = BuildAdvertisedEndpointsLocked();
-                return new JsonObject
-                {
-                    ["token"] = token,
-                    ["protocol"] = 4,
-                    ["name"] = Environment.MachineName,
-                    ["lanEndpoints"] = lanEndpoints,
-                    ["externalEndpoint"] = externalEndpoint,
-                };
+                (lanEndpoints, externalEndpoint) = BuildAdvertisedEndpointsLocked();
             }
+            _app.GroupSync.ClearRevocation(id);
+            _app.GroupSync.OnPeerAuthenticatedInbound(id, name, platform, remotePin, remoteEndpoint, defaultSyncEnabled: true, source: "paired");
+            var bundle = _app.GroupSync.BuildMeshPairingBundle(includeKey: true);
+            return new JsonObject
+            {
+                ["token"] = token,
+                ["protocol"] = 4,
+                ["deviceId"] = _app.GroupSync.LocalDeviceId,
+                ["pin"] = Fingerprint,
+                ["name"] = Environment.MachineName,
+                ["lanEndpoints"] = lanEndpoints,
+                ["externalEndpoint"] = externalEndpoint,
+                ["meshId"] = bundle["meshId"]?.DeepClone(),
+                ["meshKey"] = bundle["meshKey"]?.DeepClone(),
+                ["meshDirectory"] = bundle["meshDirectory"]?.DeepClone(),
+                ["meshRevoked"] = bundle["meshRevoked"]?.DeepClone(),
+            };
         }
         cancel.ThrowIfCancellationRequested();
         var device = Authenticate(a).Device;
@@ -740,9 +857,12 @@ public sealed partial class LanSyncService : IDisposable
                     ["lanFirstProtocol"] = 1,
                     ["lanEndpoints"] = lanEndpoints,
                     ["externalEndpoint"] = externalEndpoint,
-                    ["syncGroupProtocol"] = 1,
+                    ["deviceId"] = _app.GroupSync.LocalDeviceId,
+                    ["platform"] = "windows",
+                    ["pin"] = Fingerprint,
+                    ["meshSyncProtocol"] = 1,
+                    ["meshAuthProtocol"] = 1,
                     ["userDataFormat"] = 3,
-                    ["groupActive"] = _app.GroupSync.Active,
                     ["peerScheduleProtocol"] = 1,
                     ["fileProtocol"] = 3,
                     ["stSyncProtocol"] = 1,
@@ -769,23 +889,23 @@ public sealed partial class LanSyncService : IDisposable
             RequireOperation(device, op);
         }
         if (op is "app_release" or "app_apk_read") return await DispatchAppUpdate(device, op, a, cancel);
-        if(op?.StartsWith("group_",StringComparison.Ordinal)==true)
+        if (op?.StartsWith("mesh_", StringComparison.Ordinal) == true)
         {
-            if(!modern)throw new JeekMusic.Core.Sync.GroupSyncException("upgrade_required");
-            if(!_work.Wait(0))throw Busy();
+            if (!modern) throw new JeekMusic.Core.Sync.GroupSyncException("upgrade_required");
+            if (!_work.Wait(0)) throw Busy();
             try
             {
-                return _app.GroupSync.Handle(op,device,a,commit=>
+                return _app.GroupSync.HandleMesh(op, device, a, commit =>
                 {
-                    lock(_gate) { cancel.ThrowIfCancellationRequested();Authenticate(a);RequireOperation(device,op);commit(); }
+                    lock (_gate) { cancel.ThrowIfCancellationRequested(); Authenticate(a); RequireOperation(device, op); commit(); }
                 });
             }
             finally { _work.Release(); }
         }
-        if(op?.StartsWith("file_",StringComparison.Ordinal)==true)return await DispatchFile(a,cancel,modern);
+        if (op?.StartsWith("file_", StringComparison.Ordinal) == true) return await DispatchFile(a, cancel, modern);
         if (op is not ("roots" or "state" or "preference_training" or "preference_results" or "preference_delta" or "tree" or "plan" or "plan_status" or "plan_cancel" or "manifest" or "read" or "verify")) throw new ArgumentException("Unknown operation");
         lock (_gate) _lastOperation = op;
-        if (op == "roots") return new JsonObject { ["roots"] = new JsonArray(Diagnostics()["roots"]!.AsArray().Where(n => n!["enabled"]!.GetValue<bool>() && (!_app.GroupSync.Active || _app.GroupSync.CollectionForRoot(n["rootId"]!.ToString()) is not null)).Select(n => { var row=n!.DeepClone().AsObject();var id=row["rootId"]!.ToString();row["collectionId"]=_app.GroupSync.CollectionForRoot(id);if(_app.GroupSync.CollectionNameForRoot(id) is { } name)row["name"]=name;return (JsonNode)row; }).ToArray()) };
+        if (op == "roots") return new JsonObject { ["roots"] = new JsonArray(Diagnostics()["roots"]!.AsArray().Where(n => n!["enabled"]!.GetValue<bool>() && n["revoked"]?.GetValue<bool>() != true).Select(n => { var row = n!.DeepClone().AsObject(); var id = row["rootId"]!.ToString(); row["collectionId"] = _app.GroupSync.CollectionIdForRoot(id); return (JsonNode)row; }).ToArray()) };
         if (op == "state")
         {
             var file = a["state"] as JsonObject;

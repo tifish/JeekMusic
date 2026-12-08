@@ -190,16 +190,62 @@ fun LanSyncSettings(lan: LanSyncService) {
             }
         }
         for (peer in peers) {
-            val id=peer.getString("peerId")
+            val id = peer.getString("peerId")
             val peerLiveRoute = liveRoutes[id]
             val summary = stringResource(peerRowSummaryRes(peer, selectedPeer, peerLiveRoute, nowMs))
-            SettingItem(peer.optString("name",peer.optString("host")), summary="${formatPeerEndpoints(peer, peerLiveRoute)}\n$summary", enabled=!busy,
-                modifier=Modifier.testTag("sync_peer_$id"),onClick={ lan.selectPeer(id);roots=null;rootsError=null })
+            val source = peer.optString("source", "paired")
+            val introducer = peer.optString("introducedBy")
+            val authSummary = when {
+                source == "mesh" && introducer.isNotEmpty() -> stringResource(R.string.sync_peer_mesh_by, introducer)
+                source == "mesh" -> stringResource(R.string.sync_peer_mesh_auto)
+                else -> stringResource(R.string.sync_peer_direct_paired)
+            }
+            val syncEnabled = LanPeerSettings.isSyncEnabled(peer)
+            SettingItem(
+                peer.optString("name", peer.optString("host")),
+                summary = "${formatPeerEndpoints(peer, peerLiveRoute)}\n$authSummary · $summary",
+                enabled = !busy,
+                modifier = Modifier.testTag("sync_peer_$id"),
+                onClick = { lan.selectPeer(id); roots = null; rootsError = null },
+            )
+            SwitchRow(
+                title = stringResource(R.string.sync_peer_enable_sync),
+                summary = if (syncEnabled) stringResource(R.string.sync_peer_sync_on_help) else stringResource(R.string.sync_peer_sync_off_help),
+                checked = syncEnabled,
+                enabled = !busy,
+                modifier = Modifier.testTag("sync_peer_enabled_$id"),
+                onChange = { lan.setPeerSyncEnabled(id, it) },
+            )
         }
         if (paired) {
-            SettingItem(stringResource(R.string.sync_peer_forget),summary=stringResource(R.string.sync_peer_forget_help),
-                enabled=!busy && !status.running,modifier=Modifier.testTag("sync_peer_forget"),onClick={ forgetPeer=connection })
-            SettingSummary(stringResource(if(selectedPeer==lan.store.primaryPeerId()) R.string.sync_peer_primary else R.string.sync_peer_files_only),Modifier.padding(horizontal=16.dp,vertical=8.dp))
+            SettingItem(
+                stringResource(R.string.sync_peer_forget),
+                summary = stringResource(R.string.sync_peer_forget_help),
+                enabled = !busy && !status.running,
+                modifier = Modifier.testTag("sync_peer_forget"),
+                onClick = { forgetPeer = connection },
+            )
+            SwitchRow(
+                title = stringResource(R.string.sync_mesh_enabled),
+                summary = stringResource(R.string.sync_mesh_help),
+                checked = !group.optBoolean("paused"),
+                enabled = !busy,
+                modifier = Modifier.testTag("sync_mesh_enabled"),
+                onChange = { value -> scope.launch { lan.groups.pause(!value) } },
+            )
+            SettingItem(
+                stringResource(R.string.sync_mesh_now),
+                enabled = !busy && !status.running,
+                modifier = Modifier.testTag("sync_mesh_now"),
+                onClick = {
+                    scope.launch {
+                        busy = true
+                        try { lan.synchronizeMesh() }
+                        catch (e: Exception) { if (e is CancellationException) throw e; error = e.message }
+                        finally { busy = false }
+                    }
+                },
+            )
         }
         SettingItem(stringResource(R.string.lan_scan), enabled = !busy && !status.running, modifier = Modifier.testTag("lan_scan"), onClick = {
             if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) scanning = true
@@ -208,26 +254,8 @@ fun LanSyncSettings(lan: LanSyncService) {
         SettingItem(stringResource(R.string.lan_pair_manual), modifier = Modifier.testTag("lan_pair_manual"),
             enabled = !busy && !status.running, onClick = { pairing = true })
         notice?.let { SettingSummary(it, Modifier.padding(horizontal = 16.dp)) }
-        SettingsSectionHeader(stringResource(R.string.sync_group_title))
-        SettingSummary(stringResource(R.string.sync_group_help),Modifier.padding(horizontal=16.dp,vertical=8.dp))
-        if(group.optBoolean("joined")) {
-            SettingSummary("${group.optString("groupId")}\n${stringResource(R.string.sync_group_pending,group.optLong("pendingUploads"))}\n${group.optString("lastError")}",Modifier.padding(horizontal=16.dp).testTag("sync_group_status"))
-            SwitchRow(title=stringResource(R.string.sync_group_enabled),checked=!group.optBoolean("paused"),enabled=!busy,
-                onChange={ value -> scope.launch { lan.groups.pause(!value) } })
-            SettingItem(stringResource(R.string.sync_group_now),enabled=!busy && !status.running,modifier=Modifier.testTag("sync_group_now"),onClick={
-                scope.launch { busy=true;try { lan.synchronizeGroup() }catch(e: Exception) { if(e is CancellationException)throw e;error=e.message }finally { busy=false } }
-            })
-            SettingItem(stringResource(R.string.sync_group_recover),summary=stringResource(R.string.sync_group_recover_help),enabled=!busy && !status.running,
-                modifier=Modifier.testTag("sync_group_recover"),onClick={ scope.launch {
-                    busy=true;try { lan.groups.recover();lan.synchronizeGroup() }catch(e: Exception) { if(e is CancellationException)throw e;error=e.message }finally { busy=false }
-                } })
-        } else SettingItem(stringResource(R.string.sync_group_join),summary=stringResource(R.string.sync_group_join_help),enabled=paired && !busy && !status.running,
-            modifier=Modifier.testTag("sync_group_join"),onClick={ scope.launch {
-                busy=true;try { lan.joinGroup(selectedPeer) }catch(e: Exception) { if(e is CancellationException)throw e;error=e.message }finally { busy=false }
-            } })
         SettingsSectionHeader(stringResource(R.string.sync_folders))
         SettingSummary(stringResource(R.string.sync_folders_help), Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-        if(group.optBoolean("joined"))SettingSummary(stringResource(R.string.sync_collection_bind_help),Modifier.padding(horizontal=16.dp,vertical=8.dp))
         SettingItem(stringResource(R.string.lan_files_access), summary = stringResource(if (mtimeAllowed) R.string.lan_files_access_allowed else R.string.lan_files_access_needed), modifier = Modifier.testTag("lan_files_access"), onClick = {
             context.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${context.packageName}")))
         })
@@ -238,15 +266,13 @@ fun LanSyncSettings(lan: LanSyncService) {
         for (m in mappings) {
             key(m.getString("key")) {
                 val selected = m.getJSONArray("selection").let { a -> List(a.length()) { a.getString(it).ifEmpty { "/" } }.joinToString(", ") }
-                val current=LanMappingTargets.isCurrent(m)
-                val groupBound=!group.optBoolean("joined") || m.optString("collectionId").isNotEmpty() && m.optString("peerId")==group.optString("peerId")
-                if(group.optBoolean("joined"))SettingSummary(if(groupBound)stringResource(R.string.sync_collection_binding,m.getString("collectionId").take(8)) else stringResource(R.string.sync_collection_rebind_required),Modifier.padding(horizontal=16.dp))
-                SettingItem(m.getString("name"), summary = (if(current) targetLabel(Uri.parse(m.getString("treeUri"))) else m.getString("relative")+"\n"+stringResource(R.string.lan_mapping_reselect))+"\n"+selected, enabled = !status.running, onClick = { editing = m })
+                val current = LanMappingTargets.isCurrent(m)
+                SettingItem(m.getString("name"), summary = (if (current) targetLabel(Uri.parse(m.getString("treeUri"))) else m.getString("relative") + "\n" + stringResource(R.string.lan_mapping_reselect)) + "\n" + selected, enabled = !status.running, onClick = { editing = m })
                 SwitchRow(title = stringResource(R.string.lan_enable), summary = stringResource(R.string.lan_pause_keep),
-                    checked = current && groupBound && m.optBoolean("enabled", true), enabled = current && groupBound,
+                    checked = current && m.optBoolean("enabled", true), enabled = current,
                     modifier = Modifier.testTag("lan_mapping_enabled_${m.getString("rootId")}"),
                     onChange = { lan.setEnabled(m.getString("rootId"), it, m.getString("peerId")) })
-                if (current && groupBound) {
+                if (current) {
                     val direction = m.optString("direction", FileReconciliation.DIRECTION_SEND_RECEIVE)
                     FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(

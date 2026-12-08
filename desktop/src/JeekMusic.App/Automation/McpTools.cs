@@ -38,8 +38,8 @@ public sealed class McpTools
         Tool("sync_backups", "List, restore or purge durable backups for one outgoing Windows mappingId. List pages at most 100 retained receipts. Restore/purge requires paused mapping and receipt, checks native directory identity, and reuses conditional file recovery; restore refuses a live file edited since this backup. Purge requires an acknowledged transaction. Never deletes music during unbind. Production and development share this service.", """
         "action":{"type":"string","enum":["list","restore","purge"]},"mappingId":{"type":"string","minLength":32,"maxLength":32},"receipt":{"type":"string","minLength":64,"maxLength":64},"offset":{"type":"integer","minimum":0}
         """, ["action","mappingId"], destructive:true),
-        Tool("sync_collections", "Explicit group music collections. list returns coordinator definitions and this PC's bindings. create requires coordinator, registered folderId and name; captures native directory identity. bind requires member, collectionId and registered folderId; preserves historical metadata clocks, rejects overlapping directories and duplicate collection replicas, and creates a paused file mapping. unbind requires paused mappingId with no unfinished transactions; keeps music and personal-data references. No folder-name inference or automatic mesh.", """
-        "action":{"type":"string","enum":["list","create","bind","unbind"]},"collectionId":{"type":"string","minLength":32,"maxLength":32},"folderId":{"type":"integer","minimum":1},"name":{"type":"string","minLength":1,"maxLength":200},"mappingId":{"type":"string","minLength":32,"maxLength":32}
+        Tool("sync_collections", "Peer-to-peer shared music folders. list returns this PC's auto-shared localRoots, cached peer remoteRoots, and local collection bindings. roots requires peerId and fetches that peer's live shared folders. bind requires peerId, rootId (or collectionId) and registered folderId; preserves historical metadata clocks, allows multiple peers sharing the same collectionId to bind to the same local folder, rejects overlapping unrelated folders, and creates a paused file mapping. unbind requires paused mappingId with no unfinished transactions; keeps music and personal-data references.", """
+        "action":{"type":"string","enum":["list","roots","bind","unbind"]},"peerId":{"type":"string","minLength":1,"maxLength":64},"rootId":{"type":"string","minLength":32,"maxLength":32},"collectionId":{"type":"string","minLength":32,"maxLength":32},"folderId":{"type":"integer","minimum":1},"mappingId":{"type":"string","minLength":32,"maxLength":32}
         """, ["action"]),
         Tool("sync_control", "Control one explicit Windows outgoing file mappingId through the production scheduler. start/resume enables this mapping; sync runs a bounded round, requiring enabled state. pause/cancel persists pause and interrupts only its current network/file work, retaining pending receipts and backups. Group pause also blocks work. File comparison uses mtime, size, then last edit, with conditional commits. Cancellation never means a committed file was undone. A prepared receipt whose target was edited after a crash becomes a retained conflict; retry creates a new conditional operation and keeps all backups.", """
         "action":{"type":"string","enum":["start","resume","sync","pause","cancel"]},"mappingId":{"type":"string","minLength":32,"maxLength":32}
@@ -50,8 +50,9 @@ public sealed class McpTools
         Tool("sync_conflicts", "List or choose immutable Windows outgoing file conflict versions for one mappingId. list pages 100 rows. choose requires id, replicaId and version (null selects the captured deletion). Explicit localDeviceId/remoteDeviceId and localReplicaId/remoteReplicaId identify both PCs; no PHONE semantics. A choice queues intent only. Reconciliation rechecks both versions and rejects stale intent; first recorded choice wins.", """
         "action":{"type":"string","enum":["list","choose"]},"mappingId":{"type":"string","minLength":32,"maxLength":32},"id":{"type":"string","minLength":64,"maxLength":64},"replicaId":{"type":"string","minLength":32,"maxLength":32},"version":{"type":["string","null"],"maxLength":100},"offset":{"type":"integer","minimum":0}
         """, ["action","mappingId"]),
-        Tool("sync_peers", "Manage outgoing Windows PC connections using the production TLS pairing service. list returns at most 32 redacted peers. pair requires a single-use jeeklan invitation (sensitive input; never log it); forget requires peerId and refuses the active group upstream. Does not remove music or revoke the remote credential.", "\"action\":{\"type\":\"string\",\"enum\":[\"list\",\"pair\",\"forget\"]},\"peerId\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64},\"invitation\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":450}", ["action"]),
-        Tool("sync_groups", "Manage the one explicit personal-data group through the same service as Settings. status returns role, generation, durable cursor, pending uploads, member acknowledgments and safe errors. create makes this PC the coordinator; join requires a paired outgoing peerId and preserves original timestamps on initial import. Joining disables legacy format-2 and directory writes. sync performs bounded push/receipt/snapshot/pull/ack; pause/resume affect group networking while local edits remain durable. remove requires actorId and coordinator role; advances generation and preserves tombstones. allow_recovery requires coordinator actorId approval; recover rebases only pending edits with original HLC and retains originals until receipt. compact waits for all active members. clockAheadMs diagnoses observed clock skew. No automatic mesh, implicit primary change or credentials in output.", "\"action\":{\"type\":\"string\",\"enum\":[\"status\",\"create\",\"join\",\"sync\",\"pause\",\"resume\",\"remove\",\"allow_recovery\",\"recover\",\"compact\"]},\"peerId\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64},\"actorId\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64}", ["action"]),
+        Tool("sync_peers", "Manage peer-to-peer mesh devices using the production TLS pairing and mesh auto-authorization service. list returns at most 32 redacted peers including directly paired and mesh auto-authorized peers, their source, introducer, authorized status, and syncEnabled toggle. pair requires a single-use jeeklan invitation (sensitive input; never log it) and automatically adopts the mesh key and introduces all known peers in the mesh. set_sync requires peerId and enabled (boolean) to choose which peers to sync with. sync triggers peer-to-peer gossip, CRDT personal-data sync, and learning sync for optional peerId or all sync-enabled peers. forget removes a local peer entry without deleting music. revoke requires deviceId and propagates a revocation tombstone across the mesh. Never outputs tokens or mesh keys.", "\"action\":{\"type\":\"string\",\"enum\":[\"list\",\"pair\",\"set_sync\",\"sync\",\"forget\",\"revoke\"]},\"peerId\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64},\"deviceId\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64},\"invitation\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":450},\"enabled\":{\"type\":\"boolean\"}", ["action"]),
+        Tool("sync_mesh", "Inspect and control the decentralized Syncthing-style peer-to-peer mesh sync service (all synced devices share one unified dataset; no sync groups or coordinator). status returns mode=mesh, deviceId, meshId, durable head sequence, register count, peer counts, clockAheadMs, paused state, and redacted peer list. sync runs bounded gossip + CRDT pull/push + learning delta for optional peerId or all sync-enabled peers. pause/resume toggle network synchronization while local edits remain durable. Same service in development and production; no credentials in output.", "\"action\":{\"type\":\"string\",\"enum\":[\"status\",\"sync\",\"pause\",\"resume\"]},\"peerId\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64}", ["action"]),
+        Tool("sync_groups", "Compatibility wrapper for sync_mesh. Sync groups and coordinator roles have been replaced by decentralized peer-to-peer mesh sync where all devices default to the same dataset. status/sync/pause/resume delegate to sync_mesh; retired group actions (create/join/remove/allow_recovery/recover/compact) return an explicit migration notice.", "\"action\":{\"type\":\"string\",\"enum\":[\"status\",\"create\",\"join\",\"sync\",\"pause\",\"resume\",\"remove\",\"allow_recovery\",\"recover\",\"compact\"]},\"peerId\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64},\"actorId\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64}", ["action"]),
         Tool("open_files", "Open existing absolute local audio paths through the same file-association service. Requests playback before reading the first successfully opened file's immediate directory, then displays a session-only temporary folder with supported sibling audio files. No recursive scan, library registration or window activation. Explicit multi-file play order is preserved until a song is played from the folder list. Latest open wins; a late folder result never navigates away from user browsing. Response means scheduled; observe get_diagnostics.externalFiles (opening/loading/ready/failed), song_filter and get_status. Same service in development and production.", "\"paths\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":1000,\"items\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":32767,\"description\":\"Existing absolute local audio file path; directories are not accepted.\"}}", ["paths"]),
         Tool("lan_file_conflicts", "List persistent shared file conflicts (100 per page), open the same comparison window, or choose a captured version. local means PHONE, remote means PC. Returns both sizes/modifiedNs/deletion states, sizeComparison (larger/smaller/equal/unavailable) and modifiedComparison (newer/older/equal/unavailable) relative to the other side using exact integers, device, scope, path and immutable conflict id. choose records first-writer-wins intent; it does NOT mean files were changed. Foreground phone exchanges conflict status every 2 seconds and sends queued choices immediately; files apply through the reconciler after checking both versions again. Local UI updates on state changes; offline phone leaves choice pending. Stale IDs, changed PC files and opposite concurrent choices are rejected. Same UI service in development/AOT. No hashes or audio reads for list/choose.", "\"action\":{\"type\":\"string\",\"enum\":[\"list\",\"choose\",\"open\"]},\"id\":{\"type\":\"string\",\"minLength\":64,\"maxLength\":64},\"choice\":{\"type\":\"string\",\"enum\":[\"local\",\"remote\"]},\"offset\":{\"type\":\"integer\",\"minimum\":0}", ["action"]),
         Tool("preference_inventory", "status reads the bounded identity review page; register hashes at most six additional local recordings for explicit identity review, does not ask labels or consume attempt budget; freeze locks complete component-disjoint lists before evaluation: full workout frame 48/12/48; other heads may use compact training12/24/36, development8/sealed24 without requiring workout material. Incomplete identities/components fail closed; no title-based content matching, no component splitting, no inferred answers. Training pilot remains non-independent. Current deterministic sampling deviation is recorded in frozen manifest.", "\"action\":{\"type\":\"string\",\"enum\":[\"status\",\"register\",\"freeze\"]}", ["action"]),
@@ -110,7 +111,8 @@ public sealed class McpTools
         Tool("get_diagnostics", "Read songFilter current annotation/tags/readiness/count and effective-MANUAL complement policy; version, process ID/executable path, runtime framework/architecture/dynamic code support, app/runtime/model/component directories, portable marker and dataDirectorySource (portable/environment/localAppData), data paths, library counts, engine state, typography default chain/installed Microsoft YaHei availability/actual shaped Chinese glyph families (normal and bold), lyricsPanel follow/manual/position/layout diagnostics (created=false before panel creation), artistList groups/current letter/visible range diagnostics, folderNavigation default expansion/local collapse preferences/temporary reveal counts (created=false before window creation), songVisibility/queueVisibility one-shot reveal, containment, actual full-row visibility, initial visibility, centering/edge-clamp result, center error and skip reason diagnostics (created=false before creation/after close), mainLayout.smartTagColumns reports the four optional MOOD/VOICE/GENRE/CALMNESS column visibility, actual width and display order, missing-value/source/check policies, vector-pencil MANUAL indicators and realized cell visibility/help text, selectionAfterCorrection next-survivor policy/result/selectedTrackIds/visibility (no names), inline batch-panel interaction and last quick-correction state/dimension/target count without song names; mainLayout.songCopy reports Ctrl+C current-list title-copy selection count, state and lastCopiedCount without reading clipboard contents; mainLayout actual navigation/song/artist/lyrics/splitter widths and visibility, responsive limits, one-shot folder-expansion fitting and navigationOverflow/songOverflow immediate click-through clipped navigation/all-song-column text reveal geometry/lifecycle/row height/32-DIP rightClearance/textViewportWidth/current column tag (null when hidden)/borderless horizontal reading state and actual-theme composited palette/contrast diagnostics (no names; created=false before creation/after close), queueSource committed/pending source, handoff revision/status and history-only anchor index, tagWriting native format policy/limits, journaled commit/candidate binding, pending recovery count/problem (retried before any normal rescan), and latest saved/rejected outcome/reason without lyric content, and latest playback error. Output audioFormat/sampleRate share get_output idle/pending/active semantics; idle actualDevice/actualRate are null, while windowsDeviceDefault/windowsMix describe device configuration. Read-only; never creates a window, navigates or starts audio. No arguments.", "", [], true),
         Tool("get_logs", "Read the tail of app or playback logs (default app, 50 lines, at most 200 lines / 64 KiB). App logs include tagwriter success/failure, file path, cover/lyrics operations and ID3v1 preservation, without lyrics content. Older versions logged only failures. No arbitrary file access.",
             "\"kind\":{\"type\":\"string\",\"enum\":[\"app\",\"playback\"]},\"lines\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":200}", [], true),
-        Tool("show_window", "Show and activate the main player window. Other MCP tools do not activate windows.", "", [])
+        Tool("show_window", "Show and activate the main player window. Other MCP tools do not activate windows.", "", []),
+        Tool("settings_window", "Open, inspect, capture (via Avalonia RenderTargetBitmap without stealing focus or mouse/keyboard), or close the Settings window. action=open opens (or switches section) with optional section (e.g. '同步') and optional activate (default false so it never disturbs the desktop). action=capture renders the open Settings window directly to a PNG file at path (under the app data or temp directory) and returns dimensions and selectedSection. action=status reports open state and selectedSection; action=close closes the Settings window. Same service in development and production.", "\"action\":{\"type\":\"string\",\"enum\":[\"open\",\"status\",\"capture\",\"close\"]},\"section\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64},\"activate\":{\"type\":\"boolean\"},\"path\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":1000}", ["action"])
     );
 
     static JsonObject Tool(string name, string description, string properties, string[] required, bool readOnly = false, bool destructive = false, int minProperties = 0, bool openWorld = false)
@@ -190,42 +192,77 @@ public sealed class McpTools
             var fields=(name,action) switch {
                 ("sync_status",_)=>new[] { "mappingId" },
                 ("sync_collections","list")=>Array.Empty<string>(),
-                ("sync_collections","create")=>["folderId","name"],
-                ("sync_collections","bind")=>["collectionId","folderId"],
+                ("sync_collections","roots")=>["peerId"],
+                ("sync_collections","bind")=>["peerId","rootId","collectionId","folderId"],
                 ("sync_collections","unbind")=>["mappingId"],
                 ("sync_control",_)=>["mappingId"],
                 ("sync_conflicts","choose")=>["mappingId","id","replicaId","version"],
                 ("sync_conflicts","list")=>["mappingId","offset"],_=>throw new ArgumentException("Invalid action") };
-            if(a.Any(p=>p.Key!="action" && !fields.Contains(p.Key)) || fields.Where(f=>f!="offset" && !(name=="sync_status" && f=="mappingId")).Any(f=>!a.ContainsKey(f)))throw new ArgumentException("Invalid action arguments");
+            if(name=="sync_collections" && action=="bind")
+            {
+                if(a.Any(p=>p.Key!="action" && !fields.Contains(p.Key)) || !a.ContainsKey("peerId") || !a.ContainsKey("folderId") || (!a.ContainsKey("rootId") && !a.ContainsKey("collectionId")))
+                    throw new ArgumentException("Invalid action arguments");
+            }
+            else if(a.Any(p=>p.Key!="action" && !fields.Contains(p.Key)) || fields.Where(f=>f!="offset" && !(name=="sync_status" && f=="mappingId")).Any(f=>!a.ContainsKey(f)))
+                throw new ArgumentException("Invalid action arguments");
             var mapping=a["mappingId"]?.GetValue<string>();
             if(name=="sync_status")return app.WindowsReplicas.Status(mapping);
             if(name=="sync_conflicts")return app.WindowsReplicas.Conflicts(mapping!,a["id"]?.GetValue<string>(),a["replicaId"]?.GetValue<string>(),a["version"]?.GetValue<string>(),a["offset"]?.GetValue<int>()??0);
             if(name=="sync_control")return action=="sync"?await app.WindowsReplicas.Synchronize(mapping!):app.WindowsReplicas.Control(mapping!,action);
+            if(action=="roots")return new JsonObject { ["peerId"]=a["peerId"]!.GetValue<string>(), ["roots"]=await app.GroupSync.FetchPeerRoots(a["peerId"]!.GetValue<string>()) };
+            if(action=="bind")
+            {
+                var peerId=a["peerId"]!.GetValue<string>();
+                var targetId=a["rootId"]?.GetValue<string>()??a["collectionId"]!.GetValue<string>();
+                var folderId=a["folderId"]!.GetValue<long>();
+                return await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(()=>app.WindowsReplicas.Bind(peerId,targetId,folderId));
+            }
             return await Task.Run(()=>action switch {
-                "create"=>app.GroupSync.CreateCollection(a["folderId"]!.GetValue<long>(),a["name"]!.GetValue<string>()),
-                "bind"=>app.WindowsReplicas.Bind(a["collectionId"]!.GetValue<string>(),a["folderId"]!.GetValue<long>()),
-                "unbind"=>app.WindowsReplicas.Control(mapping!,"unbind"),_=>app.GroupSync.Collections() });
+                "unbind"=>app.WindowsReplicas.Control(mapping!,"unbind"),
+                _=>app.GroupSync.Collections() });
         }
-        if(name is "sync_peers" or "sync_groups")
+        if(name is "sync_peers" or "sync_mesh" or "sync_groups")
         {
             McpSession.Validate(a,Catalog.OfType<JsonObject>().Single(t=>t["name"]!.GetValue<string>()==name)["inputSchema"]!.AsObject());
             var action=Required(a,"action").GetValue<string>();
-            var field=(name,action) switch { ("sync_peers","pair")=>"invitation",("sync_peers","forget") or ("sync_groups","join")=>"peerId",("sync_groups","remove") or ("sync_groups","allow_recovery")=>"actorId",_=>null };
-            if(a.Any(p=>p.Key!="action" && p.Key!=field) || (field is not null && !a.ContainsKey(field)))throw new ArgumentException("Invalid action arguments");
             if(name=="sync_peers")
             {
+                var allowed=action switch {
+                    "list"=>Array.Empty<string>(),
+                    "pair"=>new[] { "invitation" },
+                    "set_sync"=>new[] { "peerId","enabled" },
+                    "sync"=>new[] { "peerId" },
+                    "forget"=>new[] { "peerId" },
+                    "revoke"=>new[] { "deviceId" },
+                    _=>throw new ArgumentException("Invalid action") };
+                if(a.Any(p=>p.Key!="action" && !allowed.Contains(p.Key)))throw new ArgumentException("Invalid action arguments");
+                if(action!="sync" && allowed.Any(f=>!a.ContainsKey(f)))throw new ArgumentException("Missing required arguments");
                 if(action=="pair")return await app.GroupSync.Pair(a["invitation"]!.GetValue<string>());
-                if(action=="forget")app.GroupSync.Forget(a["peerId"]!.GetValue<string>());
+                if(action=="set_sync")
+                {
+                    var pid=a["peerId"]!.GetValue<string>();
+                    var en=a["enabled"]!.GetValue<bool>();
+                    if(!en)app.WindowsReplicas.CancelForPeer(pid);
+                    return app.GroupSync.SetPeerSyncEnabled(pid,en);
+                }
+                if(action=="sync")return await app.GroupSync.Synchronize(a["peerId"]?.GetValue<string>());
+                if(action=="forget") { var pid=a["peerId"]!.GetValue<string>();app.WindowsReplicas.CancelForPeer(pid);app.GroupSync.Forget(pid); }
+                if(action=="revoke") { app.LanSync.Revoke(a["deviceId"]!.GetValue<string>()); }
                 return new JsonObject { ["peers"]=app.GroupSync.Peers() };
             }
-            if(action=="join")return await app.GroupSync.Join(a["peerId"]!.GetValue<string>());
-            if(action=="sync")return await app.GroupSync.Synchronize();
-            if(action=="recover")return await app.GroupSync.Recover();
-            return await Task.Run(()=>action switch
+            if(name=="sync_mesh")
             {
-                "create"=>app.GroupSync.Create(),"pause"=>app.GroupSync.Pause(true),"resume"=>app.GroupSync.Pause(false),
-                "remove"=>app.GroupSync.RemoveMember(a["actorId"]!.GetValue<string>()),"allow_recovery"=>app.GroupSync.AllowRecovery(a["actorId"]!.GetValue<string>()),"compact"=>app.GroupSync.Compact(),_=>app.GroupSync.Status()
-            });
+                var allowed=action=="sync"?new[] { "peerId" }:Array.Empty<string>();
+                if(a.Any(p=>p.Key!="action" && !allowed.Contains(p.Key)))throw new ArgumentException("Invalid action arguments");
+                if(action=="sync")return await app.GroupSync.Synchronize(a["peerId"]?.GetValue<string>());
+                return await Task.Run(()=>action switch { "pause"=>app.GroupSync.Pause(true), "resume"=>app.GroupSync.Pause(false), _=>app.GroupSync.Status() });
+            }
+            // sync_groups compatibility wrapper
+            if(action=="sync")return await app.GroupSync.Synchronize();
+            if(action=="pause")return await Task.Run(()=>app.GroupSync.Pause(true));
+            if(action=="resume")return await Task.Run(()=>app.GroupSync.Pause(false));
+            if(action=="status")return await Task.Run(()=>app.GroupSync.Status());
+            throw new InvalidOperationException("Sync groups have been replaced by decentralized peer-to-peer mesh sync (use sync_mesh and sync_peers).");
         }
         if (name == "lan_sync_control" && a["externalAddress"] is not null && a["action"]?.GetValue<string>() != "external_address")
             throw new ArgumentException("externalAddress is only supported for external_address");
@@ -722,6 +759,38 @@ public sealed class McpTools
                 };
             case "get_logs": return Logs(a);
             case "show_window": Shell.Current.ShowMainWindow(); return new JsonObject { ["shown"] = true };
+            case "settings_window":
+            {
+                var winAction = Required(a, "action").GetValue<string>();
+                if (winAction == "close")
+                {
+                    SettingsWindow.CloseOpen();
+                    return new JsonObject { ["open"] = false };
+                }
+                if (winAction == "open")
+                {
+                    var main = Shell.Current.Main ?? throw new InvalidOperationException("Main window not ready");
+                    SettingsWindow.ShowFor(main, a["section"]?.GetValue<string>(), activate: a["activate"]?.GetValue<bool>() == true);
+                    var win = SettingsWindow.OpenInstance;
+                    return new JsonObject { ["open"] = win is not null, ["selectedSection"] = win?.SelectedSection };
+                }
+                if (winAction == "capture")
+                {
+                    var win = SettingsWindow.OpenInstance ?? throw new InvalidOperationException("Settings window is not open");
+                    if (a["section"]?.GetValue<string>() is { Length: > 0 } sec) win.Select(sec);
+                    var targetPath = Path.GetFullPath(Required(a, "path").GetValue<string>());
+                    var allowedTemp = Path.GetFullPath(Path.GetTempPath());
+                    var allowedData = Path.GetFullPath(AppPaths.DataDir);
+                    if (!targetPath.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
+                        || (!targetPath.StartsWith(allowedTemp, StringComparison.OrdinalIgnoreCase)
+                            && !targetPath.StartsWith(allowedData, StringComparison.OrdinalIgnoreCase)))
+                        throw new ArgumentException("Capture path must be a .png inside temp or app data directory");
+                    var (w, h) = win.RenderToPng(targetPath);
+                    return new JsonObject { ["captured"] = true, ["path"] = targetPath, ["width"] = w, ["height"] = h, ["selectedSection"] = win.SelectedSection };
+                }
+                var cur = SettingsWindow.OpenInstance;
+                return new JsonObject { ["open"] = cur is not null, ["selectedSection"] = cur?.SelectedSection };
+            }
             default: throw new ArgumentException("Unknown tool: " + name);
         }
     }

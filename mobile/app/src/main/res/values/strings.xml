@@ -538,7 +538,6 @@
     <string name="analysis_manual">Manual only</string>
     <string name="tags_batch_title">Correct tags · %1$d songs</string>
     <string name="tags_batch_hint">Choose the dimensions to change. Apply saves all selected songs together (up to 1,000); Cancel discards this draft.</string>
-    <string name="tags_unchanged">Keep unchanged</string>
     <string name="tags_restore_auto">Restore automatic</string>
     <string name="tags_mixed">Mixed values</string>
     <string name="tags_mixed_source">Mixed sources</string>

@@ -119,7 +119,7 @@ public sealed class SmartTagTests
         Assert.Equal(h.Track(150).Id, ((JeekMusic.UI.ViewModels.SongRow)h.Table.SelectedItem!).Track!.Id); menu.Close();
         var item = h.Window.TagCorrectionItem([h.Track(150)]); item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)); h.Pump();
         var dialog = Assert.Single(h.Window.OwnedWindows.OfType<SmartTagDialog>());
-        Find<RadioButton>(dialog, "VOICEVOCAL").IsChecked = true; Find<Button>(dialog, "ApplyTags").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Find<ToggleButton>(dialog, "VOICEVOCAL").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Find<Button>(dialog, "ApplyTags").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await Until(() => !dialog.IsVisible && !h.Vm.ComputingRows); h.Pump();
         Assert.Equal(h.Track(151).Id, ((JeekMusic.UI.ViewModels.SongRow)h.Table.SelectedItem!).Track!.Id);
         Assert.Empty(h.Player.Queue.Items);
@@ -474,13 +474,19 @@ public sealed class SmartTagTests
         try
         {
             Assert.False(Find<Button>(dialog, "ApplyTags")!.IsEnabled);
-            Assert.Equal(16, dialog.GetLogicalDescendants().OfType<RadioButton>().Count());
-            Assert.Equal(4, dialog.GetLogicalDescendants().OfType<RadioButton>().Count(r => r.IsChecked == true));
-            var option = Find<RadioButton>(dialog, "MOODSPORT")!;
-            option.IsChecked = true; Assert.True(Find<Button>(dialog, "ApplyTags")!.IsEnabled);
-            Find<RadioButton>(dialog, "MOODKeep")!.IsChecked = true;
+            var buttons = dialog.GetLogicalDescendants().OfType<ToggleButton>().ToArray();
+            Assert.Equal(12, buttons.Length);
+            Assert.DoesNotContain(buttons, b => b.Name?.EndsWith("Keep", StringComparison.Ordinal) == true);
+            Assert.Equal(4, buttons.Count(b => b.IsChecked == true));
+            Assert.All(Enum.GetValues<TagDimension>(), d => Assert.True(Find<ToggleButton>(dialog, d + "Auto").IsChecked));
+            var option = Find<ToggleButton>(dialog, "MOODSPORT");
+            option.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.True(option.IsChecked); Assert.False(Find<ToggleButton>(dialog, "MOODAuto").IsChecked);
+            Assert.True(Find<Button>(dialog, "ApplyTags")!.IsEnabled);
+            Find<ToggleButton>(dialog, "MOODAuto").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.True(Find<ToggleButton>(dialog, "MOODAuto").IsChecked); Assert.False(option.IsChecked);
             Assert.False(Find<Button>(dialog, "ApplyTags")!.IsEnabled);
-            option.IsChecked = true;
+            option.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Assert.Empty(h.App.Db.TagOverrides());
             if (close == "cancel") Find<Button>(dialog, "CancelTags")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             else if (close == "escape") Press(dialog, Key.Escape);
@@ -489,6 +495,57 @@ public sealed class SmartTagTests
             Assert.Empty(h.App.Db.TagOverrides());
         }
         finally { dialog.Close(); owner.Close(); }
+    });
+
+    [Fact]
+    public Task DialogHighlightsCurrentManualStateAndHandlesMixedMultiSelection() => Run(async () =>
+    {
+        using var h = new Harness();
+        await h.App.SmartTags.Override([h.Tracks[0]], new Dictionary<TagDimension, Tag?> { [TagDimension.VOICE] = Tag.VOCAL });
+        var owner = new Window { Width = 650, Height = 600 }; owner.Show();
+        // Single track with manual VOICE=VOCAL: VOICEVOCAL is lit, other 3 dimensions have Auto lit.
+        var single = new SmartTagDialog(h.App, [h.Tracks[0]]);
+        var singleShown = single.ShowDialog(owner); Pump(single);
+        try
+        {
+            Assert.True(Find<ToggleButton>(single, "VOICEVOCAL").IsChecked);
+            Assert.False(Find<ToggleButton>(single, "VOICEAuto").IsChecked);
+            Assert.False(Find<ToggleButton>(single, "VOICEINSTRUMENTAL").IsChecked);
+            Assert.True(Find<ToggleButton>(single, "MOODAuto").IsChecked);
+            Assert.False(Find<Button>(single, "ApplyTags").IsEnabled);
+            // Clicking already-active manual button stays checked with no pending change.
+            Find<ToggleButton>(single, "VOICEVOCAL").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.True(Find<ToggleButton>(single, "VOICEVOCAL").IsChecked);
+            Assert.False(Find<Button>(single, "ApplyTags").IsEnabled);
+            // Switching to Auto enables Apply; switching back to VOICEVOCAL disables Apply.
+            Find<ToggleButton>(single, "VOICEAuto").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.True(Find<ToggleButton>(single, "VOICEAuto").IsChecked);
+            Assert.True(Find<Button>(single, "ApplyTags").IsEnabled);
+            Find<ToggleButton>(single, "VOICEVOCAL").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.False(Find<Button>(single, "ApplyTags").IsEnabled);
+            single.Close(); await singleShown;
+        }
+        finally { single.Close(); }
+        // Multi-track with mixed VOICE (track 0 manual VOCAL, track 1 auto): no VOICE button lit initially.
+        var mixed = new SmartTagDialog(h.App, h.Tracks);
+        var mixedShown = mixed.ShowDialog(owner); Pump(mixed);
+        try
+        {
+            Assert.False(Find<ToggleButton>(mixed, "VOICEAuto").IsChecked);
+            Assert.False(Find<ToggleButton>(mixed, "VOICEVOCAL").IsChecked);
+            Assert.False(Find<ToggleButton>(mixed, "VOICEINSTRUMENTAL").IsChecked);
+            Assert.True(Find<ToggleButton>(mixed, "MOODAuto").IsChecked);
+            Assert.False(Find<Button>(mixed, "ApplyTags").IsEnabled);
+            // Selecting a value on mixed dimension lights it; clicking it again unlights back to untouched.
+            Find<ToggleButton>(mixed, "VOICEVOCAL").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.True(Find<ToggleButton>(mixed, "VOICEVOCAL").IsChecked);
+            Assert.True(Find<Button>(mixed, "ApplyTags").IsEnabled);
+            Find<ToggleButton>(mixed, "VOICEVOCAL").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.False(Find<ToggleButton>(mixed, "VOICEVOCAL").IsChecked);
+            Assert.False(Find<Button>(mixed, "ApplyTags").IsEnabled);
+            mixed.Close(); await mixedShown;
+        }
+        finally { mixed.Close(); owner.Close(); }
     });
 
     [Theory]
@@ -504,19 +561,21 @@ public sealed class SmartTagTests
             Assert.Contains(L.T("自动"), Find<TextBlock>(dialog, "CurrentVOICE")!.Text);
             dialog.SetRenderScaling(1.5); Pump(dialog);
             TypographyTests.Save(dialog, $"smart-tags-{language}-{width}");
-            var radios = dialog.GetLogicalDescendants().OfType<RadioButton>().ToArray();
+            var buttons = dialog.GetLogicalDescendants().OfType<ToggleButton>().ToArray();
             var scroll = dialog.GetLogicalDescendants().OfType<ScrollViewer>().First();
-            foreach (var radio in radios)
+            foreach (var button in buttons)
             {
-                var p = radio.TranslatePoint(default, scroll)!.Value;
-                Assert.True(radio.Bounds.Width > 0);
+                var p = button.TranslatePoint(default, scroll)!.Value;
+                Assert.True(button.Bounds.Width > 0);
                 Assert.InRange(p.X, -.5, scroll.Bounds.Width);
-                Assert.True(p.X + radio.Bounds.Width <= scroll.Bounds.Width + .5);
+                Assert.True(p.X + button.Bounds.Width <= scroll.Bounds.Width + .5);
             }
-            var keep = Find<RadioButton>(dialog, "VOICEKeep")!;
-            keep.Focus(); Press(dialog, Key.Right);
-            Assert.True(Find<RadioButton>(dialog, "VOICEVOCAL")!.IsChecked);
-            Press(dialog, Key.Space); // Radio selection, never playback.
+            var auto = Find<ToggleButton>(dialog, "VOICEAuto");
+            auto.Focus(); Press(dialog, Key.Right);
+            var vocal = Find<ToggleButton>(dialog, "VOICEVOCAL");
+            Assert.True(vocal.IsFocused);
+            Press(dialog, Key.Space); // Toggle selection, never playback.
+            Assert.True(vocal.IsChecked); Assert.False(auto.IsChecked);
             Assert.False(h.App.Player.EngineReady);
             Find<Button>(dialog, "ApplyTags")!.Focus(); Press(dialog, Key.Enter);
             await shown;
@@ -536,7 +595,7 @@ public sealed class SmartTagTests
         var shown = dialog.ShowDialog(owner); Pump(dialog);
         try
         {
-            Find<RadioButton>(dialog, "GENRECLASSICAL").IsChecked = true;
+            Find<ToggleButton>(dialog, "GENRECLASSICAL").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Find<Button>(dialog, "ApplyTags").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             for (var i = 0; i < 100 && !Find<TextBlock>(dialog, "TagSaveError").IsVisible; i++) await Task.Delay(10);
             Assert.True(dialog.IsVisible); Assert.True(Find<TextBlock>(dialog, "TagSaveError").IsVisible);
@@ -674,7 +733,7 @@ public sealed class SmartTagTests
         try
         {
             var panel = Assert.IsType<StackPanel>(panelItem.Header);
-            var first = Find<ToggleButton>(panel, "QuickMOODSPORT");
+            var first = Find<ToggleButton>(panel, "QuickMOODAuto");
             foreach (var button in panel.GetLogicalDescendants().OfType<ToggleButton>())
             {
                 var point = button.TranslatePoint(default, panelItem)!.Value;
@@ -682,7 +741,8 @@ public sealed class SmartTagTests
                 Assert.True(point.X + button.Bounds.Width <= panelItem.Bounds.Width + .5);
             }
             panelItem.Focus(); Press(panelItem, Key.Right); Assert.True(first.IsFocused);
-            Press(first, Key.Right); Assert.True(Find<ToggleButton>(panel, "QuickMOODNON_SPORT").IsFocused);
+            Press(first, Key.Right); Assert.True(Find<ToggleButton>(panel, "QuickMOODSPORT").IsFocused);
+            Press(Find<ToggleButton>(panel, "QuickMOODSPORT"), Key.Right); Assert.True(Find<ToggleButton>(panel, "QuickMOODNON_SPORT").IsFocused);
             Press(Find<ToggleButton>(panel, "QuickMOODNON_SPORT"), Key.Down);
             var voice = Find<ToggleButton>(panel, "QuickVOICEINSTRUMENTAL"); Assert.True(voice.IsFocused);
             h.App.Db.Exec("CREATE TRIGGER fail_quick BEFORE INSERT ON tag_override BEGIN SELECT RAISE(ABORT, 'simulated quick save failure'); END");

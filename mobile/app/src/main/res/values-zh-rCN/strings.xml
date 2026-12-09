@@ -530,7 +530,6 @@
     <string name="analysis_manual">仅手动分析</string>
     <string name="tags_batch_title">修正标签 · %1$d 首</string>
     <string name="tags_batch_hint">选择要修改的维度，应用后一起保存所选歌曲（最多 1,000 首）；取消不保存。</string>
-    <string name="tags_unchanged">保持不变</string>
     <string name="tags_restore_auto">恢复自动</string>
     <string name="tags_mixed">多个值</string>
     <string name="tags_mixed_source">混合来源</string>

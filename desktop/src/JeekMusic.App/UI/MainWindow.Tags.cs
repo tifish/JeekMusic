@@ -71,7 +71,7 @@ public partial class MainWindow
         var error = new TextBlock { Name = "QuickTagError", IsVisible = false, TextWrapping = TextWrapping.Wrap, MaxWidth = 420 };
         foreach (var (_, dimension, label) in TagColumns)
         {
-            var row = new Grid { ColumnDefinitions = new ColumnDefinitions(L.IsEnglish ? "156,76,104,80" : "188,72,72,84"), ColumnSpacing = 4, MinHeight = 44 };
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions(L.IsEnglish ? "156,64,84,112" : "188,68,72,88"), ColumnSpacing = 4, MinHeight = 44 };
             var currentValue=new TextBlock { Name="QuickCurrent"+dimension,Text=QuickCurrentValue(targets,current,dimension),FontWeight=FontWeight.SemiBold,
                 VerticalAlignment=VerticalAlignment.Center,TextWrapping=TextWrapping.NoWrap,TextTrimming=TextTrimming.CharacterEllipsis,MaxLines=1 };
             AutomationProperties.SetName(currentValue,L.T(label)+": "+currentValue.Text);
@@ -79,7 +79,7 @@ public partial class MainWindow
             var column = 1;
             foreach (var (value, text, marked) in TagChoices(targets, current, dimension))
             {
-                var button = new ToggleButton { Name = "Quick" + dimension + (value?.ToString() ?? "Auto"), Content = value is null && L.IsEnglish ? L.T("自动") : text,
+                var button = new ToggleButton { Name = "Quick" + dimension + (value?.ToString() ?? "Auto"), Content = text,
                     IsChecked = marked, Padding = new Thickness(6, 4), MinHeight = 30,
                     HorizontalContentAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
                 AutomationProperties.SetAutomationId(button, button.Name);
@@ -91,6 +91,12 @@ public partial class MainWindow
                 {
                     e.Handled = true;
                     if (_quickTagSaving) return;
+                    if (TagChoices(targets, _app.SmartTags.Read(), dimension).Single(c => c.Value == value).Marked)
+                    {
+                        RefreshCurrent();
+                        button.Focus();
+                        return;
+                    }
                     panel.IsEnabled = false; error.IsVisible = false;
                     await ApplyQuickTag(targets, dimension, value, selection);
                     panel.IsEnabled = true;
@@ -140,8 +146,8 @@ public partial class MainWindow
     static IEnumerable<(Tag? Value, string Text, bool Marked)> TagChoices(Track[] targets, IReadOnlyDictionary<string, SongTags> current, TagDimension dimension)
     {
         var states = targets.Select(t => current.GetValueOrDefault(t.TrackKey)).ToArray();
-        foreach (var value in Core.Analysis.Tags.Of(dimension).Select(t => (Tag?)t).Append(null))
-            yield return (value, value is { } tag ? Text.TagName(tag.ToString()) : L.T("恢复自动"),
+        foreach (var value in Core.Analysis.Tags.Of(dimension).Select(t => (Tag?)t).Prepend(null))
+            yield return (value, value is { } tag ? Text.TagName(tag.ToString()) : L.T("自动"),
                 states.Length > 0 && states.All(s => value is null ? !Text.TagManual(s, dimension)
                     : Text.TagManual(s, dimension) && Text.TagValue(s, dimension) == value));
     }

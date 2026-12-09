@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using ToggleButton = Avalonia.Controls.Primitives.ToggleButton;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -9,9 +10,11 @@ using JeekMusic.Library;
 
 namespace JeekMusic.UI;
 
-/// <summary>四个二元分类在同一面板编辑；只有应用时才提交明确选中的维度。</summary>
+/// <summary>四个二元分类在同一面板编辑；每维提供自动/正值/负值三个状态按钮，当前状态高亮，仅提交相对初始状态有变更的维度。</summary>
 internal sealed class SmartTagDialog : Window
 {
+    internal readonly record struct InitialChoice(bool HasUniform, Tag? Value);
+
     readonly Dictionary<TagDimension, Tag?> _changes = [];
     bool _saving;
 
@@ -39,40 +42,80 @@ internal sealed class SmartTagDialog : Window
         apply.Classes.Add("accent");
         var cancel = new Button { Name = "CancelTags", Content = L.T("取消"), IsCancel = true, MinWidth = 80,
             HorizontalContentAlignment = HorizontalAlignment.Center };
-        RadioButton? first = null;
+        var allButtons = new List<ToggleButton>();
+        ToggleButton? first = null;
         foreach (var dimension in Enum.GetValues<TagDimension>())
         {
             var name = DimensionName(dimension);
+            var summary = Summary(targets, current, dimension);
+            var initial = InitialChoiceOf(targets, current, dimension);
             var group = new StackPanel { Spacing = 6 };
             group.Children.Add(new TextBlock { Text = name, FontWeight = FontWeight.SemiBold });
-            group.Children.Add(new TextBlock { Name = "Current" + dimension, Text = Summary(targets, current, dimension),
+            group.Children.Add(new TextBlock { Name = "Current" + dimension, Text = summary,
                 TextWrapping = TextWrapping.Wrap, Opacity = .7 });
             var options = new WrapPanel();
-            var radios = new List<RadioButton>();
-            void Add(string label, string suffix, bool keep, Tag? tag)
+            var rowButtons = new List<(ToggleButton Button, Tag? Tag)>();
+            void SyncRow()
             {
-                var radio = new RadioButton { Name = dimension + suffix, Content = label, GroupName = dimension.ToString(),
-                    IsChecked = keep, Margin = new Thickness(0, 0, 16, 8) };
-                AutomationProperties.SetName(radio, name + ": " + label);
-                radio.IsCheckedChanged += (_, _) =>
+                foreach (var (btn, opt) in rowButtons)
+                    btn.IsChecked = _changes.TryGetValue(dimension, out var chosen) ? chosen == opt : initial.HasUniform && initial.Value == opt;
+                apply.IsEnabled = _changes.Count > 0 && !_saving;
+            }
+            void Add(string label, string suffix, Tag? tag)
+            {
+                var button = new ToggleButton
                 {
-                    if (radio.IsChecked != true) return;
-                    if (keep) _changes.Remove(dimension); else _changes[dimension] = tag;
-                    apply.IsEnabled = _changes.Count > 0 && !_saving;
+                    Name = dimension + suffix,
+                    Content = label,
+                    IsChecked = initial.HasUniform && initial.Value == tag,
+                    Padding = new Thickness(12, 6),
+                    MinHeight = 32,
+                    Margin = new Thickness(0, 0, 8, 8),
+                    HorizontalContentAlignment = HorizontalAlignment.Center,
+                    VerticalContentAlignment = VerticalAlignment.Center,
                 };
-                radio.KeyDown += (_, e) =>
+                AutomationProperties.SetAutomationId(button, button.Name);
+                AutomationProperties.SetName(button, name + ": " + label);
+                AutomationProperties.SetHelpText(button, summary);
+                button.Click += (_, _) =>
+                {
+                    if (_saving) { SyncRow(); return; }
+                    if (initial.HasUniform)
+                    {
+                        if (tag == initial.Value) _changes.Remove(dimension);
+                        else _changes[dimension] = tag;
+                    }
+                    else
+                    {
+                        if (_changes.TryGetValue(dimension, out var prev) && prev == tag) _changes.Remove(dimension);
+                        else _changes[dimension] = tag;
+                    }
+                    SyncRow();
+                };
+                button.KeyDown += (_, e) =>
                 {
                     if (e.KeyModifiers != KeyModifiers.None || e.Key is not (Key.Left or Key.Right or Key.Up or Key.Down)) return;
-                    var step = e.Key is Key.Left or Key.Up ? -1 : 1;
-                    var next = radios[(radios.IndexOf(radio) + step + radios.Count) % radios.Count];
-                    next.IsChecked = true; next.Focus(); e.Handled = true;
+                    var index = allButtons.IndexOf(button);
+                    if (index < 0) return;
+                    var nextIndex = e.Key switch
+                    {
+                        Key.Left => index - 1,
+                        Key.Right => index + 1,
+                        Key.Up => index - 3,
+                        Key.Down => index + 3,
+                        _ => index,
+                    };
+                    var wrapped = (nextIndex % allButtons.Count + allButtons.Count) % allButtons.Count;
+                    allButtons[wrapped].Focus();
+                    e.Handled = true;
                 };
-                first ??= radio;
-                radios.Add(radio); options.Children.Add(radio);
+                first ??= button;
+                rowButtons.Add((button, tag));
+                allButtons.Add(button);
+                options.Children.Add(button);
             }
-            Add(L.T("保持不变"), "Keep", true, null);
-            foreach (var tag in Core.Analysis.Tags.Of(dimension)) Add(Text.TagName(tag.ToString()), tag.ToString(), false, tag);
-            Add(L.T("恢复自动"), "Auto", false, null);
+            Add(L.T("自动"), "Auto", null);
+            foreach (var tag in Core.Analysis.Tags.Of(dimension)) Add(Text.TagName(tag.ToString()), tag.ToString(), tag);
             group.Children.Add(options);
             panel.Children.Add(new Border { Classes = { "settings-card" }, Child = group });
         }
@@ -113,6 +156,17 @@ internal sealed class SmartTagDialog : Window
     {
         TagDimension.MOOD => L.T("运动"), TagDimension.VOICE => L.T("人声"), TagDimension.CALMNESS => L.T("平静程度"), _ => L.T("曲风"),
     };
+
+    internal static InitialChoice InitialChoiceOf(IReadOnlyList<Track> tracks, IReadOnlyDictionary<string, SongTags> tags, TagDimension dimension)
+    {
+        if (tracks.Count == 0) return new(false, null);
+        var states = tracks.Select(t =>
+        {
+            var state = tags.GetValueOrDefault(t.TrackKey);
+            return Text.TagManual(state, dimension) ? Text.TagValue(state, dimension) : null;
+        }).Distinct().ToArray();
+        return states.Length == 1 ? new(true, states[0]) : new(false, null);
+    }
 
     internal static string Summary(IReadOnlyList<Track> tracks, IReadOnlyDictionary<string, SongTags> tags, TagDimension dimension)
     {

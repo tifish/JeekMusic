@@ -187,4 +187,15 @@ class MeshReplicaTest {
         assertEquals(0, projectionReads)
         assertEquals(502L, replica.info().getLong("head"))
     }
+
+    @Test
+    fun cacheTrackMatchesToleratesWholeFileVbrDurationDriftWhileProtectingCueSubtracks() {
+        assertTrue(SyncService.cacheTrackMatches(8_078_104L, 336_509L, 0L, isCue = false, 8_078_104L, 403_805L, 0L))
+        assertFalse(SyncService.cacheTrackMatches(8_078_104L, 336_509L, 0L, isCue = false, 8_078_105L, 336_509L, 0L))
+        assertFalse(SyncService.cacheTrackMatches(8_078_104L, 336_509L, 0L, isCue = false, 8_078_104L, 336_509L, 426L))
+
+        assertTrue(SyncService.cacheTrackMatches(334_579_648L, 542_000L, 34_426L, isCue = true, 334_579_648L, 542_800L, 34_426L))
+        assertFalse(SyncService.cacheTrackMatches(334_579_648L, 542_000L, 34_426L, isCue = true, 334_579_648L, 544_000L, 34_426L))
+        assertFalse(SyncService.cacheTrackMatches(334_579_648L, 542_000L, 34_426L, isCue = true, 334_579_648L, 542_000L, 34_500L))
+    }
 }

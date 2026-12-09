@@ -48,7 +48,7 @@ class LanguageExchange(private val db: JeekDatabase) {
                     require(state != "auto" || source == "MANUAL")
                     require(languages.size <= 16 && languages.distinct().size == languages.size && languages.all { it.matches(Regex("[a-z]{2,3}|other")) })
                     require((state == "known") == languages.isNotEmpty() && at >= 0 && (confidence == null || confidence.isFinite() && confidence in 0.0..1.0))
-                    if (row.getLong("size") != track.size || abs(row.getLong("duration_ms") - track.durationMs) > 1000 || row.getLong("start_ms") != (track.startMs ?: 0L)) { metadataMismatch++;continue }
+                    if (!SyncService.cacheTrackMatches(track.size, track.durationMs, track.startMs ?: 0L, track.cueTrackNo != null, row.getLong("size"), row.getLong("duration_ms"), row.getLong("start_ms"))) { metadataMismatch++;continue }
                     val prior = old[source]
                     if (prior != null && prior.signature == track.languageSignature()) {
                         if (prior.updatedAt > at) continue

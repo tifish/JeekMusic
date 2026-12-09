@@ -70,4 +70,30 @@ public sealed class AnalysisPipelineTests
             (_, _, _, _) => Task.FromResult(new float[640]));
         Assert.False(data.Complete); Assert.Equal("decode:insufficient_samples", AnalysisEvidence.Parse(data.AnalysisEvidence)!.Segments[0].Error);
     }
+
+    [Fact]
+    public async Task WholeTrackWindowAllowsSlightMetadataDurationOverestimateAndMp3ProbeMeasuresFrames()
+    {
+        var wholeTrack = new Track { Id = 2, TrackKey = "short", Title = "Short", FileName = "short.mp3", Dir = "", ArtistDisplay = "", DurationMs = 32_736 };
+        var data = await TrackAnalyzer.Analyze("synthetic", wholeTrack, default, (_, _) => (Score, [Score]),
+            (_, _, _, _) => Task.FromResult(new float[32_100 * 32])); // 32.1s real PCM vs 32.736s metadata
+        Assert.True(data.Complete);
+
+        // Synthetic MPEG1 Layer-3 128kbps 44.1kHz frames (417 bytes each, 1152 samples ~= 26.122ms/frame) + ID3v2 header + ID3v1 footer
+        using var ms = new MemoryStream();
+        ms.Write("ID3"u8);
+        ms.Write([3, 0, 0, 0, 0, 0, 10]); // 10-byte ID3v2 body
+        ms.Write(new byte[10]);
+        for (int i = 0; i < 100; i++)
+        {
+            ms.Write([0xFF, 0xFB, 0x90, 0x00]); // MPEG1, Layer III, 128 kbps, 44100 Hz, no padding -> 417 bytes
+            ms.Write(new byte[413]);
+        }
+        ms.Write("TAG"u8);
+        ms.Write(new byte[125]);
+        var probed = PcmDecoder.ProbeMp3FrameDurationMs(ms.ToArray());
+        Assert.NotNull(probed);
+        Assert.InRange(probed!.Value, 2600, 2625);
+        Assert.Null(PcmDecoder.ProbeMp3FrameDurationMs("not-an-mp3"u8));
+    }
 }

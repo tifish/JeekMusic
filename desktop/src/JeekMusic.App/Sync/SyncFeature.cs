@@ -368,7 +368,7 @@ public sealed partial class SyncFeature : IFeature
             foreach (var item in items)
             {
                 if (match(item.Key) is not { } key || _app.Library.ByKey(key) is not { } t || item.Value is not JsonObject data) continue;
-                if (Number(data["size"]) != t.Size || Math.Abs(Number(data["duration_ms"]) - t.DurationMs) > 1000) continue;
+                if (!CacheTrackMatches(t, Number(data["size"]), Number(data["duration_ms"]), t.StartMs ?? 0L)) continue;
                 if (_app.Db.Features(key) is { Failed: false } old && old.AnalyzerVersion == AnalysisFeature.AnalyzerVersion && old.Signature == AnalysisFeature.Signature(t) && FeaturesData.Parse(old.Data)?.Complete == true) continue;
                 if (data["features"] is not { } features || FeaturesData.Parse(features.ToJsonString())?.Complete != true) continue;
                 void SaveFeature() => _app.Db.SaveFeatures(new FeaturesRow(key, AnalysisFeature.Signature(t), AnalysisFeature.AnalyzerVersion, features.ToJsonString(), false));

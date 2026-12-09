@@ -327,7 +327,7 @@ class SyncService @Inject constructor(
             for (ref in items.keys()) {
                 val t = match(ref)?.let(byKey::get) ?: continue
                 val item = items.optJSONObject(ref) ?: continue
-                if (item.optLong("size") != t.size || kotlin.math.abs(item.optLong("duration_ms") - t.durationMs) > 1000) continue
+                if (!cacheTrackMatches(t.size, t.durationMs, t.startMs ?: 0L, t.cueTrackNo != null, item.optLong("size"), item.optLong("duration_ms"), item.optLong("start_ms", t.startMs ?: 0L))) continue
                 val old = db.tagDao().features(t.trackKey)
                 if (old != null && old.complete() && old.analyzerVersion == TagRepository.ANALYZER_VERSION && old.signature == "${t.dateModified}:${t.size}") continue
                 val f = item.optJSONObject("features") ?: continue
@@ -637,5 +637,27 @@ class SyncService @Inject constructor(
             }
         }
         syncNow()
+    }
+
+    companion object {
+        /**
+         * Cross-platform cache matching: whole files (non-CUE) match by exact path + byte size
+         * because Windows TagLib and Android MediaStore can diverge by tens of seconds on VBR MP3s
+         * without Xing/VBRI headers; CUE sub-tracks share one parent file size so still require
+         * exact start_ms and <=1s duration match.
+         */
+        internal fun cacheTrackMatches(
+            trackSize: Long,
+            trackDurationMs: Long,
+            trackStartMs: Long,
+            isCue: Boolean,
+            entrySize: Long,
+            entryDurationMs: Long,
+            entryStartMs: Long,
+        ): Boolean {
+            if (entrySize != trackSize || entryStartMs != trackStartMs) return false
+            if (isCue || trackStartMs > 0L) return kotlin.math.abs(entryDurationMs - trackDurationMs) <= 1000L
+            return true
+        }
     }
 }

@@ -160,10 +160,11 @@ public sealed partial class SingingLanguageService : IDisposable
         }
         finally { if(File.Exists(temporary)) File.Delete(temporary); }
     }
-    internal static IReadOnlyList<(long StartMs,long EndMs)> Windows(Track track)
+    internal static IReadOnlyList<(long StartMs,long EndMs)> Windows(Track track,long? durationOverrideMs=null)
     {
         var start=track.StartMs??0;
-        var duration=Math.Max(0,Math.Min(track.DurationMs,(track.EndMs??(start+track.DurationMs))-start));
+        var baseDuration=durationOverrideMs??track.DurationMs;
+        var duration=Math.Max(0,Math.Min(baseDuration,(track.EndMs??(start+baseDuration))-start));
         if(duration<3000) return [];
         var length=Math.Min(20000,duration);
         var windows=new List<(long StartMs,long EndMs)>();
@@ -177,28 +178,37 @@ public sealed partial class SingingLanguageService : IDisposable
     async Task<SingingLanguage> Analyze(Track track,WhisperProcessor processor,AudioTagger tagger,CancellationToken ct)
     {
         var path=ValidateRecording(track);
-        var samples=new JsonArray();
-        foreach(var (from,to) in Windows(track)) {
-            ct.ThrowIfCancellationRequested();
-            var pcm=await PcmDecoder.Window(path,from,to,ct,16_000);
-            if(pcm.Length<(to-from)*16-1600) throw new InvalidDataException("Truncated vocal-language sample");
-            var score=tagger.Analyze(pcm,16_000,ct);
-            var sample=new JsonObject { ["startMs"]=from,["endMs"]=to,["vocalScore"]=score?.Vocal,["language"]=null,["probability"]=null,["speechConfirmed"]=false };
-            samples.Add((JsonNode)sample);
-            if(score is null || score.Vocal<Clap2Model.VocalThreshold || pcm.Length<48000) continue;
-            ct.ThrowIfCancellationRequested();
-            var (language,probability)=processor.DetectLanguageWithProbability(pcm);
-            ct.ThrowIfCancellationRequested();
-            sample["language"]=language; sample["probability"]=float.IsFinite(probability)?(double)probability:null;
-            if(language is null || !float.IsFinite(probability) || probability<.6) continue;
-            processor.ChangeLanguage(language);
-            var letters=0;
-            await foreach(var segment in processor.ProcessAsync(pcm,ct))
-                if(float.IsFinite(segment.NoSpeechProbability) && segment.NoSpeechProbability<.6f && segment.Probability>=.25f)
-                    letters+=segment.Text.Count(char.IsLetter);
-            sample["speechConfirmed"]=letters>=4;
+        async Task<JsonArray> SampleAll(IReadOnlyList<(long StartMs,long EndMs)> windows)
+        {
+            var samples=new JsonArray();
+            foreach(var (from,to) in windows) {
+                ct.ThrowIfCancellationRequested();
+                var pcm=await PcmDecoder.Window(path,from,to,ct,16_000);
+                if(pcm.Length<(to-from)*16-1600) throw new InvalidDataException("Truncated vocal-language sample");
+                var score=tagger.Analyze(pcm,16_000,ct);
+                var sample=new JsonObject { ["startMs"]=from,["endMs"]=to,["vocalScore"]=score?.Vocal,["language"]=null,["probability"]=null,["speechConfirmed"]=false };
+                samples.Add((JsonNode)sample);
+                if(score is null || score.Vocal<Clap2Model.VocalThreshold || pcm.Length<48000) continue;
+                ct.ThrowIfCancellationRequested();
+                var (language,probability)=processor.DetectLanguageWithProbability(pcm);
+                ct.ThrowIfCancellationRequested();
+                sample["language"]=language; sample["probability"]=float.IsFinite(probability)?(double)probability:null;
+                if(language is null || !float.IsFinite(probability) || probability<.6) continue;
+                processor.ChangeLanguage(language);
+                var letters=0;
+                await foreach(var segment in processor.ProcessAsync(pcm,ct))
+                    if(float.IsFinite(segment.NoSpeechProbability) && segment.NoSpeechProbability<.6f && segment.Probability>=.25f)
+                        letters+=segment.Text.Count(char.IsLetter);
+                sample["speechConfirmed"]=letters>=4;
+            }
+            return samples;
         }
-        return Aggregate(samples);
+        try { return Aggregate(await SampleAll(Windows(track))); }
+        catch(Exception ex) when (ex is IOException or InvalidDataException && track.CueTrackNo is null && track.EndMs is null
+            && PcmDecoder.TryProbeMp3DurationMs(path) is { } actualDuration && actualDuration>0 && actualDuration<track.DurationMs-250)
+        {
+            return Aggregate(await SampleAll(Windows(track,actualDuration)));
+        }
     }
     internal static SingingLanguage Aggregate(JsonArray samples)
     {

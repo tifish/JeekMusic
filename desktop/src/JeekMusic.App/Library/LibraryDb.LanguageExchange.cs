@@ -131,7 +131,7 @@ public sealed partial class LibraryDb
                         if(source is not ("AUTO" or "MANUAL") || state is not ("known" or "unknown" or "instrumental" or "auto") || state=="auto" && source!="MANUAL" ||
                             languages.Length>16 || languages.Distinct().Count()!=languages.Length || languages.Any(l=>!System.Text.RegularExpressions.Regex.IsMatch(l,"^(?:[a-z]{2,3}|other)$")) ||
                             (state=="known")!=(languages.Length>0) || at<0 || confidence is { } p && (!double.IsFinite(p) || p<0 || p>1)) throw new ArgumentException("Invalid vocal-language evidence");
-                        if(row["size"]!.GetValue<long>()!=track.Size || Math.Abs(row["duration_ms"]!.GetValue<long>()-track.DurationMs)>1000 || row["start_ms"]!.GetValue<long>()!=(track.StartMs??0)) continue;
+                        if(!Sync.SyncFeature.CacheTrackMatches(track.Size,track.DurationMs,track.StartMs??0,track.EndMs is not null,row["size"]!.GetValue<long>(),row["duration_ms"]!.GetValue<long>(),row["start_ms"]!.GetValue<long>())) continue;
                         priorKey.Value=key; priorSource.Value=source; priorSig.Value=signature;
                         using(var reader=prior.ExecuteReader()) if(reader.Read()) {
                             var existing=reader.GetInt64(0);

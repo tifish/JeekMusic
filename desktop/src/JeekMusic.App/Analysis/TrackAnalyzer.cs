@@ -30,7 +30,11 @@ public static class TrackAnalyzer
                 try
                 {
                     if (pcm is null) { decodes++; pcm = await decode(path, w.StartMs, w.EndMs, ct); }
-                    if (pcm.Length < (w.EndMs - w.StartMs) * (Clap2Model.SampleRate / 1000) - (Clap2Model.SampleRate / 10))
+                    var expectedSamples = (w.EndMs - w.StartMs) * (Clap2Model.SampleRate / 1000);
+                    var minAcceptable = expectedSamples > 10 * Clap2Model.SampleRate
+                        ? Math.Max(10 * Clap2Model.SampleRate, (long)(expectedSamples * 0.85))
+                        : expectedSamples - (Clap2Model.SampleRate / 10);
+                    if (pcm.Length < minAcceptable)
                     { pcm = null; throw new InvalidDataException("truncated_window"); }
                     if (pcm.Length < Clap2Model.MinSamples) { error = "decode:insufficient_samples"; break; }
                     if (pcm.Length > longest.Length) longest = pcm;
@@ -51,6 +55,17 @@ public static class TrackAnalyzer
         var duration = track.EndMs is { } end ? Math.Min(track.DurationMs, end - start) : track.DurationMs;
         var initial = PcmMath.Windows(start, duration);
         foreach (var w in initial) await Sample(w, false);
+        // VBR MP3 files without a Xing/VBRI header can have overestimated metadata durations (e.g., 100s+ past EOF),
+        // causing late-track windows to fail decoding past EOF. Re-plan with the real MP3 frame duration on failure.
+        if (track.CueTrackNo is null && track.EndMs is null && segments.Any(s => !s.Complete)
+            && PcmDecoder.TryProbeMp3DurationMs(path) is { } actualDuration && actualDuration > 0 && actualDuration < duration - 250)
+        {
+            duration = actualDuration;
+            segments.Clear();
+            longest = [];
+            initial = PcmMath.Windows(start, duration);
+            foreach (var w in initial) await Sample(w, false);
+        }
         var first = new AnalysisEvidence(7, segments.ToArray(), [], false, null, 0);
         var reasons = first.Reasons();
         if (reasons.Length > 0)

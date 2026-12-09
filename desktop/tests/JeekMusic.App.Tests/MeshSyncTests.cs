@@ -107,4 +107,18 @@ public sealed class MeshSyncTests
         Assert.Contains("set_sync", peerActions);
         Assert.Contains("revoke", peerActions);
     }
+
+    [Fact]
+    public void CacheTrackMatchesIgnoresVbrDurationDriftForWholeFilesButEnforcesCueBounds()
+    {
+        // Whole file: exact size matches even when TagLib vs Android MediaStore diverge by 67s
+        Assert.True(SyncFeature.CacheTrackMatches(8_078_104, 403_805, 0, isCue: false, 8_078_104, 336_509, 0));
+        Assert.False(SyncFeature.CacheTrackMatches(8_078_104, 403_805, 0, isCue: false, 8_078_105, 403_805, 0));
+        Assert.False(SyncFeature.CacheTrackMatches(8_078_104, 403_805, 0, isCue: false, 8_078_104, 403_805, 426));
+
+        // CUE sub-tracks share one parent file size and must still match start_ms and <=1s duration
+        Assert.True(SyncFeature.CacheTrackMatches(334_579_648, 542_000, 34_426, isCue: true, 334_579_648, 542_500, 34_426));
+        Assert.False(SyncFeature.CacheTrackMatches(334_579_648, 542_000, 34_426, isCue: true, 334_579_648, 544_000, 34_426));
+        Assert.False(SyncFeature.CacheTrackMatches(334_579_648, 542_000, 34_426, isCue: true, 334_579_648, 542_000, 34_500));
+    }
 }

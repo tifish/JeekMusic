@@ -95,6 +95,77 @@ public static class PcmDecoder
         }
     }
 
+    internal static long? TryProbeMp3DurationMs(string path)
+    {
+        if (!path.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase) || !File.Exists(path)) return null;
+        try
+        {
+            var info = new FileInfo(path);
+            if (info.Length is < 16 or > 256L * 1024 * 1024) return null;
+            var data = File.ReadAllBytes(path);
+            return ProbeMp3FrameDurationMs(data);
+        }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+    }
+
+    internal static long? ProbeMp3FrameDurationMs(ReadOnlySpan<byte> data)
+    {
+        ReadOnlySpan<int> brV1L3 = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0];
+        ReadOnlySpan<int> brV2L3 = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0];
+        int off = 0;
+        if (data.Length >= 10 && data[0] == (byte)'I' && data[1] == (byte)'D' && data[2] == (byte)'3')
+        {
+            int sz = ((data[6] & 0x7f) << 21) | ((data[7] & 0x7f) << 14) | ((data[8] & 0x7f) << 7) | (data[9] & 0x7f);
+            off = 10 + sz;
+            if ((data[5] & 0x10) != 0) off += 10; // ID3v2 footer
+        }
+        int end = data.Length;
+        if (end >= 128 && data[end - 128] == (byte)'T' && data[end - 127] == (byte)'A' && data[end - 126] == (byte)'G')
+            end -= 128;
+        int frames = 0;
+        double durationSec = 0;
+        while (off + 4 <= end)
+        {
+            if (data[off] == 0xff && (data[off + 1] & 0xe0) == 0xe0)
+            {
+                int b1 = data[off + 1];
+                int b2 = data[off + 2];
+                int ver = (b1 >> 3) & 3;
+                int layer = (b1 >> 1) & 3;
+                int brIdx = (b2 >> 4) & 0xf;
+                int srIdx = (b2 >> 2) & 3;
+                int pad = (b2 >> 1) & 1;
+                if (ver != 1 && layer == 1 && brIdx is >= 1 and <= 14 && srIdx < 3)
+                {
+                    int br = (ver == 3 ? brV1L3[brIdx] : brV2L3[brIdx]) * 1000;
+                    int sr = ver switch
+                    {
+                        3 => srIdx switch { 0 => 44100, 1 => 48000, _ => 32000 },
+                        2 => srIdx switch { 0 => 22050, 1 => 24000, _ => 16000 },
+                        _ => srIdx switch { 0 => 11025, 1 => 12000, _ => 8000 },
+                    };
+                    int spf = ver == 3 ? 1152 : 576;
+                    int flen = (spf * br / (8 * sr)) + pad;
+                    if (flen >= 4 && off + flen <= end)
+                    {
+                        if (frames == 0 && off + flen + 2 <= end && !(data[off + flen] == 0xff && (data[off + flen + 1] & 0xe0) == 0xe0))
+                        {
+                            off++;
+                            continue;
+                        }
+                        frames++;
+                        durationSec += (double)spf / sr;
+                        off += flen;
+                        continue;
+                    }
+                }
+            }
+            off++;
+        }
+        return frames >= 2 ? (long)(durationSec * 1000.0) : null;
+    }
+
     static async Task<(int rate, int channels)> ReadWaveHeader(Stream stream, CancellationToken ct)
     {
         var header = new byte[12];

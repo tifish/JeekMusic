@@ -76,6 +76,22 @@ public sealed partial class SyncFeature
             newest=Math.Max(newest,Number(JsonNode.Parse(pendingRules)?["updated_at"]));
         return newest;
     }
+    /// <summary>
+    /// Cross-platform metadata match for synced feature/language caches.
+    /// Whole audio files (non-CUE) match by exact path (caller) + exact byte size because TagLib and
+    /// Android MediaStore can diverge by tens of seconds on VBR MP3 files without Xing/VBRI headers.
+    /// CUE sub-tracks share one parent file size and therefore still require start_ms and <=1s duration match.
+    /// </summary>
+    internal static bool CacheTrackMatches(long trackSize, long trackDurationMs, long trackStartMs, bool isCue, long entrySize, long entryDurationMs, long entryStartMs)
+    {
+        if (entrySize != trackSize || entryStartMs != trackStartMs) return false;
+        if (isCue || trackStartMs > 0) return Math.Abs(entryDurationMs - trackDurationMs) <= 1000;
+        return true;
+    }
+
+    internal static bool CacheTrackMatches(Library.Track track, long entrySize, long entryDurationMs, long entryStartMs)
+        => CacheTrackMatches(track.Size, track.DurationMs, track.StartMs ?? 0L, track.CueTrackNo is not null || track.EndMs is not null, entrySize, entryDurationMs, entryStartMs);
+
     internal void ApplyGroupRegisters(GroupContext context,IReadOnlyList<GroupMutation> mutations)
     {
         if(mutations.Count==0)return;
@@ -92,7 +108,7 @@ public sealed partial class SyncFeature
             foreach(var entry in Objects(cache["analysis_cache"]))
             {
                 if(Number(entry["analyzer_version"])!=Analysis.AnalysisFeature.AnalyzerVersion || context.Match(Str(entry["reference"])) is not { } key || _app.Library.ByKey(key) is not { } track ||
-                    Number(entry["size"])!=track.Size || Number(entry["duration_ms"])!=track.DurationMs || Number(entry["start_ms"])!=(track.StartMs??0L) || entry["features"] is not JsonObject data)continue;
+                    !CacheTrackMatches(track,Number(entry["size"]),Number(entry["duration_ms"]),Number(entry["start_ms"])) || entry["features"] is not JsonObject data)continue;
                 var json=data.ToJsonString();
                 if(Analysis.FeaturesData.Parse(json)?.Complete!=true)continue;
                 var signature=Analysis.AnalysisFeature.Signature(track);

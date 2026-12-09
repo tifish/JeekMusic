@@ -23,7 +23,7 @@ if not exist "bin\JeekMusic.exe" (
 )
 
 echo Starting Jeek Music...
-start "" "%CD%\bin\JeekMusic.exe"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "desktop\tools\launch-daily.ps1"
 if errorlevel 1 goto :failed
 popd
 exit /b 0

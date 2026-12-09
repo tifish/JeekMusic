@@ -3,6 +3,9 @@
 - 每轮修改完成并进行适当验证后，自动创建 Git 提交，并立即 push 到当前分支对应的远端，无需再次询问。
 - 提交仅包含当前任务的改动，不混入其他未完成工作的修改。
 - 每次修改并验证后，直接结束原有客户端进程，再启动包含本次修改的新版本，供用户测试。
+- 区分测试实例与最终交付实例：
+  - 跑测试或临时验证时，可在当前命令会话 / exebox 中隔离运行客户端（不干扰用户主桌面，结束后自动清理）。
+  - 最终交付给用户的 Windows 日常客户端（`bin\JeekMusic.exe`）**必须运行在用户主桌面并脱离代理命令的 Job Object**：禁止直接用 `Start-Process`、`cmd /c start` 或直接执行 exe 拉起，必须调用 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File desktop\tools\launch-daily.ps1`（需要重启时加 `-StopExisting`），**并在该启动命令退出后的下一条独立命令中**复查 `bin\JeekMusic.exe` 进程仍然存活（且局域网服务端口正常监听），确认无误后再回复用户。
 
 ## 真实客户端 UI 验证
 

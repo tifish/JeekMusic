@@ -23,7 +23,8 @@ class AnalysisEvidenceTest {
         for (duration in listOf(40000L, 45000L, 100000L, 300000L)) {
             val initial = PcmContract.windows(90000, duration)
             val extra = PcmContract.additional(90000, duration, initial)
-            assertTrue(extra.size <= 2 && extra.sumOf { it.last + 1 - it.first } <= 20000)
+            assertTrue(extra.size <= 3 && extra.sumOf { it.last + 1 - it.first } <= 30000)
+            if (duration >= 100000L) assertEquals(3, extra.size)
             val all = (initial + extra).sortedBy { it.first }
             assertTrue(all.all { it.first >= 90000 && it.last < 90000 + duration })
             assertTrue(all.zipWithNext().all { it.first.last < it.second.first })

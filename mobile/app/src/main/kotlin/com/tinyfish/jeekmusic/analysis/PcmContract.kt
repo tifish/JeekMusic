@@ -15,13 +15,20 @@ object PcmContract {
     }
     fun additional(start: Long, duration: Long, used: List<LongRange>): List<LongRange> {
         if (duration < 40_000) return emptyList()
+        val trackEnd = start + duration
         val result = mutableListOf<LongRange>()
-        for (p in listOf(.1, .85, 0.0, .9)) {
-            val from = minOf(start + (duration * p).toLong(), start + duration - 10_000)
+        fun tryAdd(from: Long): Boolean {
             val end = from + 10_000
-            if ((used + result).any { from <= it.last && end > it.first }) continue
+            if (from < start || end > trackEnd) return false
+            if ((used + result).any { from <= it.last && end > it.first }) return false
             result += from until end
-            if (result.size == 2) break
+            return true
+        }
+        // Extend each initial body window (30%/50%/70%) by +10s to form 3x20s body coverage,
+        // avoiding intro (10%) and outro (85%) dilution.
+        for (w in used) {
+            if (!tryAdd(w.last + 1)) tryAdd(w.first - 10_000)
+            if (result.size == 3) break
         }
         return result
     }

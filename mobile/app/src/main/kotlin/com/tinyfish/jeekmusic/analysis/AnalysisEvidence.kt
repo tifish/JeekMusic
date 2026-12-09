@@ -116,7 +116,7 @@ data class AnalysisEvidence(val segments: List<SegmentEvidence>, val additionalR
             val rhythmState = o.optString("rhythm_state").takeIf { it.isNotEmpty() && it != "null" }
             require(contract != 6 || rhythmContract == 1 && rhythmState in listOf("not_needed","complete","failed"))
             val array = o.getJSONArray("segments")
-            require(array.length() <= 5)
+            require(array.length() <= 6)
             val segments = (0 until array.length()).map { i ->
                 val s = array.getJSONObject(i)
                 val f = s.getJSONArray("frames")

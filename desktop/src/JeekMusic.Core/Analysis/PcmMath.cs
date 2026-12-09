@@ -26,14 +26,22 @@ public static class PcmMath
         IReadOnlyList<(long StartMs, long EndMs)> used)
     {
         if (durationMs < 40_000) return []; // Already sampled the complete short track.
+        var trackEnd = startMs + durationMs;
         var result = new List<(long StartMs, long EndMs)>();
-        foreach (var p in new[] { .1, .85, 0.0, .9 })
+        bool TryAdd(long from)
         {
-            var from = Math.Min(startMs + (long)(durationMs * p), startMs + durationMs - 10_000);
             var end = from + 10_000;
-            if (used.Concat(result).Any(w => from < w.EndMs && end > w.StartMs)) continue;
+            if (from < startMs || end > trackEnd) return false;
+            if (used.Concat(result).Any(w => from < w.EndMs && end > w.StartMs)) return false;
             result.Add((from, end));
-            if (result.Count == 2) break;
+            return true;
+        }
+        // Extend each initial body window (30%/50%/70%) by +10s to form 3x20s body coverage,
+        // avoiding intro (10%) and outro (85%) dilution.
+        foreach (var w in used)
+        {
+            if (!TryAdd(w.EndMs)) TryAdd(w.StartMs - 10_000);
+            if (result.Count == 3) break;
         }
         return result;
     }

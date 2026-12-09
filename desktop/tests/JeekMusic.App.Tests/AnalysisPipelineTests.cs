@@ -44,7 +44,7 @@ public sealed class AnalysisPipelineTests
         var data = await TrackAnalyzer.Analyze("synthetic", Track(100000), default, (pcm, ct) => {
             var score = ++n == 1 ? Score with { Vocal = 0.05 } : Score;
             return (score, [score]);
-        }, (_, start, _, _) => start < 120000 ? throw new IOException() : Task.FromResult(new float[320000]));
+        }, (_, start, _, _) => start == 130000 ? throw new IOException() : Task.FromResult(new float[320000]));
         var e = AnalysisEvidence.Parse(data.AnalysisEvidence)!;
         Assert.True(data.Complete);
         Assert.Contains("additional_failure_first_pass_retained", e.AdditionalReasons);
@@ -56,7 +56,7 @@ public sealed class AnalysisPipelineTests
     }
 
     [Fact]
-    public async Task ConflictsAddAtMostTwentySecondsAndShortFragmentsAreExplicitFailures()
+    public async Task ConflictsAddAtMostThirtySecondsAndShortFragmentsAreExplicitFailures()
     {
         int n = 0;
         var data = await TrackAnalyzer.Analyze("synthetic", Track(100000), default, (pcm, ct) => {
@@ -64,8 +64,8 @@ public sealed class AnalysisPipelineTests
             return (score, [score]);
         }, (_, _, _, _) => Task.FromResult(new float[320000]));
         var e = AnalysisEvidence.Parse(data.AnalysisEvidence)!;
-        Assert.Equal(5, e.Segments.Length); Assert.Contains("voice_segment_conflict", e.AdditionalReasons);
-        Assert.Equal(20_000, e.Segments.Where(s => s.Additional).Sum(s => s.EndMs - s.StartMs));
+        Assert.Equal(6, e.Segments.Length); Assert.Contains("voice_segment_conflict", e.AdditionalReasons);
+        Assert.Equal(30_000, e.Segments.Where(s => s.Additional).Sum(s => s.EndMs - s.StartMs));
         data = await TrackAnalyzer.Analyze("synthetic", Track(20), default, (_, _) => throw new Exception("must not infer"),
             (_, _, _, _) => Task.FromResult(new float[640]));
         Assert.False(data.Complete); Assert.Equal("decode:insufficient_samples", AnalysisEvidence.Parse(data.AnalysisEvidence)!.Segments[0].Error);

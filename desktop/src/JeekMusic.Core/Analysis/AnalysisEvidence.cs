@@ -101,7 +101,7 @@ public sealed record AnalysisEvidence(int Contract, SegmentEvidence[] Segments, 
         try
         {
             var e = JsonSerializer.Deserialize(json, EvidenceJson.Default.AnalysisEvidence);
-            if (e is null || e.Contract is not (5 or 6 or 7) || e.Segments is null || e.AdditionalReasons is null || e.Segments.Length > 5 ||
+            if (e is null || e.Contract is not (5 or 6 or 7) || e.Segments is null || e.AdditionalReasons is null || e.Segments.Length > 6 ||
                 e.Contract is (5 or 7) && (e.RhythmContract != 0 || e.RhythmState is not null || e.BaseEvidenceReused || e.Segments.Any(s => s?.Pulse is not null)) ||
                 e.Contract == 6 && (e.RhythmContract != 1 || e.RhythmState is not ("not_needed" or "complete" or "failed")) ||
                 e.Segments.Any(s => s is null || s.Frames is null || s.Frames.Length > 62 || s.EndMs <= s.StartMs ||

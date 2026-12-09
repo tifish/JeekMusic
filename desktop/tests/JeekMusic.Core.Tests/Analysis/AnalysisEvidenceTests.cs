@@ -25,8 +25,9 @@ public sealed class AnalysisEvidenceTests
     {
         var initial = PcmMath.Windows(90000, duration);
         var extra = PcmMath.AdditionalWindows(90000, duration, initial);
-        Assert.InRange(extra.Count, 0, 2);
-        Assert.InRange(extra.Sum(w => w.EndMs - w.StartMs), 0, 20000);
+        Assert.InRange(extra.Count, 0, 3);
+        Assert.InRange(extra.Sum(w => w.EndMs - w.StartMs), 0, 30000);
+        if (duration >= 100000) Assert.Equal(3, extra.Count);
         var all = initial.Concat(extra).OrderBy(w => w.StartMs).ToArray();
         Assert.All(all, w => { Assert.True(w.StartMs >= 90000); Assert.True(w.EndMs <= 90000 + duration); });
         for (int i = 1; i < all.Length; i++) Assert.True(all[i - 1].EndMs <= all[i].StartMs);

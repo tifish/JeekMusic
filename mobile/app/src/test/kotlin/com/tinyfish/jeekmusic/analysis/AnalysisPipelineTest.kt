@@ -35,9 +35,9 @@ class AnalysisPipelineTest {
             m to listOf(m)
         })
         val e = AnalysisEvidence.parse(data.analysisEvidence)!!
-        assertEquals(5, e.segments.size)
+        assertEquals(6, e.segments.size)
         assertTrue("voice_segment_conflict" in e.additionalReasons)
-        assertEquals(20000L, e.segments.filter { it.additional }.sumOf { it.endMs - it.startMs })
+        assertEquals(30000L, e.segments.filter { it.additional }.sumOf { it.endMs - it.startMs })
         val short = TrackAnalyzer.analyze(track(20), { _, _ -> FloatArray(640) }, { _, _ -> error("must not infer") })
         assertFalse(short.complete()); assertTrue(short.failed)
         assertEquals("decode:insufficient_samples", AnalysisEvidence.parse(short.analysisEvidence)!!.segments.single().error)

@@ -122,7 +122,8 @@ public sealed class AnalysisDiagnosticTests
         Assert.Contains("no library scan", tool["description"]!.GetValue<string>());
         var schema = tool["inputSchema"]!.AsObject();
         McpSession.Validate(JsonNode.Parse("""{"action":"start","trackId":1,"budgetSeconds":15}""")!.AsObject(), schema);
-        foreach (var input in new[] { """{"action":"start","trackIds":[1]}""", """{"action":"start","trackId":1,"budgetSeconds":181}""", """{"action":"result","segmentIndex":5}""" })
+        McpSession.Validate(JsonNode.Parse("""{"action":"result","segmentIndex":5}""")!.AsObject(), schema);
+        foreach (var input in new[] { """{"action":"start","trackIds":[1]}""", """{"action":"start","trackId":1,"budgetSeconds":181}""", """{"action":"result","segmentIndex":6}""" })
             Assert.Throws<ArgumentException>(() => McpSession.Validate(JsonNode.Parse(input)!.AsObject(), schema));
     }
 }

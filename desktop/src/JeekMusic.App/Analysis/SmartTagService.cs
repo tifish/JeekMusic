@@ -114,8 +114,8 @@ public sealed class SmartTagService(LibraryService library)
                 ["loudnessRangeProxy"] = data.LoudnessRange, ["onsetRate"] = data.OnsetRate,
                 ["centroidHz"] = data.CentroidHz, ["lowRatio"] = data.LowRatio },
             ["evidence"] = evidence is null ? null : JsonNode.Parse(evidence.ToJson()),
-            ["budget"] = new JsonObject { ["additionalSegments"] = 2, ["additionalSeconds"] = 20, ["attemptsPerModulePerSegment"] = 3,
-                ["pulseContexts"] = 0, ["pulseSecondsAtMost"] = 0, ["totalSelectedSecondsAtMost"] = 50,
+            ["budget"] = new JsonObject { ["additionalSegments"] = 3, ["additionalSeconds"] = 30, ["attemptsPerModulePerSegment"] = 3,
+                ["pulseContexts"] = 0, ["pulseSecondsAtMost"] = 0, ["totalSelectedSecondsAtMost"] = 60,
                 ["retryBackoffMs"] = new JsonArray(200, 800), ["terminalUntilSignatureVersionChangeOrExplicitReset"] = true }
         };
     }

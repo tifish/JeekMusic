@@ -1,5 +1,6 @@
 package com.tinyfish.jeekmusic.ui.components
 
+import com.tinyfish.jeekmusic.analysis.SingingLanguage
 import com.tinyfish.jeekmusic.analysis.Tag
 import com.tinyfish.jeekmusic.analysis.TagDimension
 import com.tinyfish.jeekmusic.analysis.TagInfo
@@ -104,5 +105,51 @@ class BatchTagDialogStateTest {
         edits = toggleTagChoice(initial, edits, TagDimension.VOICE, null)
         assertTrue(edits.isEmpty())
         assertFalse(isTagChoiceSelected(initial, edits, TagDimension.VOICE, null))
+    }
+
+    @Test
+    fun languageAutoAndManualStatesHighlightAndRevertCleanly() {
+        val autoLang = listOf(SingingLanguage("known", listOf("zh"), "AUTO"))
+        val initialAuto = initialLanguageChoice(autoLang)
+        assertEquals(InitialLanguageChoice.Uniform("AUTO"), initialAuto)
+        assertTrue(isLanguageChoiceSelected(initialAuto, null, "AUTO"))
+        assertFalse(isLanguageChoiceSelected(initialAuto, null, "CHINESE"))
+
+        var edit = toggleLanguageChoice(initialAuto, null, "CHINESE")
+        assertEquals("CHINESE", edit)
+        assertTrue(isLanguageChoiceSelected(initialAuto, edit, "CHINESE"))
+        assertFalse(isLanguageChoiceSelected(initialAuto, edit, "AUTO"))
+        edit = toggleLanguageChoice(initialAuto, edit, "AUTO")
+        assertNull(edit)
+        assertTrue(isLanguageChoiceSelected(initialAuto, edit, "AUTO"))
+
+        val manualLang = listOf(SingingLanguage.manual("CHINESE_ENGLISH"))
+        val initialManual = initialLanguageChoice(manualLang)
+        assertEquals(InitialLanguageChoice.Uniform("CHINESE_ENGLISH"), initialManual)
+        assertTrue(isLanguageChoiceSelected(initialManual, null, "CHINESE_ENGLISH"))
+        assertFalse(isLanguageChoiceSelected(initialManual, null, "AUTO"))
+
+        edit = toggleLanguageChoice(initialManual, null, "AUTO")
+        assertEquals("AUTO", edit)
+        assertTrue(isLanguageChoiceSelected(initialManual, edit, "AUTO"))
+        edit = toggleLanguageChoice(initialManual, edit, "CHINESE_ENGLISH")
+        assertNull(edit)
+        assertTrue(isLanguageChoiceSelected(initialManual, edit, "CHINESE_ENGLISH"))
+    }
+
+    @Test
+    fun mixedMultiTrackLanguageStartsUnselectedAndTogglesBack() {
+        val mixed = listOf(SingingLanguage.manual("CHINESE"), SingingLanguage("known", listOf("zh"), "AUTO"))
+        val initial = initialLanguageChoice(mixed)
+        assertEquals(InitialLanguageChoice.Mixed, initial)
+        assertTrue(LANGUAGE_CHOICES.none { (code, _) -> isLanguageChoiceSelected(initial, null, code) })
+
+        var edit = toggleLanguageChoice(initial, null, "ENGLISH")
+        assertEquals("ENGLISH", edit)
+        assertTrue(isLanguageChoiceSelected(initial, edit, "ENGLISH"))
+
+        edit = toggleLanguageChoice(initial, edit, "ENGLISH")
+        assertNull(edit)
+        assertFalse(isLanguageChoiceSelected(initial, edit, "ENGLISH"))
     }
 }

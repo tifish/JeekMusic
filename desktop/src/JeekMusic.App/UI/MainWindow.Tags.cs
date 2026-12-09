@@ -32,7 +32,6 @@ public partial class MainWindow
     {
         menu.Items.Add(QuickTagCorrectionItem(tracks));
         menu.Items.Add(TagCorrectionItem(tracks));
-        menu.Items.Add(SingingLanguageMenu(tracks));
     }
 
     internal MenuItem QuickTagCorrectionItem(IReadOnlyList<Track> tracks)
@@ -218,7 +217,8 @@ public partial class MainWindow
         var selection = CaptureTagSelection(targets);
         var item = new MenuItem { Header = L.T("修正智能标签…"), IsEnabled = targets.Length > 0 };
         item.Click += async (_, _) => await new SmartTagDialog(_app, targets,
-            changes => ApplyTagCorrection(targets, changes, selection)).ShowDialog(this);
+            changes => ApplyTagCorrection(targets, changes, selection),
+            () => BeginSingingLanguages(targets, true)).ShowDialog(this);
         return item;
     }
 

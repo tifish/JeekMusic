@@ -257,7 +257,6 @@ fun SelectionBar(
             DropdownMenuItem(text = { Text(stringResource(R.string.menu_add_to_queue)) }, enabled = captured.isNotEmpty(), onClick = { menuOpen = false; trackMenu.addToQueue(captured); selection.clear() })
             DropdownMenuItem(text = { Text(stringResource(R.string.menu_add_to_playlist)) }, enabled = captured.isNotEmpty(), onClick = { menuOpen = false; batchDialog = "playlist" })
             DropdownMenuItem(text = { Text(stringResource(R.string.menu_edit_tags)) }, enabled = captured.size in 1..1000, onClick = { menuOpen = false; batchDialog = "tags" })
-            DropdownMenuItem(text = { Text(stringResource(R.string.language_edit)) }, enabled = captured.size in 1..1000, onClick = { menuOpen = false; batchDialog = "language" })
             DropdownMenuItem(text = { Text(stringResource(R.string.selection_all)) }, onClick = { menuOpen = false; selection.selectAll(tracks()) })
             if (onRemoveFromPlaylist != null) {
                 DropdownMenuItem(
@@ -276,7 +275,6 @@ fun SelectionBar(
     when (batchDialog) {
         "tags" -> BatchTagDialog(captured, trackMenu) { batchDialog = null }
         "playlist" -> AddToPlaylistDialog(trackMenu, captured) { batchDialog = null }
-        "language" -> LanguageEditDialog(captured, trackMenu) { batchDialog = null }
     }
 }
 

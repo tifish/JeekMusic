@@ -475,10 +475,11 @@ public sealed class SmartTagTests
         {
             Assert.False(Find<Button>(dialog, "ApplyTags")!.IsEnabled);
             var buttons = dialog.GetLogicalDescendants().OfType<ToggleButton>().ToArray();
-            Assert.Equal(12, buttons.Length);
+            Assert.Equal(19, buttons.Length);
             Assert.DoesNotContain(buttons, b => b.Name?.EndsWith("Keep", StringComparison.Ordinal) == true);
-            Assert.Equal(4, buttons.Count(b => b.IsChecked == true));
+            Assert.Equal(5, buttons.Count(b => b.IsChecked == true));
             Assert.All(Enum.GetValues<TagDimension>(), d => Assert.True(Find<ToggleButton>(dialog, d + "Auto").IsChecked));
+            Assert.True(Find<ToggleButton>(dialog, "LanguageAUTO").IsChecked);
             var option = Find<ToggleButton>(dialog, "MOODSPORT");
             option.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Assert.True(option.IsChecked); Assert.False(Find<ToggleButton>(dialog, "MOODAuto").IsChecked);
@@ -502,8 +503,9 @@ public sealed class SmartTagTests
     {
         using var h = new Harness();
         await h.App.SmartTags.Override([h.Tracks[0]], new Dictionary<TagDimension, Tag?> { [TagDimension.VOICE] = Tag.VOCAL });
+        h.App.SingingLanguages.SetManual([h.Tracks[0]], "CHINESE");
         var owner = new Window { Width = 650, Height = 600 }; owner.Show();
-        // Single track with manual VOICE=VOCAL: VOICEVOCAL is lit, other 3 dimensions have Auto lit.
+        // Single track with manual VOICE=VOCAL and manual language CHINESE.
         var single = new SmartTagDialog(h.App, [h.Tracks[0]]);
         var singleShown = single.ShowDialog(owner); Pump(single);
         try
@@ -512,21 +514,30 @@ public sealed class SmartTagTests
             Assert.False(Find<ToggleButton>(single, "VOICEAuto").IsChecked);
             Assert.False(Find<ToggleButton>(single, "VOICEINSTRUMENTAL").IsChecked);
             Assert.True(Find<ToggleButton>(single, "MOODAuto").IsChecked);
+            Assert.True(Find<ToggleButton>(single, "LanguageCHINESE").IsChecked);
+            Assert.False(Find<ToggleButton>(single, "LanguageAUTO").IsChecked);
             Assert.False(Find<Button>(single, "ApplyTags").IsEnabled);
-            // Clicking already-active manual button stays checked with no pending change.
+            // Clicking already-active manual buttons stays checked with no pending change.
             Find<ToggleButton>(single, "VOICEVOCAL").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Find<ToggleButton>(single, "LanguageCHINESE").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Assert.True(Find<ToggleButton>(single, "VOICEVOCAL").IsChecked);
+            Assert.True(Find<ToggleButton>(single, "LanguageCHINESE").IsChecked);
             Assert.False(Find<Button>(single, "ApplyTags").IsEnabled);
-            // Switching to Auto enables Apply; switching back to VOICEVOCAL disables Apply.
+            // Switching to Auto enables Apply; switching back disables Apply.
             Find<ToggleButton>(single, "VOICEAuto").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Assert.True(Find<ToggleButton>(single, "VOICEAuto").IsChecked);
             Assert.True(Find<Button>(single, "ApplyTags").IsEnabled);
             Find<ToggleButton>(single, "VOICEVOCAL").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Assert.False(Find<Button>(single, "ApplyTags").IsEnabled);
+            Find<ToggleButton>(single, "LanguageAUTO").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.True(Find<ToggleButton>(single, "LanguageAUTO").IsChecked);
+            Assert.True(Find<Button>(single, "ApplyTags").IsEnabled);
+            Find<ToggleButton>(single, "LanguageCHINESE").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.False(Find<Button>(single, "ApplyTags").IsEnabled);
             single.Close(); await singleShown;
         }
         finally { single.Close(); }
-        // Multi-track with mixed VOICE (track 0 manual VOCAL, track 1 auto): no VOICE button lit initially.
+        // Multi-track with mixed VOICE and mixed Language: no button lit initially in either mixed section.
         var mixed = new SmartTagDialog(h.App, h.Tracks);
         var mixedShown = mixed.ShowDialog(owner); Pump(mixed);
         try
@@ -534,16 +545,34 @@ public sealed class SmartTagTests
             Assert.False(Find<ToggleButton>(mixed, "VOICEAuto").IsChecked);
             Assert.False(Find<ToggleButton>(mixed, "VOICEVOCAL").IsChecked);
             Assert.False(Find<ToggleButton>(mixed, "VOICEINSTRUMENTAL").IsChecked);
+            Assert.All(SmartTagDialog.LanguageChoices, c => Assert.False(Find<ToggleButton>(mixed, "Language" + c.Code).IsChecked));
             Assert.True(Find<ToggleButton>(mixed, "MOODAuto").IsChecked);
             Assert.False(Find<Button>(mixed, "ApplyTags").IsEnabled);
-            // Selecting a value on mixed dimension lights it; clicking it again unlights back to untouched.
+            // Selecting a value on mixed section lights it; clicking it again unlights back to untouched.
             Find<ToggleButton>(mixed, "VOICEVOCAL").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Assert.True(Find<ToggleButton>(mixed, "VOICEVOCAL").IsChecked);
             Assert.True(Find<Button>(mixed, "ApplyTags").IsEnabled);
             Find<ToggleButton>(mixed, "VOICEVOCAL").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Assert.False(Find<ToggleButton>(mixed, "VOICEVOCAL").IsChecked);
             Assert.False(Find<Button>(mixed, "ApplyTags").IsEnabled);
-            mixed.Close(); await mixedShown;
+            Find<ToggleButton>(mixed, "LanguageENGLISH").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.True(Find<ToggleButton>(mixed, "LanguageENGLISH").IsChecked);
+            Assert.True(Find<Button>(mixed, "ApplyTags").IsEnabled);
+            Find<ToggleButton>(mixed, "LanguageENGLISH").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.False(Find<ToggleButton>(mixed, "LanguageENGLISH").IsChecked);
+            Assert.False(Find<Button>(mixed, "ApplyTags").IsEnabled);
+            // Applying language-only edit persists language without creating extra tag overrides.
+            Find<ToggleButton>(mixed, "LanguageCHINESE_ENGLISH").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Find<Button>(mixed, "ApplyTags").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await mixedShown;
+            Assert.All(h.Tracks, t =>
+            {
+                var lang = h.App.SingingLanguages.Result(t);
+                Assert.NotNull(lang);
+                Assert.Equal("MANUAL", lang!.Source);
+                Assert.Equal(["en", "zh"], lang.Languages.Order().ToArray());
+            });
+            Assert.Single(h.App.Db.TagOverrides()); // Only the original track 0 VOICE override.
         }
         finally { mixed.Close(); owner.Close(); }
     });

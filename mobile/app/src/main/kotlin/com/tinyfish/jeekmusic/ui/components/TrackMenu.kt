@@ -225,7 +225,6 @@ private sealed interface MenuDialog {
     data object Tags : MenuDialog
     data object Cover : MenuDialog
     data object Lyrics : MenuDialog
-    data object Language : MenuDialog
 }
 
 /**
@@ -308,7 +307,6 @@ fun TrackMenuHost(
                 MenuItem(R.drawable.ic_image, R.string.menu_search_cover) { dialogTrack = current; dialog = MenuDialog.Cover; viewModel.dismiss() }
                 MenuItem(R.drawable.ic_lyrics, R.string.menu_search_lyrics) { dialogTrack = current; dialog = MenuDialog.Lyrics; viewModel.dismiss() }
                 MenuItem(R.drawable.ic_bolt, R.string.menu_edit_tags) { dialogTrack = current; dialog = MenuDialog.Tags; viewModel.dismiss() }
-                MenuItem(R.drawable.ic_bolt, R.string.language_edit) { dialogTrack = current; dialog = MenuDialog.Language; viewModel.dismiss() }
                 MenuItem(R.drawable.ic_info, R.string.menu_song_info) { dialogTrack = current; dialog = MenuDialog.Info; viewModel.dismiss() }
                 // CUE 整轨里的歌共用一个文件，不能单独做文件操作（需求 F-10）
                 if (current.cueTrackNo == null) {
@@ -342,7 +340,6 @@ fun TrackMenuHost(
         )
         MenuDialog.Info -> if (target != null) SongInfoDialog(target, viewModel) { dialog = null }
         MenuDialog.Tags -> if (target != null) TagEditDialog(target, viewModel) { dialog = null }
-        MenuDialog.Language -> if (target != null) LanguageEditDialog(listOf(target), viewModel) { dialog = null }
         MenuDialog.Cover -> if (target != null) CoverSearchDialog(target, viewModel, onlineCovers) { dialog = null }
         MenuDialog.Lyrics -> if (target != null) {
             LyricsSearchDialog(target, viewModel, onDismiss = { dialog = null }, onlineLyrics = onlineLyrics, onEnable = viewModel::enableOnlineLyrics)

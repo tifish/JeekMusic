@@ -23,7 +23,7 @@ import kotlinx.coroutines.launch
     LanguageFilter.NON_ENGLISH -> R.string.language_non_english
 })
 
-@Composable private fun LanguageDownloadDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) = AlertDialog(
+@Composable internal fun LanguageDownloadDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) = AlertDialog(
     onDismissRequest = onDismiss, title = { Text(stringResource(R.string.language_download_title)) },
     text = { Text(stringResource(R.string.language_download_hint)) },
     confirmButton = { TextButton(onClick = onConfirm) { Text(stringResource(R.string.language_download)) } },
@@ -68,45 +68,4 @@ import kotlinx.coroutines.launch
         Text(stringResource(if (task.busy) R.string.language_cancel else R.string.language_analyze_library))
     }
     if (download) LanguageDownloadDialog(onConfirm = { download = false; vm.languageAnalysis.start(true) }, onDismiss = { download = false })
-}
-
-@Composable internal fun LanguageEditDialog(tracks: List<TrackEntity>, vm: TrackMenuViewModel, onDismiss: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    var current by remember(tracks) { mutableStateOf<List<com.tinyfish.jeekmusic.analysis.SingingLanguage?>>(emptyList()) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf(false) }
-    var download by remember { mutableStateOf(false) }
-    val task by vm.languageAnalysis.task.collectAsStateWithLifecycle()
-    LaunchedEffect(tracks, task) { current = tracks.map { vm.languages.result(it) } }
-    val choices = listOf("CHINESE" to R.string.language_chinese, "ENGLISH" to R.string.language_english,
-        "CHINESE_ENGLISH" to R.string.language_mixed, "OTHER" to R.string.language_other,
-        "INSTRUMENTAL" to R.string.tag_instrumental, "UNKNOWN" to R.string.language_unknown, "AUTO" to R.string.tags_restore_auto)
-    AlertDialog(onDismissRequest = { if (!busy) onDismiss() }, title = { Text(stringResource(R.string.language_edit)) },
-        text = { Column(Modifier.verticalScrollWithScrollbar(rememberScrollState())) {
-            Text(stringResource(R.string.language_filter_hint))
-            val value = current.distinct()
-            Text(if (value.size > 1) stringResource(R.string.tags_mixed) else value.firstOrNull()?.let { result ->
-                val label = if (result.state == "instrumental") stringResource(R.string.tag_instrumental) else if (result.state == "unknown") stringResource(R.string.language_unknown)
-                    else result.languages.map { code -> when(code) {
-                        "zh", "yue" -> stringResource(R.string.language_chinese)
-                        "en" -> stringResource(R.string.language_english)
-                        else -> stringResource(R.string.language_other)
-                    } }.distinct().joinToString(" / ")
-                label + " · " + stringResource(if (result.source == "MANUAL") R.string.tag_manual else R.string.tags_automatic)
-            } ?: stringResource(R.string.language_unknown))
-            choices.forEach { (value, label) -> TextButton(enabled = !busy, onClick = {
-                busy = true; error = false
-                scope.launch {
-                    try { vm.languages.setManual(tracks, value); current = tracks.map { vm.languages.result(it) } }
-                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                    catch (_: Exception) { error = true }
-                    finally { busy = false }
-                }
-            }, modifier = Modifier.testTag("language_set_$value")) { Text(stringResource(label)) } }
-            TextButton(enabled = !busy && !task.busy, onClick = {
-                if (!vm.languageAnalysis.modelReady) download = true else vm.languageAnalysis.start(targets = tracks, force = true)
-            }) { Text(stringResource(R.string.language_reanalyze)) }
-            if (error) Text(stringResource(R.string.tags_batch_failed), color = MaterialTheme.colorScheme.error)
-        } }, confirmButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text(stringResource(R.string.confirm)) } })
-    if (download) LanguageDownloadDialog(onConfirm = { download = false; vm.languageAnalysis.start(true, tracks, true) }, onDismiss = { download = false })
 }

@@ -42,6 +42,9 @@ public sealed partial class LanSyncService : IDisposable
     DateTime _transferWindow;
     long _transferBytes;
     long _authFailures, _protocolFailures, _limited, _overload;
+    readonly Queue<JsonObject> _recentEvents = new();
+    readonly Dictionary<string, (DateTime LastLog, int Suppressed)> _logThrottle = new(StringComparer.Ordinal);
+    readonly HashSet<string> _rejectedKeys = new(StringComparer.Ordinal);
     static string Stamp() => Guid.NewGuid().ToString("N");
     readonly Dictionary<string, (string Device, string Root, DateTime Expires, IReadOnlyList<LanFiles.Entry> Files,IReadOnlyList<string> Selection)> _plans = new();
     readonly string _configPath = Path.Combine(AppPaths.DataDir, "lan-sync.json");
@@ -493,8 +496,9 @@ public sealed partial class LanSyncService : IDisposable
             ["appPackage"] = AppPackageDiagnostics(),
             ["bindAddress"] = _config["bindAddress"]?.GetValue<string>() ?? "0.0.0.0", ["configuredPort"] = _config["port"]?.GetValue<int>() ?? 39843,
             ["activeConnections"] = _admission.Active, ["unauthenticatedConnections"] = _admission.Pending,
-            ["sourceBuckets"] = _admission.SourceCount, ["connectionRejected"] = _admission.Rejected,
+            ["sourceBuckets"] = _admission.SourceCount, ["connectionRejected"] = _admission.Rejected, ["idleEvictions"] = _admission.IdleEvictions,
             ["authenticationFailures"] = Interlocked.Read(ref _authFailures), ["protocolFailures"] = Interlocked.Read(ref _protocolFailures), ["rateLimited"] = Interlocked.Read(ref _limited), ["overloadRejected"] = Interlocked.Read(ref _overload),
+            ["recentEvents"] = RecentEventsSnapshot(),
             ["budgets"] = new JsonObject { ["handshakeSeconds"] = 5, ["authenticationSeconds"] = 5, ["requestSeconds"] = 30, ["writeSeconds"] = 15, ["connections"] = 24, ["unauthenticated"] = 8, ["authenticated"] = 16, ["deviceAuthenticatedConnections"] = LanAdmission.DeviceSessions, ["largeFrames"] = 2, ["expensiveWork"] = 2, ["planConcurrency"] = 1, ["deviceRequestsPerSecond"] = 80, ["globalRequestsPerSecond"] = 320, ["plansPerDevicePerMinute"] = 4, ["cachedPlansConsumeScanBudget"] = false, ["deviceReadBytesPerSecond"] = 16 * 1024 * 1024, ["globalReadBytesPerSecond"] = 64 * 1024 * 1024, ["authenticationBytes"] = LanLimits.AuthFrame, ["smallFrameBytes"] = LanLimits.SmallFrame, ["largeFrameBytes"] = LanLimits.LargeFrame, ["planFiles"] = 100000, ["planBytes"] = 500L * 1024 * 1024 * 1024, ["planSeconds"] = 1800 },
             ["learningOwner"] = _app.Preferences.Training.RemoteOwner,
             ["tasks"] = new JsonArray(_jobs.Select(j => (JsonNode)new JsonObject { ["id"] = j.Key, ["deviceId"] = j.Value.Device,["kind"]=j.Value.Kind,["reason"]=j.Value.Task.IsCompletedSuccessfully?j.Value.Task.Result["reason"]?.DeepClone():null, ["state"] = j.Value.Cancel.IsCancellationRequested ? "cancelled" : j.Value.Task.IsFaulted || j.Value.Task.IsCompletedSuccessfully && j.Value.Task.Result.ContainsKey("error") ? "failed" : j.Value.Task.IsCompletedSuccessfully && j.Value.Task.Result["conflict"]?.GetValue<bool>()==true?"conflict":j.Value.Task.IsCompletedSuccessfully && j.Value.Task.Result["deferred"]?.GetValue<bool>()==true?"deferred":j.Value.Task.IsCompleted ? "complete" : "running" }).ToArray()),
@@ -581,37 +585,154 @@ public sealed partial class LanSyncService : IDisposable
             {
                 var client = await listener.AcceptTcpClientAsync(cancel);
                 client.NoDelay = true;
-                if (!_preAdmission.Wait(0)) { client.Dispose(); continue; }
+                try
+                {
+                    client.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
+                    client.Client.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime, 15);
+                    client.Client.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveInterval, 5);
+                    client.Client.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount, 3);
+                }
+                catch (SocketException) { }
+                if (!_preAdmission.Wait(0))
+                {
+                    RecordLanEvent("rejected", "pre_admission", "pre_admission_full", null, proxied: false, ip: null, retryAfterSec: 1);
+                    client.Dispose();
+                    continue;
+                }
                 _ = Task.Run(() => AcceptAndHandle(client, cancel));
             }
         }
         catch (Exception e) when (e is OperationCanceledException or SocketException or ObjectDisposedException) { }
     }
+    static string SourceKind(IPAddress? ip)
+    {
+        if (ip is null) return "unknown";
+        if (IPAddress.IsLoopback(ip)) return "loopback";
+        var bytes = ip.GetAddressBytes();
+        if (bytes.Length == 4 && (bytes[0] == 10 || (bytes[0] == 172 && bytes[1] is >= 16 and <= 31) || (bytes[0] == 192 && bytes[1] == 168)))
+            return "lan";
+        return "external";
+    }
+    static string MaskIp(IPAddress? ip)
+    {
+        if (ip is null) return "unknown";
+        if (IPAddress.IsLoopback(ip)) return "127.0.0.1";
+        var bytes = ip.GetAddressBytes();
+        if (bytes.Length == 4) return $"{bytes[0]}.{bytes[1]}.{bytes[2]}.*";
+        return ip.AddressFamily.ToString();
+    }
+    JsonArray RecentEventsSnapshot()
+    {
+        // Caller holds _gate.
+        return new JsonArray(_recentEvents.Select(e => (JsonNode)e.DeepClone()).ToArray());
+    }
+    void RecordLanEvent(string kind, string stage, string reason, string? op, bool proxied, IPAddress? ip,
+        int retryAfterSec = 0, long elapsedMs = -1, string? trackKey = null, bool warn = true)
+    {
+        var now = DateTime.UtcNow;
+        var srcKind = SourceKind(ip);
+        var active = _admission.Active;
+        var pending = _admission.Pending;
+        var entry = new JsonObject
+        {
+            ["atUtc"] = now.ToString("O"),
+            ["kind"] = kind,
+            ["stage"] = stage,
+            ["reason"] = reason,
+            ["op"] = op,
+            ["proxied"] = proxied,
+            ["sourceKind"] = srcKind,
+            ["active"] = active,
+            ["pending"] = pending,
+        };
+        if (retryAfterSec > 0) entry["retryAfterSec"] = retryAfterSec;
+        if (elapsedMs >= 0) entry["elapsedMs"] = elapsedMs;
+
+        bool shouldLog = false;
+        int suppressed = 0;
+        lock (_gate)
+        {
+            if (_recentEvents.Count >= 20) _recentEvents.Dequeue();
+            _recentEvents.Enqueue(entry);
+            if (kind == "rejected" && !string.IsNullOrEmpty(trackKey))
+            {
+                if (_rejectedKeys.Count >= 128) _rejectedKeys.Clear();
+                _rejectedKeys.Add(trackKey);
+            }
+            var throttleKey = $"{kind}:{stage}:{reason}:{srcKind}";
+            if (!_logThrottle.TryGetValue(throttleKey, out var state) || (now - state.LastLog).TotalSeconds >= 5)
+            {
+                suppressed = state.Suppressed;
+                _logThrottle[throttleKey] = (now, 0);
+                if (_logThrottle.Count > 64)
+                    foreach (var old in _logThrottle.Where(p => (now - p.Value.LastLog).TotalMinutes >= 5).Select(p => p.Key).ToArray())
+                        _logThrottle.Remove(old);
+                shouldLog = true;
+            }
+            else
+            {
+                _logThrottle[throttleKey] = (state.LastLog, state.Suppressed + 1);
+            }
+        }
+        if (!shouldLog) return;
+        var msg = $"{kind} stage={stage} reason={reason} src={MaskIp(ip)}({srcKind},proxied={proxied})" +
+            (string.IsNullOrEmpty(op) ? "" : $" op={op}") +
+            $" active={active} pending={pending}" +
+            (retryAfterSec > 0 ? $" retryAfter={retryAfterSec}s" : "") +
+            (elapsedMs >= 0 ? $" ms={elapsedMs}" : "") +
+            (suppressed > 0 ? $" (+{suppressed} suppressed)" : "");
+        if (warn) Log.Warn("lan", msg);
+        else Log.Info("lan", msg);
+    }
+    void RecordRecoveryIfNeeded(string? ipKey, string? deviceKey, IPAddress? ip, bool proxied)
+    {
+        bool recovered = false;
+        lock (_gate)
+        {
+            if (!string.IsNullOrEmpty(ipKey) && _rejectedKeys.Remove(ipKey)) recovered = true;
+            if (!string.IsNullOrEmpty(deviceKey) && _rejectedKeys.Remove(deviceKey)) recovered = true;
+        }
+        if (recovered)
+            RecordLanEvent("recovered", "authenticate", "recovered_after_rejection", null, proxied, ip, warn: false);
+    }
     async Task AcceptAndHandle(TcpClient client, CancellationToken cancel)
     {
         LanAdmission.Lease? lease = null;
         var preHeld = true;
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        IPAddress? rawIp = null;
+        IPAddress? clientIp = null;
+        bool isProxied = false;
+        var stage = "enter";
         try
         {
-            var rawIp = ProxyProtocolV2.Normalize(((IPEndPoint)client.Client.RemoteEndPoint!).Address);
-            lease = _admission.Enter(rawIp.ToString(), DateTime.UtcNow);
+            rawIp = ProxyProtocolV2.Normalize(((IPEndPoint)client.Client.RemoteEndPoint!).Address);
+            clientIp = rawIp;
+            var loopback = IPAddress.IsLoopback(rawIp);
+            lease = _admission.Enter(rawIp.ToString(), DateTime.UtcNow, out var enterReason, out var enterRetry, deferredLoopback: loopback);
             _preAdmission.Release();
             preHeld = false;
-            if (lease is null) { client.Dispose(); return; }
+            if (lease is null)
+            {
+                RecordLanEvent("rejected", "enter", enterReason, null, proxied: false, ip: rawIp, retryAfterSec: enterRetry, elapsedMs: started.ElapsedMilliseconds, trackKey: "ip:" + rawIp);
+                client.Dispose();
+                return;
+            }
 
             Stream transport;
-            IPAddress clientIp;
-            bool isProxied;
             byte firstByte;
             using (var initialDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancel))
             {
                 initialDeadline.CancelAfter(TimeSpan.FromSeconds(5));
                 using var abort = initialDeadline.Token.Register(client.Dispose);
+                stage = "proxy_v2";
                 (clientIp, isProxied, transport) = await ProxyProtocolV2.UnwrapAsync(client.GetStream(), rawIp, initialDeadline.Token);
+                stage = "peek";
                 (firstByte, transport) = await PeekFirstByteAsync(transport, initialDeadline.Token);
             }
-            if (isProxied && !_admission.ReassignSource(lease, clientIp.ToString(), DateTime.UtcNow))
+            if ((isProxied || loopback) && !_admission.ReassignSource(lease, clientIp.ToString(), DateTime.UtcNow, out var reassignReason, out var reassignRetry))
             {
+                RecordLanEvent("rejected", "reassign", reassignReason, null, proxied: isProxied, ip: clientIp, retryAfterSec: reassignRetry, elapsedMs: started.ElapsedMilliseconds, trackKey: "ip:" + clientIp);
                 client.Dispose();
                 return;
             }
@@ -620,11 +741,12 @@ public sealed partial class LanSyncService : IDisposable
                 await HandleHttpDownloadAsync(client, transport, clientIp, isProxied, cancel);
                 return;
             }
-            await Handle(client, transport, lease, cancel);
+            await Handle(client, transport, lease, clientIp, isProxied, cancel);
         }
         catch (Exception e) when (e is IOException or OperationCanceledException or SocketException or ObjectDisposedException)
         {
             Interlocked.Increment(ref _protocolFailures);
+            RecordLanEvent("protocol_error", stage, e.GetType().Name, null, proxied: isProxied, ip: clientIp ?? rawIp, elapsedMs: started.ElapsedMilliseconds);
             client.Dispose();
         }
         finally
@@ -640,7 +762,7 @@ public sealed partial class LanSyncService : IDisposable
         "busy" => "Resource budget reached. Retry after 30 seconds or select smaller folders.",
         _ => "Request refused. Check authorization, source availability and selection on the PC."
     }};
-    async Task Handle(TcpClient client, Stream transport, LanAdmission.Lease lease, CancellationToken stopping)
+    async Task Handle(TcpClient client, Stream transport, LanAdmission.Lease lease, IPAddress clientIp, bool isProxied, CancellationToken stopping)
     {
         using (client)
         using (var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stopping))
@@ -648,26 +770,42 @@ public sealed partial class LanSyncService : IDisposable
         {
             using var abort = lifetime.Token.Register(client.Dispose);
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+            var started = System.Diagnostics.Stopwatch.StartNew();
+            var stage = "tls_handshake";
+            string? currentOp = null;
             try
             {
                 deadline.CancelAfter(TimeSpan.FromSeconds(5));
                 await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = Certificate(), EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13 }, deadline.Token);
+                stage = "auth_read";
                 deadline.CancelAfter(TimeSpan.FromSeconds(5));
                 var first = await ReadFrame(ssl, deadline.Token, LanLimits.AuthFrame, authentication: true);
                 var firstOp = first["op"]?.GetValue<string>();
+                currentOp = firstOp;
                 if (firstOp is "pair" or "mesh_challenge" or "mesh_auth")
                 {
+                    stage = "dispatch";
                     var reply = await Dispatch(first, deadline.Token);
+                    stage = "write_response";
                     deadline.CancelAfter(TimeSpan.FromSeconds(15)); await WriteFrame(ssl, reply, deadline.Token); return;
                 }
+                stage = "auth_verify";
                 var auth = Authenticate(first);
-                if (!_admission.Authenticate(lease, auth.Device)) { await WriteFrame(ssl, BusyResponse(), deadline.Token); return; }
+                if (!_admission.Authenticate(lease, auth.Device, out var authRejectReason, out var evictedIdle))
+                {
+                    RecordLanEvent("rejected", "authenticate", authRejectReason, firstOp, isProxied, clientIp, retryAfterSec: 30, elapsedMs: started.ElapsedMilliseconds, trackKey: "dev:" + auth.Device);
+                    await WriteFrame(ssl, BusyResponse(), deadline.Token);
+                    return;
+                }
+                if (evictedIdle)
+                    RecordLanEvent("idle_evicted", "authenticate", "device_idle_replaced", firstOp, isProxied, clientIp, elapsedMs: started.ElapsedMilliseconds, warn: false);
+                RecordRecoveryIfNeeded("ip:" + clientIp, "dev:" + auth.Device, clientIp, isProxied);
                 using var revoked = auth.Lifetime.Register(lifetime.Cancel);
                 lifetime.CancelAfter(TimeSpan.FromHours(6)); // Session resource lifetime, never a credential expiry.
                 var modern = first["op"]?.GetValue<string>() == "auth" && first["protocol"]?.GetValue<int>() == 4;
                 if (first["op"]?.GetValue<string>() == "auth" && !modern) { await WriteFrame(ssl, Error("upgrade_required"), deadline.Token); return; }
                 JsonObject? pending = modern ? null : first;
-                if (modern) await WriteFrame(ssl, new JsonObject { ["protocol"] = 4, ["authenticated"] = true }, deadline.Token);
+                if (modern) { stage = "auth_reply"; await WriteFrame(ssl, new JsonObject { ["protocol"] = 4, ["authenticated"] = true }, deadline.Token); }
                 for (var request = 0; request < 100_000 && !lifetime.IsCancellationRequested; request++)
                 {
                     bool large = false;
@@ -679,34 +817,64 @@ public sealed partial class LanSyncService : IDisposable
                         var a = pending; pending = null;
                         if (a is null)
                         {
-                            if (modern)
+                            stage = "request_header";
+                            currentOp = null;
+                            _admission.SetIdle(lease, true, DateTime.UtcNow, () => { try { client.Dispose(); } catch { } });
+                            try
                             {
-                                var header = await ReadFrame(ssl, readDeadline.Token, LanLimits.AuthFrame, authentication: true);
-                                kind = header["kind"]?.GetValue<string>();
-                                var length = header["length"]?.GetValue<int>() ?? 0;
-                                if (header["op"]?.GetValue<string>() != "request" || length < 2 || length > LanLimits.Request(kind)) throw new IOException("Invalid request header");
-                                lock (_gate) RequireOperation(auth.Device, kind); // Deny unauthorized work before body allocation or acknowledgement.
-                                if (length > LanLimits.SmallFrame || kind is "state" or "preference_delta")
+                                if (modern)
                                 {
-                                    large = _largeFrames.Wait(0);
-                                    if (!large) { await WriteFrame(ssl, BusyResponse(), readDeadline.Token); return; }
+                                    JsonObject? header;
+                                    try { header = await ReadFrameOrEof(ssl, readDeadline.Token, LanLimits.AuthFrame, authentication: true); }
+                                    catch (OperationCanceledException) when (readDeadline.IsCancellationRequested && !lifetime.IsCancellationRequested) { break; }
+                                    _admission.SetIdle(lease, false, DateTime.UtcNow);
+                                    if (header is null) break;
+                                    kind = header["kind"]?.GetValue<string>();
+                                    currentOp = kind;
+                                    var length = header["length"]?.GetValue<int>() ?? 0;
+                                    if (header["op"]?.GetValue<string>() != "request" || length < 2 || length > LanLimits.Request(kind)) throw new IOException("Invalid request header");
+                                    lock (_gate) RequireOperation(auth.Device, kind); // Deny unauthorized work before body allocation or acknowledgement.
+                                    if (length > LanLimits.SmallFrame || kind is "state" or "preference_delta")
+                                    {
+                                        large = _largeFrames.Wait(0);
+                                        if (!large)
+                                        {
+                                            RecordLanEvent("busy", "request_header", "large_frame_budget", kind, isProxied, clientIp, retryAfterSec: 30);
+                                            await WriteFrame(ssl, BusyResponse(), readDeadline.Token);
+                                            return;
+                                        }
+                                    }
+                                    await WriteFrame(ssl, new JsonObject { ["ready"] = true }, readDeadline.Token);
+                                    stage = "request_body";
+                                    a = await ReadFrame(ssl, readDeadline.Token, length);
+                                    if (a["op"]?.GetValue<string>() != kind) throw new IOException("Operation mismatch");
                                 }
-                                await WriteFrame(ssl, new JsonObject { ["ready"] = true }, readDeadline.Token);
-                                a = await ReadFrame(ssl, readDeadline.Token, length);
-                                if (a["op"]?.GetValue<string>() != kind) throw new IOException("Operation mismatch");
+                                else
+                                {
+                                    try { a = await ReadFrameOrEof(ssl, readDeadline.Token, LanLimits.SmallFrame); }
+                                    catch (OperationCanceledException) when (readDeadline.IsCancellationRequested && !lifetime.IsCancellationRequested) { break; }
+                                    _admission.SetIdle(lease, false, DateTime.UtcNow);
+                                    if (a is null) break;
+                                }
                             }
-                            else a = await ReadFrame(ssl, readDeadline.Token, LanLimits.SmallFrame);
+                            finally
+                            {
+                                _admission.SetIdle(lease, false, DateTime.UtcNow);
+                            }
                         }
                         if (!modern && a["op"]?.GetValue<string>() is "auth" or "pair") throw new UnauthorizedAccessException();
                         var current = Authenticate(a);
                         if (current.Device != auth.Device || current.Generation != auth.Generation) throw new UnauthorizedAccessException();
                         kind = a["op"]?.GetValue<string>();
+                        currentOp = kind;
                         if (!large && kind is "state" or "preference_delta") { large = _largeFrames.Wait(0); if (!large) throw Busy(); }
                         Rate(auth.Device, kind);
+                        stage = "dispatch";
                         using var dispatchDeadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
                         dispatchDeadline.CancelAfter(TimeSpan.FromSeconds(kind == "plan" && !modern ? 90 : kind?.StartsWith("group_", StringComparison.Ordinal) == true ? 60 : 30));
                         var response = await Dispatch(a, dispatchDeadline.Token, modern);
                         lifetime.Token.ThrowIfCancellationRequested();
+                        stage = "write_response";
                         using var writeDeadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
                         writeDeadline.CancelAfter(TimeSpan.FromSeconds(15));
                         await WriteFrame(ssl, response, writeDeadline.Token, LanLimits.Response(kind));
@@ -717,8 +885,12 @@ public sealed partial class LanSyncService : IDisposable
             }
             catch (Exception e) when (e is IOException or AuthenticationException or OperationCanceledException or SocketException or System.Text.Json.JsonException or FormatException or ArgumentException or InvalidOperationException or UnauthorizedAccessException or ObjectDisposedException or OverflowException)
             {
+                if (lease.Evicted) return; // Replaced intentionally by a newer connection from the same authenticated device.
+                if (stopping.IsCancellationRequested) return;
                 Interlocked.Increment(ref _protocolFailures);
                 if (e is UnauthorizedAccessException) Interlocked.Increment(ref _authFailures);
+                var kind = e is UnauthorizedAccessException ? "auth_error" : e is LanBusyException ? "busy" : "protocol_error";
+                RecordLanEvent(kind, stage, e.GetType().Name, currentOp, isProxied, clientIp, elapsedMs: started.ElapsedMilliseconds);
                 try
                 {
                     using var errorDeadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token); errorDeadline.CancelAfter(TimeSpan.FromSeconds(2));
@@ -1126,6 +1298,25 @@ public sealed partial class LanSyncService : IDisposable
     static long ManifestMemory(IReadOnlyList<LanFiles.Entry> entries) => entries.Sum(e => 192L + e.Path.Length * 2L + (e.Dependencies?.Sum(d => 32L + d.Length * 2L) ?? 0));
     static string Hash(string value) => Convert.ToHexStringLower(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(value)));
     static bool Fixed(string a, string b) => CryptographicOperations.FixedTimeEquals(System.Text.Encoding.UTF8.GetBytes(a), System.Text.Encoding.UTF8.GetBytes(b));
+    internal static async Task<JsonObject?> ReadFrameOrEof(Stream stream, CancellationToken cancel = default, int maximum = LanLimits.LargeFrame, bool authentication = false)
+    {
+        var prefix = new byte[4];
+        var read = 0;
+        while (read < 4)
+        {
+            var n = await stream.ReadAsync(prefix.AsMemory(read, 4 - read), cancel);
+            if (n == 0)
+            {
+                if (read == 0) return null;
+                throw new EndOfStreamException();
+            }
+            read += n;
+        }
+        var length = BinaryPrimitives.ReadInt32BigEndian(prefix);
+        if (length < 2 || length > maximum) throw new FrameTooLargeException();
+        var buffer = new byte[length]; await stream.ReadExactlyAsync(buffer, cancel);
+        return LanLimits.Parse(buffer, authentication);
+    }
     internal static async Task<JsonObject> ReadFrame(Stream stream, CancellationToken cancel = default, int maximum = LanLimits.LargeFrame, bool authentication = false)
     {
         var prefix = new byte[4]; await stream.ReadExactlyAsync(prefix, cancel); var length = BinaryPrimitives.ReadInt32BigEndian(prefix);

@@ -689,7 +689,7 @@ Android结果同步每次最多100页并持久化 offset/version；快照变化�
 
 ### LAN 公网加固（传输协议 4）
 
-新增本地文件备份管理后共40个工具。`lan_sync_status` 新增 bindAddress/configuredPort、budgets、activeConnections/unauthenticatedConnections、sourceBuckets、connectionRejected/authenticationFailures/protocolFailures/rateLimited、tasks[].id/deviceId/state、devices[].permissions/credentialPolicy/migration（expiresAt恒null）；不含邀请码/token/私钥。安全计数为进程内有界计数，不写每请求日志。
+新增本地文件备份管理后共40个工具。`lan_sync_status` 新增 bindAddress/configuredPort、budgets、activeConnections/unauthenticatedConnections、sourceBuckets、connectionRejected/idleEvictions/authenticationFailures/protocolFailures/rateLimited、recentEvents（最多20条脱敏连接拒绝/异常/空闲驱逐/恢复事件，含stage/reason/op/proxied/sourceKind/active/pending/retryAfterSec/elapsedMs，不含邀请码/token/私钥/原始IP，并同步限流写入 `app.log` 的 `[lan]` 通道）、tasks[].id/deviceId/state、devices[].permissions/credentialPolicy/migration（expiresAt恒null）。请求间正常EOF与空闲超时不再误计入 protocolFailures；同设备重连遇到4会话上限时优先驱逐该设备最早的空闲保活会话；本机回环PROXY v2解包前不误占127.0.0.1每源60秒额度。安全计数为进程内有界计数。
 
 `lan_sync_control.configure` 仅停止时保存 bindAddress IPv4、port 1–65535，不自动开服务。`invite` 接受 host/advertisedPort/includeQr，成功配对即拥有全部现有同步能力；旧有效设备统一归一为全能力，无需重新配对。`authorize` 和 `invite.permissions` 已废弃且明确拒绝（包括全 true 输入），提示省略 permissions 并用 revoke 移除访问。旧严格布尔参数 Schema 保留以便旧调用得到明确错误；不接受后行为不符。credentialDays 为忽略的兼容输入，凭证长期有效。`capabilities` / `lan_sync_status` 新增 authorizationPolicy=paired_all，六项 permissions 只作兼容读诊断。撤销立即断开连接及取消归属任务，复用 deviceId 的新配对轮换 token。
 

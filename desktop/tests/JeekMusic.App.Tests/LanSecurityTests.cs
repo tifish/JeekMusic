@@ -149,4 +149,83 @@ public sealed class LanSecurityTests
         Assert.Throws<ArgumentException>(() => LanSyncService.RequireArray(empty, "ids"));
         Assert.Throws<ArgumentException>(() => LanSyncService.RequireStringArray(new JsonObject { ["selection"] = new JsonArray(JsonValue.Create(123)) }, "selection"));
     }
+
+    [Fact]
+    public void LoopbackProxyPreUnwrapDoesNotPoisonLoopbackQuotaAndConcurrencyRejectionPreservesRateBudget()
+    {
+        var b = new LanAdmission();
+        var now = DateTime.UtcNow;
+
+        // Six simultaneous pre-unwrap proxied connections arriving via 127.0.0.1 (frpc)
+        // stay within global pending ceiling (8) and are accounted against their real client IPs after PROXY v2 unwrap.
+        var proxied = new List<LanAdmission.Lease>();
+        for (int i = 0; i < 6; i++)
+        {
+            var lease = b.Enter("127.0.0.1", now, out var reason, out _, deferredLoopback: true);
+            Assert.NotNull(lease);
+            Assert.Equal("", reason);
+            Assert.True(b.ReassignSource(lease!, $"203.0.113.{i + 1}", now, out _, out _));
+            proxied.Add(lease!);
+        }
+        foreach (var lease in proxied) b.Exit(lease);
+
+        // Concurrency rejection (5th unauth from same IP) must not burn the 120/60s rate budget.
+        var same = new List<LanAdmission.Lease>();
+        for (int i = 0; i < 4; i++) same.Add(Assert.IsType<LanAdmission.Lease>(b.Enter("198.51.100.7", now, out _, out _)));
+        for (int i = 0; i < 150; i++)
+        {
+            Assert.Null(b.Enter("198.51.100.7", now.AddMilliseconds(i * 20), out var reason, out _));
+            Assert.Equal("source_unauth_full", reason);
+        }
+        foreach (var lease in same) b.Exit(lease);
+        var recovered = b.Enter("198.51.100.7", now.AddSeconds(5), out var recReason, out _);
+        Assert.NotNull(recovered);
+        Assert.Equal("", recReason);
+        b.Exit(recovered!);
+    }
+
+    [Fact]
+    public void IdleAuthenticatedSessionForSameDeviceIsEvictedOnReconnectWithoutBusyRejection()
+    {
+        var b = new LanAdmission();
+        var now = DateTime.UtcNow;
+        var sessions = new List<LanAdmission.Lease>();
+        var evictedOrder = new List<int>();
+        for (int i = 0; i < LanAdmission.DeviceSessions; i++)
+        {
+            var idx = i;
+            var s = Assert.IsType<LanAdmission.Lease>(b.Enter("203.0.113.10", now.AddMilliseconds(i)));
+            Assert.True(b.Authenticate(s, "phone-1", out _, out var evicted));
+            Assert.False(evicted);
+            if (i < 2) b.SetIdle(s, true, now.AddSeconds(i), () => evictedOrder.Add(idx));
+            sessions.Add(s);
+        }
+
+        // Fifth session from the same device replaces the oldest idle session instead of failing with busy.
+        var reconnect = Assert.IsType<LanAdmission.Lease>(b.Enter("203.0.113.11", now.AddSeconds(10)));
+        Assert.True(b.Authenticate(reconnect, "phone-1", out var reason, out var didEvict));
+        Assert.Equal("", reason);
+        Assert.True(didEvict);
+        Assert.Equal([0], evictedOrder);
+        Assert.True(sessions[0].Evicted);
+        Assert.Equal(1, b.IdleEvictions);
+
+        // Once all 4 remaining sessions are active (no idle left), a 6th is still rejected with device_sessions_full.
+        b.SetIdle(sessions[1], false, now.AddSeconds(11));
+        var sixth = Assert.IsType<LanAdmission.Lease>(b.Enter("203.0.113.11", now.AddSeconds(12)));
+        Assert.False(b.Authenticate(sixth, "phone-1", out var fullReason, out var sixthEvicted));
+        Assert.Equal("device_sessions_full", fullReason);
+        Assert.False(sixthEvicted);
+        b.Exit(sixth);
+        foreach (var s in sessions) b.Exit(s);
+        b.Exit(reconnect);
+    }
+
+    [Fact]
+    public async Task ReadFrameOrEofReturnsNullOnCleanBoundaryEofAndThrowsOnTruncatedPrefix()
+    {
+        Assert.Null(await LanSyncService.ReadFrameOrEof(new MemoryStream(), CancellationToken.None, 4096, true));
+        await Assert.ThrowsAsync<EndOfStreamException>(() =>
+            LanSyncService.ReadFrameOrEof(new MemoryStream(new byte[] { 0x00, 0x00 }), CancellationToken.None, 4096, true));
+    }
 }

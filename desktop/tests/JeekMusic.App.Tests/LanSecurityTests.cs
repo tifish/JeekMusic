@@ -23,34 +23,36 @@ public sealed class LanSecurityTests
     {
         var b = new LanAdmission(); var now = DateTime.UtcNow;
         var peers = new List<LanAdmission.Lease>();
-        for (int i = 0; i < 16; i++)
+        for (int i = 0; i < LanAdmission.MaxAuthenticated; i++)
         {
-            var p = Assert.IsType<LanAdmission.Lease>(b.Enter("nat" + i / 8, now.AddSeconds(i)));
+            var p = Assert.IsType<LanAdmission.Lease>(b.Enter("nat" + i / LanAdmission.MaxAuthenticatedPerSource, now.AddSeconds(i)));
             Assert.True(b.Authenticate(p, "device" + i / 2)); peers.Add(p);
         }
-        for (int i = 0; i < 8; i++) peers.Add(Assert.IsType<LanAdmission.Lease>(b.Enter("attack" + i, now.AddSeconds(20 + i))));
-        Assert.Equal(24, b.Active); Assert.Equal(8, b.Pending);
-        Assert.Null(b.Enter("extra", now.AddSeconds(30)));
+        for (int i = 0; i < LanAdmission.MaxUnauthenticated; i++)
+            peers.Add(Assert.IsType<LanAdmission.Lease>(b.Enter("attack" + i, now.AddSeconds(40 + i))));
+        Assert.Equal(LanAdmission.MaxAuthenticated + LanAdmission.MaxUnauthenticated, b.Active);
+        Assert.Equal(LanAdmission.MaxUnauthenticated, b.Pending);
+        Assert.Null(b.Enter("extra", now.AddSeconds(60)));
         foreach (var p in peers) b.Exit(p);
         Assert.Equal(0, b.Active);
-        for (int i = 0; i < 5000; i++) { var p = b.Enter("source" + i, now.AddSeconds(31 + i / 64)); if (p is not null) b.Exit(p); }
-        Assert.InRange(b.SourceCount, 0, 1024);
+        for (int i = 0; i < 5000; i++) { var p = b.Enter("source" + i, now.AddSeconds(61 + i / 128)); if (p is not null) b.Exit(p); }
+        Assert.InRange(b.SourceCount, 0, LanAdmission.MaxSources);
         var recovered = b.Enter("legitimate", now.AddMinutes(5)); Assert.NotNull(recovered); b.Exit(recovered!);
     }
     [Fact]
-    public void NatSupportsEightAuthenticatedDevicesAndFourIndependentSyncSessionsPerDevice()
+    public void NatSupportsGenerousAuthenticatedDevicesAndIndependentSyncSessionsPerDevice()
     {
         var b = new LanAdmission(); var now = DateTime.UtcNow;
         var peers = new List<LanAdmission.Lease>();
-        for (int i = 0; i < 8; i++) { var p = b.Enter("nat", now)!; Assert.True(b.Authenticate(p, "device" + i)); peers.Add(p); }
-        var ninth = b.Enter("nat", now)!; Assert.False(b.Authenticate(ninth, "extra")); b.Exit(ninth);
+        for (int i = 0; i < LanAdmission.MaxAuthenticatedPerSource; i++) { var p = b.Enter("nat", now)!; Assert.True(b.Authenticate(p, "device" + i)); peers.Add(p); }
+        var extra = b.Enter("nat", now)!; Assert.False(b.Authenticate(extra, "extra")); b.Exit(extra);
         foreach (var p in peers) b.Exit(p);
         var sessions = new List<LanAdmission.Lease>();
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < LanAdmission.DeviceSessions; i++) {
             var session = b.Enter("nat", now)!;
             Assert.True(b.Authenticate(session, "same")); sessions.Add(session);
         }
-        var fifth = b.Enter("other", now)!; Assert.False(b.Authenticate(fifth, "same")); b.Exit(fifth);
+        var over = b.Enter("other", now)!; Assert.False(b.Authenticate(over, "same")); b.Exit(over);
         b.Exit(sessions[0]);
         Assert.True(b.Authenticate(b.Enter("nat", now)!, "same"));
     }
@@ -169,9 +171,9 @@ public sealed class LanSecurityTests
         }
         foreach (var lease in proxied) b.Exit(lease);
 
-        // Concurrency rejection (5th unauth from same IP) must not burn the 120/60s rate budget.
+        // Concurrency rejection (9th unauth from same IP) must not burn the failure or flood budgets.
         var same = new List<LanAdmission.Lease>();
-        for (int i = 0; i < 4; i++) same.Add(Assert.IsType<LanAdmission.Lease>(b.Enter("198.51.100.7", now, out _, out _)));
+        for (int i = 0; i < LanAdmission.MaxUnauthenticatedPerSource; i++) same.Add(Assert.IsType<LanAdmission.Lease>(b.Enter("198.51.100.7", now, out _, out _)));
         for (int i = 0; i < 150; i++)
         {
             Assert.Null(b.Enter("198.51.100.7", now.AddMilliseconds(i * 20), out var reason, out _));
@@ -182,6 +184,35 @@ public sealed class LanSecurityTests
         Assert.NotNull(recovered);
         Assert.Equal("", recReason);
         b.Exit(recovered!);
+    }
+
+    [Fact]
+    public void FailureBasedRateLimitBlocksAbusiveSourceWhileAllowingHeavyLegitimateShortConnections()
+    {
+        var b = new LanAdmission();
+        var now = DateTime.UtcNow;
+
+        // A legitimate paired phone opening 250 short-lived sessions in 50s is never locked out.
+        for (int i = 0; i < 250; i++)
+        {
+            var lease = Assert.IsType<LanAdmission.Lease>(b.Enter("203.0.113.50", now.AddMilliseconds(i * 200), out var reason, out _));
+            Assert.Equal("", reason);
+            Assert.True(b.Authenticate(lease, "my-phone"));
+            b.Exit(lease);
+        }
+
+        // An abusive scanner accumulating 30 failures in 60s gets throttled until the window expires.
+        for (int i = 0; i < LanAdmission.MaxSourceFailuresPerMinute; i++)
+            b.RecordFailure("198.51.100.99", now.AddSeconds(1));
+        Assert.Null(b.Enter("198.51.100.99", now.AddSeconds(10), out var blockedReason, out var retrySec));
+        Assert.Equal("source_failure_rate_limit", blockedReason);
+        Assert.InRange(retrySec, 1, 60);
+
+        // After the 60s penalty window expires, the source recovers cleanly.
+        var after = b.Enter("198.51.100.99", now.AddSeconds(65), out var afterReason, out _);
+        Assert.NotNull(after);
+        Assert.Equal("", afterReason);
+        b.Exit(after!);
     }
 
     [Fact]

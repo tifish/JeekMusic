@@ -280,7 +280,7 @@ public sealed partial class LanSyncService
             if (count > 0)
                 await WaitTransferBudgetAsync(device, count, cancel);
 
-            if (!_work.Wait(0))
+            if (!await _work.WaitAsync(WorkAdmissionWait, cancel))
                 throw Busy();
 
             try

@@ -5,7 +5,7 @@ namespace JeekMusic.Sync;
 
 public sealed partial class LanSyncService
 {
-    internal const int FileAdmissionWaitMs=250;
+    internal const int FileAdmissionWaitMs=1000;
     readonly SemaphoreSlim _fileWork=new(1);
     LanFileSyncStore? _fileStore;
     volatile JsonObject _fileDiagnostics=new() { ["fileProtocol"]=3,["comparison"]="size+mtime-exact",["state"]="idle",["fileWorkLimit"]=1,["taskSeconds"]=900,["fileBytesLimit"]=8L*1024*1024*1024,["stagingBytesLimit"]=16L*1024*1024*1024,["backupBytesLimit"]=32L*1024*1024*1024,["deviceDailyUploadBytesLimit"]=64L*1024*1024*1024,["globalDailyUploadBytesLimit"]=256L*1024*1024*1024 };
@@ -149,7 +149,7 @@ public sealed partial class LanSyncService
                         case "file_verify":result=await store.Verify(scope,root,RequireString(a,"path"),a,token);break;
                         case "file_ack":if(!a.ContainsKey("remoteVersion"))throw new ArgumentException("Metadata acknowledgement required");result=await store.Ack(scope,root,a,token,Guard);break;
                         case "file_begin":if(!a.ContainsKey("expectedVersion"))throw new ArgumentException("Metadata precondition required");result=store.Begin(scope,a);break;
-                        case "file_chunk":TransferBudget(auth.Device,Math.Min(262144,(a["data"]?.GetValue<string>().Length??0)*3/4));result=await store.Chunk(scope,a,token);break;
+                        case "file_chunk":await WaitTransferBudgetAsync(auth.Device,Math.Min(262144,(a["data"]?.GetValue<string>().Length??0)*3/4),token);result=await store.Chunk(scope,a,token);break;
                         case "file_audio_layout":result=await store.AudioLayout(scope,root,RequireString(a,"path"),a,token);break;
                         case "file_reuse_audio":result=await store.ReuseAudio(scope,root,a,token);break;
                         case "file_abort":result=store.Abort(scope,RequireString(a,"operation"));break;
@@ -159,7 +159,7 @@ public sealed partial class LanSyncService
                             if(offset<0 || size<0 || size>store.MaximumFileBytes || offset>size)throw new ArgumentException("Invalid file range");
                             await using var input=JeekMusic.Core.Sync.LanFiles.OpenRead(root,path);if(input.Length!=size || JeekMusic.Core.Sync.FileMetadata.Token(JeekMusic.Core.Sync.FileMetadata.Observe(root,path))!=a["sourceVersion"]?.GetValue<string>())throw new LanFileDeferred("source_changed");
                             var count=a["count"]?.GetValue<int>()??262144;if(count is <1 or >262144)throw new ArgumentException("Invalid read count");
-                            input.Position=offset;var bytes=new byte[(int)Math.Min(count,size-offset)];TransferBudget(auth.Device,bytes.Length);await input.ReadExactlyAsync(bytes,token);
+                            input.Position=offset;var bytes=new byte[(int)Math.Min(count,size-offset)];await WaitTransferBudgetAsync(auth.Device,bytes.Length,token);await input.ReadExactlyAsync(bytes,token);
                             Interlocked.Add(ref JeekMusic.Core.Sync.FileMetadata.TransferBytes,bytes.Length);result=new JsonObject { ["data"]=Convert.ToBase64String(bytes) };break;
                         }
                         case "file_upload_status":result=store.UploadStatus(scope,RequireString(a,"operation"));break;

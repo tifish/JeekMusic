@@ -22,9 +22,12 @@ public sealed partial class LanSyncService : IDisposable
     readonly LanFirewall _firewall;
     readonly object _gate = new();
     readonly LanAdmission _admission = new();
-    readonly SemaphoreSlim _preAdmission = new(16);
-    readonly SemaphoreSlim _largeFrames = new(2);
-    readonly SemaphoreSlim _work = new(2);
+    static readonly TimeSpan WorkAdmissionWait = TimeSpan.FromSeconds(5);
+    const long DeviceTransferBytesPerSecond = 128L * 1024 * 1024;
+    const long GlobalTransferBytesPerSecond = 256L * 1024 * 1024;
+    readonly SemaphoreSlim _preAdmission = new(32);
+    readonly SemaphoreSlim _largeFrames = new(4);
+    readonly SemaphoreSlim _work = new(4);
     readonly SemaphoreSlim _planWork = new(1);
     readonly Dictionary<string, CancellationTokenSource> _deviceLifetimes = new();
     readonly Dictionary<string, (DateTime Window, int Count, DateTime Plan, int Plans, DateTime Write, DateTime Learn)> _rates = new();
@@ -421,8 +424,7 @@ public sealed partial class LanSyncService : IDisposable
             var now = DateTime.UtcNow; var r = _rates.GetValueOrDefault(device);
             if ((now - r.Window).TotalSeconds >= 1) { r.Window = now; r.Count = 0; }
             if ((now - _globalWindow).TotalSeconds >= 1) { _globalWindow = now; _globalRequests = 0; }
-            bool limited = ++r.Count > 80 || ++_globalRequests > 320;
-            if (op is "state" or "preference_delta") { limited |= (now - r.Write).TotalMilliseconds < 500; if (!limited) r.Write = now; }
+            bool limited = ++r.Count > 300 || ++_globalRequests > 1000;
             _rates[device] = r;
             if (limited) { Interlocked.Increment(ref _limited); throw Busy(); }
         }
@@ -432,18 +434,7 @@ public sealed partial class LanSyncService : IDisposable
             var now=DateTime.UtcNow;var r=_rates.GetValueOrDefault(device);
             if((now-r.Plan).TotalMinutes>=1) { r.Plan=now;r.Plans=0; }
             r.Plans++;_rates[device]=r;
-            if(r.Plans>4) { Interlocked.Increment(ref _limited);throw Busy(); }
-        }
-    }
-    void TransferBudget(string device, int bytes)
-    {
-        lock (_gate)
-        {
-            var now = DateTime.UtcNow; var rate = _transfers.GetValueOrDefault(device);
-            if ((now - rate.Window).TotalSeconds >= 1) rate = (now, 0);
-            if ((now - _transferWindow).TotalSeconds >= 1) { _transferWindow = now; _transferBytes = 0; }
-            if (rate.Bytes + bytes > 16 * 1024 * 1024 || _transferBytes + bytes > 64 * 1024 * 1024) { Interlocked.Increment(ref _limited); throw Busy(); }
-            rate.Bytes += bytes; _transferBytes += bytes; _transfers[device] = rate;
+            if(r.Plans>20) { Interlocked.Increment(ref _limited);throw Busy(); }
         }
     }
     async Task WaitTransferBudgetAsync(string device, int bytes, CancellationToken cancel)
@@ -457,8 +448,8 @@ public sealed partial class LanSyncService : IDisposable
                 var rate = _transfers.GetValueOrDefault(device);
                 if ((now - rate.Window).TotalSeconds >= 1) rate = (now, 0);
                 if ((now - _transferWindow).TotalSeconds >= 1) { _transferWindow = now; _transferBytes = 0; }
-                var deviceOver = rate.Bytes + bytes > 16 * 1024 * 1024;
-                var globalOver = _transferBytes + bytes > 64 * 1024 * 1024;
+                var deviceOver = rate.Bytes + bytes > DeviceTransferBytesPerSecond;
+                var globalOver = _transferBytes + bytes > GlobalTransferBytesPerSecond;
                 if (!deviceOver && !globalOver)
                 {
                     rate.Bytes += bytes;
@@ -499,7 +490,7 @@ public sealed partial class LanSyncService : IDisposable
             ["sourceBuckets"] = _admission.SourceCount, ["connectionRejected"] = _admission.Rejected, ["idleEvictions"] = _admission.IdleEvictions,
             ["authenticationFailures"] = Interlocked.Read(ref _authFailures), ["protocolFailures"] = Interlocked.Read(ref _protocolFailures), ["rateLimited"] = Interlocked.Read(ref _limited), ["overloadRejected"] = Interlocked.Read(ref _overload),
             ["recentEvents"] = RecentEventsSnapshot(),
-            ["budgets"] = new JsonObject { ["handshakeSeconds"] = 5, ["authenticationSeconds"] = 5, ["requestSeconds"] = 30, ["writeSeconds"] = 15, ["connections"] = 24, ["unauthenticated"] = 8, ["authenticated"] = 16, ["deviceAuthenticatedConnections"] = LanAdmission.DeviceSessions, ["largeFrames"] = 2, ["expensiveWork"] = 2, ["planConcurrency"] = 1, ["deviceRequestsPerSecond"] = 80, ["globalRequestsPerSecond"] = 320, ["plansPerDevicePerMinute"] = 4, ["cachedPlansConsumeScanBudget"] = false, ["deviceReadBytesPerSecond"] = 16 * 1024 * 1024, ["globalReadBytesPerSecond"] = 64 * 1024 * 1024, ["authenticationBytes"] = LanLimits.AuthFrame, ["smallFrameBytes"] = LanLimits.SmallFrame, ["largeFrameBytes"] = LanLimits.LargeFrame, ["planFiles"] = 100000, ["planBytes"] = 500L * 1024 * 1024 * 1024, ["planSeconds"] = 1800 },
+            ["budgets"] = new JsonObject { ["handshakeSeconds"] = 5, ["authenticationSeconds"] = 5, ["requestSeconds"] = 30, ["writeSeconds"] = 15, ["connections"] = LanAdmission.MaxConnections, ["unauthenticated"] = LanAdmission.MaxUnauthenticated, ["unauthenticatedPerSource"] = LanAdmission.MaxUnauthenticatedPerSource, ["authenticated"] = LanAdmission.MaxAuthenticated, ["authenticatedPerSource"] = LanAdmission.MaxAuthenticatedPerSource, ["deviceAuthenticatedConnections"] = LanAdmission.DeviceSessions, ["sourceConnectionsPerMinute"] = LanAdmission.MaxSourceConnectionsPerMinute, ["sourceFailuresPerMinute"] = LanAdmission.MaxSourceFailuresPerMinute, ["largeFrames"] = 4, ["expensiveWork"] = 4, ["workWaitSeconds"] = (int)WorkAdmissionWait.TotalSeconds, ["planConcurrency"] = 1, ["deviceRequestsPerSecond"] = 300, ["globalRequestsPerSecond"] = 1000, ["plansPerDevicePerMinute"] = 20, ["cachedPlansConsumeScanBudget"] = false, ["deviceReadBytesPerSecond"] = DeviceTransferBytesPerSecond, ["globalReadBytesPerSecond"] = GlobalTransferBytesPerSecond, ["authenticationBytes"] = LanLimits.AuthFrame, ["smallFrameBytes"] = LanLimits.SmallFrame, ["largeFrameBytes"] = LanLimits.LargeFrame, ["planFiles"] = 100000, ["planBytes"] = 500L * 1024 * 1024 * 1024, ["planSeconds"] = 1800 },
             ["learningOwner"] = _app.Preferences.Training.RemoteOwner,
             ["tasks"] = new JsonArray(_jobs.Select(j => (JsonNode)new JsonObject { ["id"] = j.Key, ["deviceId"] = j.Value.Device,["kind"]=j.Value.Kind,["reason"]=j.Value.Task.IsCompletedSuccessfully?j.Value.Task.Result["reason"]?.DeepClone():null, ["state"] = j.Value.Cancel.IsCancellationRequested ? "cancelled" : j.Value.Task.IsFaulted || j.Value.Task.IsCompletedSuccessfully && j.Value.Task.Result.ContainsKey("error") ? "failed" : j.Value.Task.IsCompletedSuccessfully && j.Value.Task.Result["conflict"]?.GetValue<bool>()==true?"conflict":j.Value.Task.IsCompletedSuccessfully && j.Value.Task.Result["deferred"]?.GetValue<bool>()==true?"deferred":j.Value.Task.IsCompleted ? "complete" : "running" }).ToArray()),
             ["invitationActive"] = _invitation is not null && DateTime.UtcNow < _invitationUntil,
@@ -746,7 +737,10 @@ public sealed partial class LanSyncService : IDisposable
         catch (Exception e) when (e is IOException or OperationCanceledException or SocketException or ObjectDisposedException)
         {
             Interlocked.Increment(ref _protocolFailures);
-            RecordLanEvent("protocol_error", stage, e.GetType().Name, null, proxied: isProxied, ip: clientIp ?? rawIp, elapsedMs: started.ElapsedMilliseconds);
+            var failIp = clientIp ?? rawIp;
+            if (failIp is not null && !IPAddress.IsLoopback(failIp))
+                _admission.RecordFailure(failIp.ToString(), DateTime.UtcNow);
+            RecordLanEvent("protocol_error", stage, e.GetType().Name, null, proxied: isProxied, ip: failIp, elapsedMs: started.ElapsedMilliseconds);
             client.Dispose();
         }
         finally
@@ -836,10 +830,10 @@ public sealed partial class LanSyncService : IDisposable
                                     lock (_gate) RequireOperation(auth.Device, kind); // Deny unauthorized work before body allocation or acknowledgement.
                                     if (length > LanLimits.SmallFrame || kind is "state" or "preference_delta")
                                     {
-                                        large = _largeFrames.Wait(0);
+                                        large = await _largeFrames.WaitAsync(WorkAdmissionWait, readDeadline.Token);
                                         if (!large)
                                         {
-                                            RecordLanEvent("busy", "request_header", "large_frame_budget", kind, isProxied, clientIp, retryAfterSec: 30);
+                                            RecordLanEvent("busy", "request_header", "large_frame_budget", kind, isProxied, clientIp, retryAfterSec: 2);
                                             await WriteFrame(ssl, BusyResponse(), readDeadline.Token);
                                             return;
                                         }
@@ -867,7 +861,7 @@ public sealed partial class LanSyncService : IDisposable
                         if (current.Device != auth.Device || current.Generation != auth.Generation) throw new UnauthorizedAccessException();
                         kind = a["op"]?.GetValue<string>();
                         currentOp = kind;
-                        if (!large && kind is "state" or "preference_delta") { large = _largeFrames.Wait(0); if (!large) throw Busy(); }
+                        if (!large && kind is "state" or "preference_delta") { large = await _largeFrames.WaitAsync(WorkAdmissionWait, lifetime.Token); if (!large) throw Busy(); }
                         Rate(auth.Device, kind);
                         stage = "dispatch";
                         using var dispatchDeadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
@@ -889,6 +883,8 @@ public sealed partial class LanSyncService : IDisposable
                 if (stopping.IsCancellationRequested) return;
                 Interlocked.Increment(ref _protocolFailures);
                 if (e is UnauthorizedAccessException) Interlocked.Increment(ref _authFailures);
+                if ((e is UnauthorizedAccessException || lease.Device is null) && !IPAddress.IsLoopback(clientIp))
+                    _admission.RecordFailure(clientIp.ToString(), DateTime.UtcNow);
                 var kind = e is UnauthorizedAccessException ? "auth_error" : e is LanBusyException ? "busy" : "protocol_error";
                 RecordLanEvent(kind, stage, e.GetType().Name, currentOp, isProxied, clientIp, elapsedMs: started.ElapsedMilliseconds);
                 try
@@ -1065,7 +1061,7 @@ public sealed partial class LanSyncService : IDisposable
         if (op?.StartsWith("mesh_", StringComparison.Ordinal) == true)
         {
             if (!modern) throw new JeekMusic.Core.Sync.GroupSyncException("upgrade_required");
-            if (!_work.Wait(0)) throw Busy();
+            if (!await _work.WaitAsync(WorkAdmissionWait, cancel)) throw Busy();
             try
             {
                 return _app.GroupSync.HandleMesh(op, device, a, commit =>
@@ -1090,7 +1086,7 @@ public sealed partial class LanSyncService : IDisposable
                 if(file is null) throw new ArgumentException("Missing state");
                 if (file["format"]?.GetValue<int>() != 2 || file["device"]?["id"]?.GetValue<string>() != device) throw new UnauthorizedAccessException();
                 if (SyncMerge.ParseFile(file.ToJsonString()) is null) throw new ArgumentException("Invalid sync state");
-                if (!(admitted=_work.Wait(0))) throw Busy();
+                if (!(admitted=await _work.WaitAsync(WorkAdmissionWait, cancel))) throw Busy();
                 return await Dispatcher.UIThread.InvokeAsync(() => { lock (_gate) { cancel.ThrowIfCancellationRequested(); Authenticate(a); Require(device, "writeSync"); return Merge?.LanExchange(file, a["features"] as JsonObject, a["includeFeatures"]?.GetValue<bool>()??true, cancel, commit => { lock (_gate) { cancel.ThrowIfCancellationRequested(); Authenticate(a); Require(device, "writeSync"); _app.GroupSync.RequireGroupAccess(device,"state"); commit(); } }) ?? throw new IOException("Sync merge not ready"); } });
             } catch(Exception ex) { MetadataFailed(device,ex);throw; }
             finally { if(admitted) _work.Release(); }
@@ -1101,7 +1097,7 @@ public sealed partial class LanSyncService : IDisposable
             var training=_app.Preferences.Training;
             if(op=="preference_results")
             {
-                if (!_work.Wait(0)) throw Busy();
+                if (!await _work.WaitAsync(WorkAdmissionWait, cancel)) throw Busy();
                 try { cancel.ThrowIfCancellationRequested(); return training.ResultPage(a["offset"]?.GetValue<int>()??0,a["version"]?.GetValue<string>(),cancel); }
                 finally { _work.Release(); }
             }
@@ -1122,13 +1118,13 @@ public sealed partial class LanSyncService : IDisposable
                 }
             }
             if(action!="status") throw new ArgumentException("Unsupported remote learning action");
-            if (!_work.Wait(0)) throw Busy();
+            if (!await _work.WaitAsync(WorkAdmissionWait, cancel)) throw Busy();
             try { cancel.ThrowIfCancellationRequested(); return _app.Preferences.Status(); }
             finally { _work.Release(); }
         }
         if (op == "preference_delta")
         {
-            if (!_work.Wait(0)) throw Busy();
+            if (!await _work.WaitAsync(WorkAdmissionWait, cancel)) throw Busy();
             try { lock (_gate) { cancel.ThrowIfCancellationRequested(); Authenticate(a); Require(device, "writeSync"); if (a["page"] is not JsonObject) throw new ArgumentException("Missing delta page"); return _app.Preferences.Delta(a); } }
             finally { _work.Release(); }
         }
@@ -1148,7 +1144,7 @@ public sealed partial class LanSyncService : IDisposable
         if (op == "tree")
         {
             var relative = a["path"]?.GetValue<string>() ?? "";
-            if (!_work.Wait(0)) throw Busy();
+            if (!await _work.WaitAsync(WorkAdmissionWait, cancel)) throw Busy();
             try { return new JsonObject { ["pageSize"] = modern ? 200 : 100_000, ["directories"] = new JsonArray(LanFiles.Directories(root, relative, cancel).Skip(Math.Max(0, a["offset"]?.GetValue<int>() ?? 0)).Take(modern ? 200 : 100_000).Select(s => (JsonNode?)JsonValue.Create(s)).ToArray()) }; } finally { _work.Release(); }
         }
         if (op == "plan")
@@ -1242,7 +1238,7 @@ public sealed partial class LanSyncService : IDisposable
             var entry = plan.Files.FirstOrDefault(e => e.Path == relative) ?? throw new UnauthorizedAccessException();
             var offset = a["offset"]?.GetValue<long>() ?? throw new ArgumentException("Missing offset");
             if (offset < 0 || offset > entry.Size) throw new ArgumentException("Invalid offset");
-            if (!_work.Wait(0)) throw Busy();
+            if (!await _work.WaitAsync(WorkAdmissionWait, cancel)) throw Busy();
             try
             {
             using var input = LanFiles.OpenRead(root, relative);
@@ -1250,7 +1246,7 @@ public sealed partial class LanSyncService : IDisposable
             // Fixed, bounded transport chunks only; no custom block-diff algorithm or whole-file allocation.
             input.Position = offset;
             var buffer = new byte[(int)Math.Min(256 * 1024, input.Length - offset)];
-            TransferBudget(device, buffer.Length);
+            await WaitTransferBudgetAsync(device, buffer.Length, cancel);
             await input.ReadExactlyAsync(buffer, cancel);
             lock (_gate) { Interlocked.Add(ref FileMetadata.TransferBytes,buffer.Length); _bytesServed += buffer.Length; if (DateTime.UtcNow - _lastNotify > TimeSpan.FromMilliseconds(500)) { _lastNotify = DateTime.UtcNow; Notify(); } }
             cancel.ThrowIfCancellationRequested();
@@ -1265,7 +1261,7 @@ public sealed partial class LanSyncService : IDisposable
             if(entry.Size>8L*1024*1024*1024)throw new IOException("Verification file byte budget exceeded");
             var expected=FileMetadata.Version(entry.Size,entry.ModifiedNs);
             if(a["expectedVersion"]?.GetValue<string>()!=expected)throw new IOException("Source changed");
-            if(!_work.Wait(0))throw Busy();
+            if(!await _work.WaitAsync(WorkAdmissionWait, cancel))throw Busy();
             try {
                 using var input=LanFiles.OpenRead(root,path);
                 if(FileMetadata.Token(FileMetadata.Observe(root,path))!=expected)throw new IOException("Source changed");

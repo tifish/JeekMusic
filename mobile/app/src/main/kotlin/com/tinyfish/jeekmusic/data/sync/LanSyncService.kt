@@ -157,8 +157,8 @@ class LanSyncService @Inject constructor(
                 schedule.put("failures", 0).put("backoffUntil", 0).put("lastSuccess", System.currentTimeMillis())
                     .put("state", if (schedule.optBoolean("cancelled")) "cancelled" else "idle").remove("lastError")
             } else {
-                val failures = (schedule.optInt("failures") + 1).coerceAtMost(6)
-                schedule.put("failures", failures).put("backoffUntil", System.currentTimeMillis() + minOf(900_000L, 30_000L * (1L shl (failures - 1))))
+                val failures = (schedule.optInt("failures") + 1).coerceAtMost(5)
+                schedule.put("failures", failures).put("backoffUntil", System.currentTimeMillis() + minOf(120_000L, 10_000L * (1L shl (failures - 1))))
                     .put("state", "backoff").put("lastError", errorCode(error))
             }
         }

@@ -116,6 +116,10 @@ internal class LanAutoSync(private val context: Context,private val scope: Corou
             }
         }
         loop=scope.launch(Dispatchers.IO) {
+            if (!service.networkPolicy.waitingForWifi) {
+                clearOfflineBackoff(force = true)
+                service.clearConnectionBackoffForAllPeers()
+            }
             hint("foreground")
             while(isActive) {
                 delay(30_000)
@@ -188,12 +192,13 @@ internal class LanAutoSync(private val context: Context,private val scope: Corou
         report()
     }
     private fun failed(reason: String) { synchronized(lock) {
-        failures=(failures+1).coerceAtMost(6)
-        _state.value=_state.value.copy(state=reason,backoffUntil=System.currentTimeMillis()+minOf(900_000L,30_000L*(1L shl (failures-1))))
+        failures=(failures+1).coerceAtMost(5)
+        _state.value=_state.value.copy(state=reason,backoffUntil=System.currentTimeMillis()+minOf(120_000L,10_000L*(1L shl (failures-1))))
     } }
-    fun clearOfflineBackoff(nowMs: Long = System.currentTimeMillis()): Boolean = synchronized(lock) {
+    fun clearOfflineBackoff(nowMs: Long = System.currentTimeMillis(), force: Boolean = false): Boolean = synchronized(lock) {
         val current = _state.value
-        val shouldClear = (current.state == "offline_or_unavailable" && (current.backoffUntil > 0L || failures > 0)) ||
+        val shouldClear = (force && (current.backoffUntil > 0L || failures > 0 || current.state in setOf("offline_or_unavailable", "retry_backoff", "backoff"))) ||
+            (current.state == "offline_or_unavailable" && (current.backoffUntil > 0L || failures > 0)) ||
             (current.backoffUntil in 1..nowMs)
         if (!shouldClear) return false
         failures = 0

@@ -23,7 +23,7 @@ Put (Join-Path $source 'System.Numerics.Tensors.dll') 'required package dependen
 Put (Join-Path $source 'JeekMusic.pdb') 'debug symbols'
 Put (Join-Path $source 'native.lib') 'linking library'
 Put (Join-Path $source 'portable.json') '{}'
-Put (Join-Path $source 'Models\yamnet.onnx') 'current model'
+Put (Join-Path $source 'Models\clap2-xxs-audio-qint8.onnx') 'current model'
 Put (Join-Path $source 'Preferences\Runtime\worker.py') 'current worker'
 Put (Join-Path $source 'licenses\license.txt') 'license'
 Put (Join-Path $fixture 'output\Models\downloaded.onnx') 'downloaded model'

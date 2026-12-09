@@ -71,10 +71,10 @@ class LanguageAnalysisService @Inject constructor(
                             val uri = MediaStoreSource.contentUri(track.volumeName, track.mediaStoreId)
                             for (window in SingingLanguage.windows(start, duration)) {
                                 check()
-                                val pcm = decoder.decode(uri, listOf(window), checkCancelled = ::check) ?: error("Cannot decode language sample")
+                                val pcm = decoder.decode(uri, listOf(window), rate = 16_000, checkCancelled = ::check) ?: error("Cannot decode language sample")
                                 check(pcm.size >= (window.last + 1 - window.first) * 16 - 1600) { "Truncated language sample" }
-                                val scores = tagger.analyzeWindows(pcm, ::check).first?.let(AudioTagger::scores)
-                                if (scores == null || scores.vocal < TagClassifier.VOCAL_THRESHOLD) samples += LanguageSample(scores?.vocal)
+                                val scores = tagger.analyze(pcm, 16_000, ::check)
+                                if (scores == null || scores.vocal < Clap2Model.VOCAL_THRESHOLD) samples += LanguageSample(scores?.vocal)
                                 else {
                                     val (language, probability, speech) = engine.recognize(pcm, deadline)
                                     check()

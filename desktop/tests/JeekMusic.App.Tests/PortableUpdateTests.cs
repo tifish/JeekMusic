@@ -276,7 +276,7 @@ public sealed class PortableUpdateTests
     [InlineData("Data\\library.db", false)]
     [InlineData("data/logs/app.log", false)]
     [InlineData("runtime/JeekMusic.dll", true)]
-    [InlineData("Models/yamnet.onnx", true)]
+    [InlineData("Models/clap2-xxs-audio-qint8.onnx", true)]
     [InlineData("portable.json", true)]
     [InlineData("JeekMusic.exe", true)]
     public void UpdatePreservesUserDataWhileReplacingPayload(string path, bool expected) =>

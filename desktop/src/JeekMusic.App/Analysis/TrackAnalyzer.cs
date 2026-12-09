@@ -30,9 +30,9 @@ public static class TrackAnalyzer
                 try
                 {
                     if (pcm is null) { decodes++; pcm = await decode(path, w.StartMs, w.EndMs, ct); }
-                    if (pcm.Length < (w.EndMs - w.StartMs) * 16 - 1600)
+                    if (pcm.Length < (w.EndMs - w.StartMs) * (Clap2Model.SampleRate / 1000) - (Clap2Model.SampleRate / 10))
                     { pcm = null; throw new InvalidDataException("truncated_window"); }
-                    if (pcm.Length < YamnetScores.Frame) { error = "decode:insufficient_samples"; break; }
+                    if (pcm.Length < Clap2Model.MinSamples) { error = "decode:insufficient_samples"; break; }
                     if (pcm.Length > longest.Length) longest = pcm;
                     models++;
                     (mean, frames) = infer(pcm, ct);
@@ -51,7 +51,7 @@ public static class TrackAnalyzer
         var duration = track.EndMs is { } end ? Math.Min(track.DurationMs, end - start) : track.DurationMs;
         var initial = PcmMath.Windows(start, duration);
         foreach (var w in initial) await Sample(w, false);
-        var first = new AnalysisEvidence(5, segments.ToArray(), [], false, null, 0);
+        var first = new AnalysisEvidence(7, segments.ToArray(), [], false, null, 0);
         var reasons = first.Reasons();
         if (reasons.Length > 0)
             foreach (var w in PcmMath.AdditionalWindows(start, duration, initial)) await Sample(w, true);
@@ -61,18 +61,17 @@ public static class TrackAnalyzer
         {
             ct.ThrowIfCancellationRequested();
             if (attempt > 0) await Task.Delay(attempt == 1 ? 200 : 800, ct);
-            try { features = FeatureExtractor.Extract(PcmMath.Downsample(longest, 16000, FeatureExtractor.SampleRate)); break; }
+            try { features = FeatureExtractor.Extract(PcmMath.Downsample(longest, Clap2Model.SampleRate, FeatureExtractor.SampleRate)); break; }
             catch (Exception e) { featureError = "features:" + e.GetType().Name; }
         }
-        var good = new AnalysisEvidence(5, segments.ToArray(), [], false, null, 0).ScoredSegments();
+        var good = new AnalysisEvidence(7, segments.ToArray(), [], false, null, 0).ScoredSegments();
         var count = good.Sum(s => s.ValidWindows);
         double Mean(Func<ModelScores, double> selector) => good.Sum(s => selector(s.Mean!) * s.ValidWindows) / count;
         var scores = count == 0 ? null : new ModelScores(Mean(m => m.Vocal), Mean(m => m.Classical),
             Mean(m => m.Calm), Mean(m => m.Energy), Mean(m => m.Orchestra));
         if (segments.Any(s => s.Additional && !s.Complete)) reasons = [.. reasons, "additional_failure_first_pass_retained"];
-        var evidence = new AnalysisEvidence(5, segments.ToArray(), reasons, features is not null,
+        var evidence = new AnalysisEvidence(7, segments.ToArray(), reasons, features is not null,
             features is null ? featureError ?? "features:no_pcm" : null, timer.ElapsedMilliseconds);
-        var data = FeaturesData.Of(features, scores) with { AnalysisEvidence = evidence.ToJson(), AnalysisAttempts = evidence.Complete ? 1 : 3 };
-        return await WorkoutAnalysis.Complete(path, track, data, ct, decode);
+        return FeaturesData.Of(features, scores) with { AnalysisEvidence = evidence.ToJson(), AnalysisAttempts = evidence.Complete ? 1 : 3 };
     }
 }

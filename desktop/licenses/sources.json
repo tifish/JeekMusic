@@ -5,7 +5,7 @@
   "SQLitePCLRaw.txt": "https://raw.githubusercontent.com/ericsink/SQLitePCL.raw/master/LICENSE.TXT",
   "Microsoft.Data.Sqlite.txt": "https://raw.githubusercontent.com/dotnet/efcore/v10.0.13/LICENSE.txt",
   "dotnet-runtime.txt": "https://raw.githubusercontent.com/dotnet/runtime/v10.0.8/LICENSE.TXT",
-  "YAMNet.txt": "https://raw.githubusercontent.com/tensorflow/models/master/LICENSE",
+  "CLAP2.txt": "https://huggingface.co/laion/clap2-xxs-audioxl-s1B",
   "Unicode.txt": "https://www.unicode.org/license.txt",
   "Ude-MPL-1.1.txt": "https://raw.githubusercontent.com/yinyue200/ude/master/license/MPL-1.1.txt",
   "Tmds.DBus.txt": "https://raw.githubusercontent.com/tmds/Tmds.DBus/rel/0.94.1/COPYING"

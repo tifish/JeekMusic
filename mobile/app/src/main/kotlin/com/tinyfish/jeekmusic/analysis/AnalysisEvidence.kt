@@ -10,17 +10,30 @@ data class SegmentEvidence(val startMs: Long, val endMs: Long, val additional: B
     val complete get() = mean != null && frames.isNotEmpty() && error == null
 }
 data class DimensionEvidence(val vocal: Double, val sport: Double, val classical: Double,
-    val vocalSupport: Double, val sportSupport: Double, val classicalSupport: Double)
+    val vocalSupport: Double, val sportSupport: Double, val classicalSupport: Double,
+    val calm: Double? = null, val calmSupport: Double? = null)
 
 data class AnalysisEvidence(val segments: List<SegmentEvidence>, val additionalReasons: List<String>,
     val featureComplete: Boolean, val featureError: String?, val elapsedMs: Long, val contract: Int = 5,
     val rhythmContract: Int = 0, val rhythmState: String? = null, val baseEvidenceReused: Boolean = false) {
-    val complete get() = featureComplete && segments.any { !it.additional } && segments.filter { !it.additional }.all { it.complete }
+    val complete get() = contract in 5..7 && featureComplete && segments.any { !it.additional } && segments.filter { !it.additional }.all { it.complete }
     fun scoredSegments() = segments.filter { s -> s.complete && (!s.additional || segments.none { it.additional && !it.complete }) }
     fun aggregate(): DimensionEvidence? {
         val good = scoredSegments()
         val frames = good.flatMap { it.frames }
         if (frames.isEmpty()) return null
+        if (contract == 7) {
+            val vocal7 = frames.map { it.vocal }.average()
+            val sport7 = frames.map { it.energy }.average()
+            val classical7 = frames.map { it.classical }.average()
+            val calm7 = frames.map { it.calm }.average()
+            return DimensionEvidence(vocal7, sport7, classical7,
+                frames.count { it.vocal >= Clap2Model.VOCAL_THRESHOLD }.toDouble() / frames.size,
+                frames.count { it.energy >= Clap2Model.SPORT_THRESHOLD }.toDouble() / frames.size,
+                frames.count { it.classical >= Clap2Model.CLASSICAL_THRESHOLD }.toDouble() / frames.size,
+                calm7,
+                frames.count { it.calm >= Clap2Model.CALM_THRESHOLD && it.energy < Clap2Model.SPORT_THRESHOLD }.toDouble() / frames.size)
+        }
         var vocal = frames.map { it.vocal }.average()
         for (s in good) for (run in s.frames.windowed(3)) vocal = maxOf(vocal, run.minOf { it.vocal } - .5)
         val sports = frames.map(TagClassifier::sportScore).sorted()
@@ -34,6 +47,21 @@ data class AnalysisEvidence(val segments: List<SegmentEvidence>, val additionalR
     fun reasons(): List<String> = buildList {
         val a = aggregate()
         val good = scoredSegments()
+        if (contract == 7) {
+            if (a == null || good.isEmpty() || good.size != segments.size) add("insufficient_evidence")
+            if (a != null) {
+                if (abs(a.vocal - Clap2Model.VOCAL_THRESHOLD) <= Clap2Model.NEAR_THRESHOLD_MARGIN) add("voice_near_threshold")
+                if (abs(a.sport - Clap2Model.SPORT_THRESHOLD) <= Clap2Model.NEAR_THRESHOLD_MARGIN) add("mood_near_threshold")
+                if (abs(a.classical - Clap2Model.CLASSICAL_THRESHOLD) <= Clap2Model.NEAR_THRESHOLD_MARGIN) add("genre_near_threshold")
+                if (a.calm != null && abs(a.calm - Clap2Model.CALM_THRESHOLD) <= Clap2Model.NEAR_THRESHOLD_MARGIN) add("calm_near_threshold")
+                fun conflict7(positive: (SegmentEvidence) -> Boolean) = good.any(positive) && good.any { !positive(it) }
+                if (conflict7 { it.mean!!.vocal >= Clap2Model.VOCAL_THRESHOLD }) add("voice_segment_conflict")
+                if (conflict7 { it.mean!!.energy >= Clap2Model.SPORT_THRESHOLD }) add("mood_segment_conflict")
+                if (conflict7 { it.mean!!.classical >= Clap2Model.CLASSICAL_THRESHOLD }) add("genre_segment_conflict")
+                if (conflict7 { it.mean!!.calm >= Clap2Model.CALM_THRESHOLD && it.mean.energy < Clap2Model.SPORT_THRESHOLD }) add("calm_segment_conflict")
+            }
+            return@buildList
+        }
         if (a == null || good.sumOf { it.frames.size } < 10 || good.size != segments.size) add("insufficient_evidence")
         if (a != null) {
             if (abs(a.vocal - TagClassifier.VOCAL_THRESHOLD) <= .5) add("voice_near_threshold")
@@ -83,7 +111,7 @@ data class AnalysisEvidence(val segments: List<SegmentEvidence>, val additionalR
         fun parse(json: String?): AnalysisEvidence? = try {
             val o = JSONObject(json ?: "")
             val contract = o.getInt("contract")
-            require(contract == 5 || contract == 6)
+            require(contract in 5..7)
             val rhythmContract = o.optInt("rhythm_contract")
             val rhythmState = o.optString("rhythm_state").takeIf { it.isNotEmpty() && it != "null" }
             require(contract != 6 || rhythmContract == 1 && rhythmState in listOf("not_needed","complete","failed"))
@@ -98,7 +126,7 @@ data class AnalysisEvidence(val segments: List<SegmentEvidence>, val additionalR
                     (0 until f.length()).map { score(f.getJSONObject(it)) }, s.optString("error").takeIf { it.isNotEmpty() && it != "null" },
                     s.optJSONObject("pulse")?.let { pulse(it,s) })
             }
-            require(contract != 5 || rhythmContract == 0 && rhythmState == null && !o.optBoolean("base_evidence_reused") && segments.none { it.pulse != null })
+            require((contract != 5 && contract != 7) || rhythmContract == 0 && rhythmState == null && !o.optBoolean("base_evidence_reused") && segments.none { it.pulse != null })
             val r = o.getJSONArray("additional_reasons")
             AnalysisEvidence(segments, (0 until r.length()).map(r::getString), o.getBoolean("feature_complete"),
                 o.optString("feature_error").takeIf { it.isNotEmpty() && it != "null" }, o.getLong("elapsed_ms"),contract,rhythmContract,rhythmState,o.optBoolean("base_evidence_reused"))

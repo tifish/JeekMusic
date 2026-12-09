@@ -23,14 +23,14 @@ class NativeLanguageDeviceTest {
         try {
             NativeWhisper(model.absolutePath).use { engine ->
                 for ((file,expected) in listOf("english-speech.wav" to "en","mandarin-speech.wav" to "zh")) {
-                    val pcm=decoder.decode(Uri.fromFile(File(folder,file)),listOf(0L until 20_000L))!!
-                    val scores=tagger.analyzeWindows(pcm).first!!.let(AudioTagger::scores)
-                    assertTrue(scores.vocal>=TagClassifier.VOCAL_THRESHOLD)
+                    val pcm=decoder.decode(Uri.fromFile(File(folder,file)),listOf(0L until 20_000L),rate=16_000)!!
+                    val scores=tagger.analyze(pcm,16_000)!!
+                    assertTrue(scores.vocal>=Clap2Model.VOCAL_THRESHOLD)
                     val (language,probability,speech)=engine.recognize(pcm,SystemClock.elapsedRealtime()+120_000)
                     assertEquals(expected,language); assertTrue(probability>=.6); assertTrue(speech)
                 }
             }
-            val pcm=decoder.decode(Uri.fromFile(File(folder,"english-speech.wav")),listOf(0L until 20_000L))!!
+            val pcm=decoder.decode(Uri.fromFile(File(folder,"english-speech.wav")),listOf(0L until 20_000L),rate=16_000)!!
             NativeWhisper(model.absolutePath).use { engine ->
                 val started=SystemClock.elapsedRealtime()
                 val inference=async(Dispatchers.IO) {

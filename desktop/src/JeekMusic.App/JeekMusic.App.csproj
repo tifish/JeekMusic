@@ -29,7 +29,6 @@
     <TrimmerRootAssembly Include="JeekMusic" />
     <TrimmerRootAssembly Include="Avalonia.Controls.DataGrid" />
     <AvaloniaResource Include="Assets\**" />
-    <EmbeddedResource Include="Models\yamnet_class_map.csv" LogicalName="JeekMusic.YamnetClassMap" />
     <EmbeddedResource Include="Sync\LanFirewall.ps1" LogicalName="JeekMusic.LanFirewall.ps1" />
     <EmbeddedResource Include="Strings\en.json" LogicalName="JeekMusic.Strings.en.json" />
   </ItemGroup>
@@ -62,7 +61,7 @@
     <None Include="$(PkgWhisper_net_Runtime_NoAvx)\build\win-x64\*.dll" Condition="'$(PkgWhisper_net_Runtime_NoAvx)' != ''"
           Link="runtimes\noavx\win-x64\%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <None Include="Models\yamnet.onnx" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="Models\clap2-xxs-audio-qint8.onnx" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Update="portable.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="..\..\..\LICENSE" Link="LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>

@@ -71,7 +71,7 @@ try {
     if ($diagnostic.appDirectory.TrimEnd('\') -ne $appRoot) { throw 'Incorrect app root' }
     if ($diagnostic.dataDirectory.TrimEnd('\') -ne (Join-Path $appRoot 'data')) { throw 'Incorrect portable data root' }
     if ($diagnostic.lastPlaybackError) { throw 'Native audio engine reported a load error' }
-    if (-not (Test-Path (Join-Path $diagnostic.modelsDirectory 'yamnet.onnx'))) { throw 'Model path missing' }
+    if (-not (Test-Path (Join-Path $diagnostic.modelsDirectory 'clap2-xxs-audio-qint8.onnx'))) { throw 'Model path missing' }
     if (-not (Test-Path (Join-Path $diagnostic.preferencesDirectory 'Runtime\preference_worker.py'))) { throw 'Worker path missing' }
     if ($Relocate) {
         $null = Call 'show_window'
@@ -111,7 +111,7 @@ public static class PortableTone {
         } while ([DateTime]::UtcNow -lt $deadline)
         $analysis | ConvertTo-Json -Depth 80 | Set-Content (Join-Path $evidence 'analysis.json') -Encoding UTF8
         if ($analysis.state -ne 'completed') { throw "Portable model/decoder failed: $($analysis.state) / $($analysis.error)" }
-        if ($analysis.summary.modelSha256 -ne (Get-FileHash (Join-Path $diagnostic.modelsDirectory 'yamnet.onnx')).Hash.ToLowerInvariant()) { throw 'Wrong relocated model' }
+        if ($analysis.summary.modelSha256 -ne (Get-FileHash (Join-Path $diagnostic.modelsDirectory 'clap2-xxs-audio-qint8.onnx')).Hash.ToLowerInvariant()) { throw 'Wrong relocated model' }
         Write-Output 'PASS: relocated native decoder and ONNX model; bounded synthetic-WAV diagnostics, no playback.'
     }
     Write-Output "PASS: $($catalog.tools.Count) MCP tools; portable data and app/model/worker paths. Evidence: $evidence"

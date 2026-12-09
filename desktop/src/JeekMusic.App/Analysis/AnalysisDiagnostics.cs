@@ -12,17 +12,6 @@ public static class AnalysisDiagnostics
 {
     static JsonArray Numbers(IEnumerable<double> values) => new(values.Select(x => (JsonNode?)JsonValue.Create(x)).ToArray());
     static string Hash(string path) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
-    static readonly Lazy<string[]> Names = new(() =>
-    {
-        using var stream = typeof(AnalysisDiagnostics).Assembly.GetManifestResourceStream("JeekMusic.YamnetClassMap")!;
-        using var bytes = new MemoryStream(); stream.CopyTo(bytes);
-        if (Convert.ToHexString(SHA256.HashData(bytes.ToArray())).ToLowerInvariant() != "b03d48f9ebe23f69ea825193de7e736934086a12410f0af47babe897b78bc0d3")
-            throw new InvalidDataException("class_map_hash");
-        var names = System.Text.Encoding.UTF8.GetString(bytes.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries).Skip(1)
-            .Select(l => l.Split(',', 3)[2].Trim().Trim('"').Replace("\"\"", "\"")).ToArray();
-        if (names.Length != YamnetScores.Classes) throw new InvalidDataException("class_map_contract");
-        return names;
-    });
 
     public static async Task<JsonObject> Run(string path, Track track, CancellationToken ct)
     {
@@ -37,23 +26,28 @@ public static class AnalysisDiagnostics
         var features = await TrackAnalyzer.Analyze(path, track, ct, (pcm, token) =>
         {
             raw.Clear(); // retries never mix partial model runs
-            return model.AnalyzeObserved(pcm, token, (_, scores) => raw.Add(scores));
+            return model.AnalyzeObserved(pcm, token, (_, emb) => raw.Add(emb));
         }, observe: (segment, pcm) =>
         {
             ct.ThrowIfCancellationRequested();
             var begin = timer.ElapsedMilliseconds;
-            var rhythm = RhythmDiagnostics.Extract(PcmMath.Downsample(pcm, 16000, FeatureExtractor.SampleRate));
+            var rhythm = RhythmDiagnostics.Extract(PcmMath.Downsample(pcm, Clap2Model.SampleRate, FeatureExtractor.SampleRate));
             rhythmMs += timer.ElapsedMilliseconds - begin;
             var windows = new JsonArray();
             if (segment.Complete)
             {
                 if (raw.Count != segment.Frames.Length) throw new InvalidDataException("observer_window_mismatch");
                 for (int n = 0; n < raw.Count; n++)
+                {
+                    long chunkStart = segment.StartMs + n * 10_000L;
+                    long chunkEnd = Math.Min(segment.EndMs, chunkStart + 10_000L);
                     windows.Add((JsonNode)new JsonObject {
-                        ["startMs"] = segment.StartMs + n * 975, ["endMs"] = segment.StartMs + (n + 1) * 975,
+                        ["startMs"] = chunkStart, ["endMs"] = chunkEnd,
+                        ["vocal"] = segment.Frames[n].Vocal, ["classical"] = segment.Frames[n].Classical,
                         ["energy"] = segment.Frames[n].Energy, ["calm"] = segment.Frames[n].Calm,
-                        ["sportScore"] = TagClassifier.SportScore(segment.Frames[n]),
-                        ["scores521"] = Numbers(raw[n].Select(x => (double)x)) });
+                        ["sportScore"] = segment.Frames[n].Energy,
+                        ["embeddingNorm"] = Math.Sqrt(raw[n].Sum(v => (double)v * v)) });
+                }
             }
             segments.Add((JsonNode)new JsonObject {
                 ["startMs"] = segment.StartMs, ["endMs"] = segment.EndMs, ["additional"] = segment.Additional,
@@ -73,22 +67,18 @@ public static class AnalysisDiagnostics
         ct.ThrowIfCancellationRequested();
         var evidence = AnalysisEvidence.Parse(features.AnalysisEvidence)!;
         var evidenceJson = JsonNode.Parse(evidence.ToJson())!;
-        for (int i = 0; i < segments.Count; i++)
-            segments[i]!["productionPulse"] = evidenceJson["segments"]![i]!["pulse"]?.DeepClone();
         return new JsonObject {
-            ["contract"] = "analysis_diagnostics_v1", ["analyzerVersion"] = AnalysisVersions.AnalyzerVersion, ["rulesVersion"] = AnalysisVersions.RulesVersion,
+            ["contract"] = "analysis_diagnostics_v2", ["analyzerVersion"] = AnalysisVersions.AnalyzerVersion, ["rulesVersion"] = AnalysisVersions.RulesVersion,
             ["cacheCompatible"] = false, ["writesAudio"] = false, ["writesFeaturesOrTags"] = false,
-            ["modelSha256"] = Hash(Path.Combine(AppPaths.AppDir, "Models", "yamnet.onnx")),
-            ["classMapSha256"] = "b03d48f9ebe23f69ea825193de7e736934086a12410f0af47babe897b78bc0d3",
-            ["classNames"] = new JsonArray(Names.Value.Select(n => (JsonNode?)JsonValue.Create(n)).ToArray()),
-            ["energyIds"] = Numbers(YamnetScores.EnergyIds.ToArray().Select(x => (double)x)),
-            ["calmIds"] = Numbers(YamnetScores.CalmIds.ToArray().Select(x => (double)x)),
+            ["model"] = Clap2Model.ModelFileName,
+            ["modelSha256"] = Hash(Path.Combine(AppPaths.AppDir, "Models", Clap2Model.ModelFileName)),
             ["logicalStartMs"] = track.StartMs ?? 0, ["durationMs"] = track.DurationMs,
-            ["sampleRate"] = 16000, ["modelFrameSamples"] = YamnetScores.Frame,
+            ["sampleRate"] = Clap2Model.SampleRate, ["modelChunkSamples"] = Clap2Model.MaxSamples,
+            ["embeddingDim"] = Clap2Model.EmbeddingDim,
             ["complete"] = features.Complete, ["productionEvidence"] = evidenceJson,
-            ["sportMedian"] = evidence.Aggregate()?.Sport, ["segments"] = segments,
+            ["sportScore"] = evidence.Aggregate()?.Sport, ["segments"] = segments,
             ["modelLoadMs"] = modelLoadMs, ["rhythmExtraMs"] = rhythmMs, ["observerExtraMs"] = observerMs, ["elapsedMs"] = timer.ElapsedMilliseconds,
-            ["interpretation"] = "Independent intervals; no seam-crossing. 521 sigmoid responses are not exclusive probabilities. Tempo candidates include half/double alternatives; quarter correlations are fixed-lag persistence, not beat tracking. Production BPM peak ratio is not probability. No diagnostic result is imported into cache."
+            ["interpretation"] = "Independent 32kHz intervals scored by CLAP2-XXS QInt8 audio tower against fixed 224-dim prompt vectors. No diagnostic result is imported into cache."
         };
     }
 }

@@ -42,9 +42,9 @@ class WorkoutNativeTest {
                     sampleRate=null,dateModified=0,size=source.length(),hasEmbeddedLyrics=false)
                 val started = System.nanoTime()
                 val data = TrackAnalyzer.analyze(track,
-                    { w,check -> try { PcmDecoder(context).decode(Uri.fromFile(source),listOf(w),checkCancelled=check).also { android.util.Log.i("WorkoutNativeTest","range=$w samples=${it?.size}") } }
+                    { w,check -> try { PcmDecoder(context).decode(Uri.fromFile(source),listOf(w),rate=AudioTagger.SAMPLE_RATE,checkCancelled=check).also { android.util.Log.i("WorkoutNativeTest","range=$w samples=${it?.size}") } }
                         catch (e: Exception) { android.util.Log.e("WorkoutNativeTest","local decode failed",e); throw e } },
-                    { pcm,check -> tagger.analyzeWindows(pcm,check).let { it.first?.let(AudioTagger::scores) to it.second } })
+                    { pcm,check -> tagger.analyzeWindows(pcm,check) })
                 val evidence = AnalysisEvidence.parse(data.analysisEvidence)!!
                 val tags = TagClassifier.classify(data,Sensitivity.LOOSE)
                 val result = JSONObject().put("trackId",row.getLong("trackId")).put("automaticMood",tags[TagDimension.MOOD]?.name)
@@ -54,7 +54,7 @@ class WorkoutNativeTest {
                 if (!data.complete()) failures += "incomplete track ${row.getLong("trackId")}"
                 if (row.getString("expectedAutomaticMood") != tags[TagDimension.MOOD]?.name)
                     failures += "automatic regression (not human accuracy) track ${row.getLong("trackId")}: ${tags[TagDimension.MOOD]}"
-                assertEquals(6,evidence.contract)
+                assertEquals(7,evidence.contract)
                 android.util.Log.i("WorkoutNativeTest","trackId=${row.getLong("trackId")} automatic=${tags[TagDimension.MOOD]} ms=${result.getLong("elapsedMs")}")
             }
             assertTrue(failures.joinToString("; "),failures.isEmpty())

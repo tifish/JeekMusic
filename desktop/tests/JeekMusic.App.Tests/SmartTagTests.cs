@@ -247,7 +247,8 @@ public sealed class SmartTagTests
         Assert.Equal("NORMAL",explanation["sensitivity"]!.GetValue<string>()); Assert.Equal(3.25,explanation["thresholds"]!["MOOD"]!.GetValue<double>());
         Assert.Equal("NON_SPORT",h.App.SmartTags.Read()[h.Tracks[1].TrackKey].Mood); Assert.Equal("CALM",h.App.SmartTags.Read()[h.Tracks[1].TrackKey].Calmness);
         Assert.Equal(features,h.App.Db.AllFeatures()); Assert.Equal(overrides,h.App.Db.TagOverrides());
-        Assert.False(FeaturesData.NeedsAnalysis(h.App.Db.Features(t.TrackKey),AnalysisFeature.Signature(t)));
+        Assert.True(FeaturesData.NeedsAnalysis(h.App.Db.Features(t.TrackKey),AnalysisFeature.Signature(t)));
+        Assert.True(explanation["legacyResult"]!.GetValue<bool>());
         await Task.CompletedTask;
     });
     [Fact]
@@ -290,7 +291,7 @@ public sealed class SmartTagTests
         Assert.Equal(e.Aggregate(), migratedEvidence.Aggregate());
         Assert.All(migratedEvidence.Segments, s => Assert.Null(s.Pulse));
         var afterMigration = db.AllFeatures().ToArray();
-        Assert.False(FeaturesData.NeedsAnalysis(db.Features(track.TrackKey), AnalysisFeature.Signature(track)));
+        Assert.True(FeaturesData.NeedsAnalysis(db.Features(track.TrackKey), AnalysisFeature.Signature(track)));
         var tags = h.App.SmartTags.Read()[track.TrackKey];
         Assert.Equal("NON_SPORT", tags.Mood); Assert.True(tags.MoodManual);
         Assert.Equal("CALM", tags.Calmness); Assert.False(tags.CalmnessManual);

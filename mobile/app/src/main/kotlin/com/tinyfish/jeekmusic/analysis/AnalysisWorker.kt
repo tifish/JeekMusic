@@ -70,11 +70,7 @@ class AnalysisWorker(context: Context, params: WorkerParameters) : CoroutineWork
         try {
             for (track in batch) {
                 if (isStopped || SystemClock.elapsedRealtime() > deadline) break
-                val retained = deps.tagDao().currentFeatures(track.trackKey)?.takeIf { it.analyzerVersion == 5 && it.complete() }
-                val result = if (retained != null) {
-                    val uri = MediaStoreSource.contentUri(track.volumeName,track.mediaStoreId)
-                    WorkoutAnalysis.complete(track,retained,{ w,check -> deps.decoder().decode(uri,listOf(w),checkCancelled=check) },reuseBase=true)
-                } else analyze(deps.decoder(),deps.tagger(),track)
+                val result = analyze(deps.decoder(), deps.tagger(), track)
                 deps.tagDao().saveFeatures(result)
                 done++
                 setProgress(workDataOf(KEY_DONE to done, KEY_TOTAL to batch.size))
@@ -97,8 +93,8 @@ class AnalysisWorker(context: Context, params: WorkerParameters) : CoroutineWork
     private suspend fun analyze(decoder: PcmDecoder, tagger: AudioTagger, track: TrackEntity): TrackFeaturesEntity {
         val uri = MediaStoreSource.contentUri(track.volumeName, track.mediaStoreId)
         return TrackAnalyzer.analyze(track,
-            { window, check -> decoder.decode(uri, listOf(window), checkCancelled = check) },
-            { pcm, check -> tagger.analyzeWindows(pcm, check).let { it.first?.let(AudioTagger::scores) to it.second } })
+            { window, check -> decoder.decode(uri, listOf(window), rate = AudioTagger.SAMPLE_RATE, checkCancelled = check) },
+            { pcm, check -> tagger.analyzeWindows(pcm, check) })
     }
 
     companion object {

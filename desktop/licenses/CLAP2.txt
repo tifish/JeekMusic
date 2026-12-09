@@ -1,3 +1,8 @@
+﻿CLAP2-XXS (laion/clap2-xxs-audioxl-s1B)
+Source: https://huggingface.co/laion/clap2-xxs-audioxl-s1B (revision 2557ac6ae340055f69cf6c2213899a123817d776)
+License: Apache-2.0
+Shipped QInt8 audio-tower ONNX SHA256: b2340173775b9031c9295549ed1496b39e5b2d557f22f406e5297230c3cdc044
+
 Copyright 2022 Google LLC. All rights reserved.
 
 All files in the following folders:
@@ -210,3 +215,4 @@ Are licensed as follows:
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
+

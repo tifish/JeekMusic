@@ -37,22 +37,22 @@ internal static class SamplingComparison
                 var window = new Track { TrackKey = "probe", Title = "", ArtistDisplay = "", FileName = "", Dir = "",
                     StartMs = start, EndMs = start + length, DurationMs = length };
                 var pcm = await PcmDecoder.Decode(path, window, ct);
-                if (pcm.Length < length * 16 - 1600) throw new InvalidDataException("Truncated diagnostic interval");
+                if (pcm.Length < length * (Clap2Model.SampleRate / 1000) - (Clap2Model.SampleRate / 10)) throw new InvalidDataException("Truncated diagnostic interval");
                 var (mean, frames) = model.AnalyzeWindows(pcm, ct);
                 if (mean is null || frames.Length == 0) throw new InvalidDataException("Empty diagnostic inference");
                 segments.Add(new(start, start + length, false, pcm.Length, 1, 1, mean, frames, null));
                 if (pcm.Length > longest.Length) longest = pcm;
             }
-            _ = FeatureExtractor.Extract(PcmMath.Downsample(longest, 16000, FeatureExtractor.SampleRate));
-            var evidence = new AnalysisEvidence(5, segments.ToArray(), [], true, null, (long)timer.Elapsed.TotalMilliseconds);
+            _ = FeatureExtractor.Extract(PcmMath.Downsample(longest, Clap2Model.SampleRate, FeatureExtractor.SampleRate));
+            var evidence = new AnalysisEvidence(7, segments.ToArray(), [], true, null, (long)timer.Elapsed.TotalMilliseconds);
             plans.Add(Describe(name, evidence, timer.Elapsed.TotalMilliseconds));
         }
         return new JsonObject {
-            ["provenance"] = "desktop_production_v5_decoder_onnx_diagnostic_plans",
-            ["cacheCompatible"] = false, ["modelWindowSeconds"] = YamnetScores.Frame / 16000.0,
+            ["provenance"] = "desktop_production_v7_clap2_decoder_onnx_diagnostic_plans",
+            ["cacheCompatible"] = false, ["modelChunkSeconds"] = Clap2Model.MaxSamples / (double)Clap2Model.SampleRate,
             ["modelLoadMs"] = load.Elapsed.TotalMilliseconds,
             ["modelSha256"] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
-                File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Models", "yamnet.onnx")))).ToLowerInvariant(),
+                File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Models", Clap2Model.ModelFileName)))).ToLowerInvariant(),
             ["timingNote"] = "Single warm-model run per plan, includes decode/inference/features, excludes process startup; initial is a reused subset",
             ["plans"] = plans
         };
@@ -60,22 +60,18 @@ internal static class SamplingComparison
 
     private static JsonObject Describe(string name, AnalysisEvidence e, double? elapsedMs)
     {
-        var calm = CalmnessEvidence.From(e) ?? throw new InvalidDataException("No usable calmness evidence");
+        var a = e.Aggregate() ?? throw new InvalidDataException("No usable v7 evidence");
         var segments = e.ScoredSegments();
-        var strictMinimum = calm.Segments.Min(s => s.StrictSupport);
-        var oldTag = calm.StrictSupport >= CalmnessEvidence.SupportThreshold && strictMinimum >= CalmnessEvidence.SegmentSupportThreshold &&
-            calm.EnergeticShare <= CalmnessEvidence.EnergeticShareCeiling ? "CALM" : "NON_CALM";
+        bool isSport = a.Sport >= Clap2Model.SportThreshold;
+        bool isCalm = !isSport && (a.Calm ?? double.NegativeInfinity) >= Clap2Model.CalmThreshold;
         return new JsonObject {
             ["plan"] = name, ["sampledSeconds"] = segments.Sum(s => s.EndMs - s.StartMs) / 1000.0,
-            ["windows"] = calm.Windows, ["elapsedMs"] = elapsedMs,
-            ["v6"] = new JsonObject { ["tag"] = oldTag, ["support"] = calm.StrictSupport, ["minimumSegmentSupport"] = strictMinimum },
-            ["v7"] = new JsonObject { ["tag"] = calm.Tag.ToString(), ["support"] = calm.Support, ["minimumSegmentSupport"] = calm.MinimumSegmentSupport },
-            ["energeticShare"] = calm.EnergeticShare,
-            ["segments"] = new JsonArray(calm.Segments.Select(s => (JsonNode)new JsonObject {
-                ["startMs"] = s.StartMs, ["endMs"] = s.EndMs, ["windows"] = s.Windows,
-                ["v6Support"] = s.StrictSupport, ["v7Support"] = s.Support }).ToArray()),
+            ["windows"] = segments.Sum(s => s.ValidWindows), ["elapsedMs"] = elapsedMs,
+            ["voice"] = new JsonObject { ["tag"] = a.Vocal >= Clap2Model.VocalThreshold ? "VOCAL" : "INSTRUMENTAL", ["score"] = a.Vocal, ["support"] = a.VocalSupport },
+            ["genre"] = new JsonObject { ["tag"] = a.Classical >= Clap2Model.ClassicalThreshold ? "CLASSICAL" : "NON_CLASSICAL", ["score"] = a.Classical, ["support"] = a.ClassicalSupport },
+            ["mood"] = new JsonObject { ["tag"] = isSport ? "SPORT" : "NON_SPORT", ["score"] = a.Sport, ["support"] = a.SportSupport },
+            ["calmness"] = new JsonObject { ["tag"] = isCalm ? "CALM" : "NON_CALM", ["score"] = a.Calm, ["support"] = a.CalmSupport },
             ["samplingReasons"] = new JsonArray(e.Reasons().Select(r => (JsonNode)JsonValue.Create(r)!).ToArray()),
-            // Standalone diagnostic fields, not importable analysis_evidence (6 segments exceed the cache contract).
             ["rawSegments"] = JsonNode.Parse(e.ToJson())!["segments"]!.DeepClone()
         };
     }

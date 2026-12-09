@@ -203,9 +203,9 @@ class TagRepository @Inject constructor(
          * 3：加入 YAMNet 模型，识别人声 / 纯音乐、古典 / 流行，运动 / 安静改用模型得分。
          * 4：classical_score 只比较曲风类（Classical music、Opera 对其他曲风），不再把钢琴、弦乐等乐器算作古典。
          */
-        const val ANALYZER_VERSION = 6
-        /** 分类规则（不需要重新分析的部分）的版本；1：曲风改为古典 / 非古典；2：用曲名补救漏判的古典；4：氛围改为运动 / 非运动（3 被测试版本用过，跳过）。 */
-        const val RULES_VERSION = 10
+        const val ANALYZER_VERSION = 7
+        /** 分类规则（不需要重新分析的部分）的版本；11：切换为 CLAP2-XXS QInt8 零样本分类规则。 */
+        const val RULES_VERSION = 11
         const val SOURCE_AUTO = "AUTO"
         private const val TAG = "TagRepository"
         const val SOURCE_MANUAL = "MANUAL"

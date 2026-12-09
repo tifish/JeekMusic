@@ -31,7 +31,7 @@ data class SingingLanguage(val state: String, val languages: List<String>, val s
         fun aggregate(samples: List<LanguageSample>): SingingLanguage {
             val supported = samples.filter { it.speechConfirmed && it.language != null && it.probability?.let { p -> p.isFinite() && p >= .6 } == true }
             val languages = supported.groupBy { it.language!! }.filterValues { it.size >= 2 || it.maxOf { s -> s.probability!! } >= .9 }.keys.sorted()
-            val instrumental = samples.size >= 2 && samples.all { it.vocalScore?.let { v -> v < TagClassifier.VOCAL_THRESHOLD } == true }
+            val instrumental = samples.size >= 2 && samples.all { it.vocalScore?.let { v -> v < Clap2Model.VOCAL_THRESHOLD } == true }
             return SingingLanguage(if (languages.isNotEmpty()) "known" else if (instrumental) "instrumental" else "unknown", languages,
                 confidence = supported.filter { it.language in languages }.minOfOrNull { it.probability!! })
         }

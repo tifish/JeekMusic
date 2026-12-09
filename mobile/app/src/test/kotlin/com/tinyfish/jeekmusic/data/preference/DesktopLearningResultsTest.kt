@@ -7,8 +7,8 @@ import org.junit.Test
 
 class DesktopLearningResultsTest {
     @Test fun alreadyValidatedPersonalResultsSurvivePublicRuleUpgradeOnly() {
-        assertTrue(compatiblePersonalResults(6,9)); assertTrue(compatiblePersonalResults(6,10))
-        assertFalse(compatiblePersonalResults(5,9)); assertFalse(compatiblePersonalResults(6,8)); assertFalse(compatiblePersonalResults(6,11))
+        assertTrue(compatiblePersonalResults(7,9)); assertTrue(compatiblePersonalResults(7,11))
+        assertFalse(compatiblePersonalResults(6,10)); assertFalse(compatiblePersonalResults(7,8)); assertFalse(compatiblePersonalResults(7,12))
     }
     @Test fun sharedFailureContractRetainsSafeFieldsAndStripsRemotePrivateText() {
         val contract=SharedCases.load("learning-failure-v1.json")

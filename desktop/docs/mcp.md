@@ -657,7 +657,7 @@ LAN preference_delta 使用版本3、最多100事件/页和独立上传/下载�
 
 Windows / Android 均移除灵敏度选项。生产路径、追加采样、节奏补采及解释统一采用 NORMAL：模型阈值3.25、旧声学规则阈值.60。旧设置LOOSE/STRICT及旧同步输入不会改变有效行为。既有MCP没有可写灵敏度参数，Schema继续拒绝额外`sensitivity`参数，不能藉诊断工具切回较严档。
 
-`explain_analysis` 返回`sensitivity=NORMAL`、`workoutPolicy=fixed_normal`、`rulesVersion=10`，MOOD阈值与margin按3.25计算。`sampleSupportNotProbabilities.MOOD_NORMAL`为当前支持率；保留`MOOD_LOOSE`作为弃用别名，值同MOOD_NORMAL。`diagnose_analysis`、`analyze_tracks`复用同一固定规则。Analyzer仍为6；升级重算有效缓存，不为此重提取音频或向量。手工覆盖、其他三维、ClassicalTitles及已验证启用的个人结果优先语义不变。详见[固定普通规则](../../docs/workout-fixed-normal.md)。
+`explain_analysis` 返回`sensitivity=NORMAL`、`workoutPolicy=fixed_normal`、`rulesVersion=11`、`currentAnalyzerVersion=7`。v7 分析结果使用共享 `clap2-xxs-audio-qint8.onnx`（32kHz、3×10s 首轮 + 不确定最多 2×10s 追加，总预算最多 50 秒，不再执行 30 秒 HPSS 脉冲），`thresholds` 返回四维校准阈值（`VOICE=-0.042`、`MOOD=0.025`、`GENRE=0.025`、`CALMNESS=0.030`），`workout.method` / `calmness.method` 为 `clap2_zero_shot`；尚未重分析的旧 v5/v6 缓存仍按原规则保留并标注 `legacyResult=true`、`model=legacy-yamnet`。`diagnose_analysis`、`analyze_tracks` 同步切换至 v7。Analyzer仍为6；升级重算有效缓存，不为此重提取音频或向量。手工覆盖、其他三维、ClassicalTitles及已验证启用的个人结果优先语义不变。详见[固定普通规则](../../docs/workout-fixed-normal.md)。
 
 学习同步页总携带`resetBoundary`和`generation`；无正文页也传播清除。旧协议1/2要求升级。并发清除的边界取并集；未观察到全部清除的写入被清除优先规则舍弃。普通并发答案保留修订冲突。完整一次性重置、普通业务保全及重新使用语义见[学习数据协议](../../docs/personal-tag-learning.md)。
 

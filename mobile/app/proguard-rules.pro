@@ -8,3 +8,4 @@
 }
 -keep class com.tinyfish.jeekmusic.data.sync.LanAtomicFiles { *; }
 -keep class com.tinyfish.jeekmusic.analysis.NativeWhisper { *; }
+-keep class ai.onnxruntime.** { *; }

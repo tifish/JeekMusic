@@ -10,19 +10,22 @@ namespace JeekMusic.Analysis;
 /// <summary>独立 mpv 实例把 PCM 写入命名管道，不发声、不写临时音频文件。</summary>
 public static class PcmDecoder
 {
-    public static async Task<float[]> Decode(string path, Track t, CancellationToken ct)
+    public static async Task<float[]> Decode(string path, Track t, CancellationToken ct, int targetRate = Clap2Model.SampleRate)
     {
         var result = new List<float>();
         foreach (var (start, end) in PcmMath.Windows(t.StartMs ?? 0, t.DurationMs))
         {
             if (end <= start) continue;
-            var pcm = await Window(path, start, end, ct);
+            var pcm = await Window(path, start, end, ct, targetRate);
             result.AddRange(pcm);
         }
         return result.ToArray();
     }
 
-    internal static async Task<float[]> Window(string path, long startMs, long endMs, CancellationToken ct)
+    internal static Task<float[]> Window(string path, long startMs, long endMs, CancellationToken ct)
+        => Window(path, startMs, endMs, ct, Clap2Model.SampleRate);
+
+    internal static async Task<float[]> Window(string path, long startMs, long endMs, CancellationToken ct, int targetRate)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(45));
@@ -81,7 +84,7 @@ public static class PcmDecoder
                 buffer.AsSpan(complete, carried).CopyTo(buffer);
             }
             await ended.Task.WaitAsync(token);
-            return PcmMath.Downsample(samples.Take((int)((endMs - startMs) * rate / 1000)).ToArray(), rate, 16000);
+            return PcmMath.Downsample(samples.Take((int)((endMs - startMs) * rate / 1000)).ToArray(), rate, targetRate);
         }
         finally
         {

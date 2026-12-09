@@ -84,8 +84,8 @@ android {
 
     androidResources {
         generateLocaleConfig = true
-        // 模型文件不压缩，才能直接内存映射给 LiteRT（docs/design.md §6.3）
-        noCompress += "tflite"
+        // 模型文件不压缩，减少加载解压开销
+        noCompress += "onnx"
     }
 
     // 单元测试读两端共用的测试用例（仓库根目录的 shared/testcases/，desktop/docs/design.md §3）
@@ -130,7 +130,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.guava)
     implementation(libs.taglib)
-    implementation(libs.litert)
+    implementation(libs.onnxruntime.android)
     // room-testing（迁移测试）需要较新的 kotlinx-serialization；设备测试和 App 共用同一份依赖，所以在这里统一版本
     implementation(platform(libs.kotlinx.serialization.bom))
     implementation(libs.androidx.room.runtime)

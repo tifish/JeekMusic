@@ -180,12 +180,12 @@ public sealed partial class SingingLanguageService : IDisposable
         var samples=new JsonArray();
         foreach(var (from,to) in Windows(track)) {
             ct.ThrowIfCancellationRequested();
-            var pcm=await PcmDecoder.Window(path,from,to,ct);
+            var pcm=await PcmDecoder.Window(path,from,to,ct,16_000);
             if(pcm.Length<(to-from)*16-1600) throw new InvalidDataException("Truncated vocal-language sample");
-            var score=tagger.Analyze(pcm,ct);
+            var score=tagger.Analyze(pcm,16_000,ct);
             var sample=new JsonObject { ["startMs"]=from,["endMs"]=to,["vocalScore"]=score?.Vocal,["language"]=null,["probability"]=null,["speechConfirmed"]=false };
             samples.Add((JsonNode)sample);
-            if(score is null || score.Vocal<TagClassifier.VocalThreshold || pcm.Length<48000) continue;
+            if(score is null || score.Vocal<Clap2Model.VocalThreshold || pcm.Length<48000) continue;
             ct.ThrowIfCancellationRequested();
             var (language,probability)=processor.DetectLanguageWithProbability(pcm);
             ct.ThrowIfCancellationRequested();
@@ -205,7 +205,7 @@ public sealed partial class SingingLanguageService : IDisposable
         var supported=samples.OfType<JsonObject>().Where(s=>s["speechConfirmed"]?.GetValue<bool>()==true && s["language"] is not null && s["probability"]?.GetValue<double>()>=.6).ToArray();
         var languages=supported.GroupBy(s=>s["language"]!.GetValue<string>()).Where(g=>g.Count()>=2 || g.Max(s=>s["probability"]!.GetValue<double>())>=.9)
             .Select(g=>g.Key).Order(StringComparer.Ordinal).ToArray();
-        var instrumental=samples.Count>=2 && samples.OfType<JsonObject>().All(s=>s["vocalScore"]?.GetValue<double>() is { } v && v<TagClassifier.VocalThreshold);
+        var instrumental=samples.Count>=2 && samples.OfType<JsonObject>().All(s=>s["vocalScore"]?.GetValue<double>() is { } v && v<Clap2Model.VocalThreshold);
         return new(languages.Length>0?"known":instrumental?"instrumental":"unknown",languages,"AUTO",
             languages.Length>0?supported.Where(s=>languages.Contains(s["language"]!.GetValue<string>())).Min(s=>s["probability"]!.GetValue<double>()):null,samples);
     }

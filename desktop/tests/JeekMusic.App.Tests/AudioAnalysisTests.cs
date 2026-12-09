@@ -26,11 +26,11 @@ public sealed class AudioAnalysisTests
                     writer.Write(value); source[i * channels + c] = value / 32768f;
                 }
             }
-            var expected = PcmMath.Downsample(PcmMath.MixToMono(source, channels), rate, 16000);
+            var expected = PcmMath.Downsample(PcmMath.MixToMono(source, channels), rate, Clap2Model.SampleRate);
             var actual = await PcmDecoder.Window(path, 0, 2000, CancellationToken.None);
             // mpv can omit the final source sample at EOF; never fabricate padding.
-            Assert.InRange(actual.Length, expected.Length - 4, expected.Length);
-            Assert.True(expected.Zip(actual).Take(actual.Length - 2).Max(p => Math.Abs(p.First - p.Second)) < 0.000001f);
+            Assert.InRange(actual.Length, expected.Length - 8, expected.Length);
+            Assert.True(expected.Zip(actual).Take(actual.Length - 4).Max(p => Math.Abs(p.First - p.Second)) < 0.000001f);
         }
         finally { File.Delete(path); }
     }
@@ -51,7 +51,7 @@ public sealed class AudioAnalysisTests
                 writer.Write("data"u8); writer.Write(count * 2);
                 for (int i = 0; i < count; i++) writer.Write((short)(i < rate ? 0 : Math.Sin(i * Math.PI * 2 * 440 / rate) * 8192));
             }
-            var pcm = await PcmDecoder.Window(path, 1000, 2000, CancellationToken.None);
+            var pcm = await PcmDecoder.Window(path, 1000, 2000, CancellationToken.None, 16000);
             Assert.InRange(pcm.Length, 15980, 16000);
             Assert.InRange(pcm.Select(x => (double)x * x).Average(), .030, .032);
         }
@@ -62,11 +62,11 @@ public sealed class AudioAnalysisTests
     public void ConvertedModelProducesFiniteScores()
     {
         using var model = new AudioTagger();
-        var scores = model.Analyze(new float[YamnetScores.Frame]);
+        var scores = model.Analyze(new float[Clap2Model.SampleRate]);
         Assert.NotNull(scores);
         Assert.True(double.IsFinite(scores.Vocal));
         Assert.True(double.IsFinite(scores.Classical));
-        Assert.InRange(scores.Calm, 0, 6);
-        Assert.InRange(scores.Energy, 0, 12);
+        Assert.InRange(scores.Calm, -2, 2);
+        Assert.InRange(scores.Energy, -2, 2);
     }
 }

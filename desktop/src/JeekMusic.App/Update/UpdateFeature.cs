@@ -205,7 +205,7 @@ public sealed class UpdateFeature : IFeature
             "Avalonia、SkiaSharp、HarfBuzzSharp、CommunityToolkit.Mvvm：MIT\n" +
             L.T("ATL .NET（标签读取）：MIT\n") +
             L.T("Microsoft.Data.Sqlite、SQLitePCLRaw：MIT / Apache 2.0；SQLite：公有领域\n") +
-            L.T("ONNX Runtime：MIT；YAMNet 模型：Apache 2.0\n") +
+            L.T("ONNX Runtime：MIT；CLAP2 模型：Apache 2.0\n") +
             L.T("拼音、繁简对照表：由 ICU 数据生成（Unicode License）")));
         panel.Children.Add(SettingsWindow.Note("Ude.NetStandard: MPL 1.1"));
         panel.Children.Add(SettingsWindow.Action(L.T("查看完整许可证"), () => Open(System.IO.Path.Combine(JeekMusic.Infrastructure.AppPaths.AppDir, "licenses"))));

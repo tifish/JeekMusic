@@ -59,7 +59,7 @@ properties.counter = 0
 def daily_signature():
     assert not (OUTPUT / "runtime/hostfxr.dll").exists()
     assert not (OUTPUT / "runtime/coreclr.dll").exists()
-    assert (OUTPUT / "Models/yamnet.onnx").is_file()
+    assert (OUTPUT / "Models/clap2-xxs-audio-qint8.onnx").is_file()
     assert (OUTPUT / "portable.json").is_file()
     assert not list((OUTPUT / "runtime").rglob("*.pdb"))
     assert not list((OUTPUT / "runtime").rglob("*.lib"))

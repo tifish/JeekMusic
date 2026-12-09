@@ -81,6 +81,21 @@ object TagClassifier {
             // 还没用模型分析的歌：只凭曲名判断得出古典，判断不出非古典
             if (classicalTitle) put(TagDimension.GENRE, Tag.CLASSICAL)
         }
+        if (f.analyzerVersion == 7) {
+            val ev7 = AnalysisEvidence.parse(f.analysisEvidence)
+            val a7 = ev7?.takeIf { it.contract == 7 && it.complete }?.aggregate()
+            val vocal = a7?.vocal ?: m.vocal
+            val classical = a7?.classical ?: m.classical
+            val sport = a7?.sport ?: m.energy
+            val calm = a7?.calm ?: m.calm
+            val isSport = sport >= Clap2Model.SPORT_THRESHOLD
+            return mapOf(
+                TagDimension.MOOD to if (isSport) Tag.SPORT else Tag.NON_SPORT,
+                TagDimension.VOICE to if (vocal >= Clap2Model.VOCAL_THRESHOLD) Tag.VOCAL else Tag.INSTRUMENTAL,
+                TagDimension.GENRE to if (classicalTitle || classical >= Clap2Model.CLASSICAL_THRESHOLD) Tag.CLASSICAL else Tag.NON_CLASSICAL,
+                TagDimension.CALMNESS to if (f.failed) null else if (!isSport && calm >= Clap2Model.CALM_THRESHOLD) Tag.CALM else Tag.NON_CALM,
+            )
+        }
         val evidence = if (f.analyzerVersion in 5..6) AnalysisEvidence.parse(f.analysisEvidence) else null
         val a = evidence?.takeIf { it.complete }?.aggregate()
         val genre = if (a != null) { if (a.classical >= CLASSICAL_THRESHOLD) Tag.CLASSICAL else Tag.NON_CLASSICAL }

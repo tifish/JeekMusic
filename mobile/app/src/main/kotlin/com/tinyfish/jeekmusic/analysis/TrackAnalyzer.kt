@@ -26,11 +26,11 @@ object TrackAnalyzer {
                 if (attempt > 0) delay(if (attempt == 1) 200L else 800L)
                 try {
                     if (pcm == null) { decodes++; pcm = decode(w, checkCancelled) ?: error("decode_empty") }
-                    if (pcm.size < (w.last + 1 - w.first) * 16 - 1600) {
+                    if (pcm.size < (w.last + 1 - w.first) * (Clap2Model.SAMPLE_RATE / 1000) - (Clap2Model.SAMPLE_RATE / 10)) {
                         pcm = null; error("truncated_window")
                     }
                     val input = pcm
-                    if (input.size < 15600) { error = "decode:insufficient_samples"; break }
+                    if (input.size < Clap2Model.MIN_SAMPLES) { error = "decode:insufficient_samples"; break }
                     if (input.size > longest.size) longest = input
                     models++
                     val result = infer(input, checkCancelled)
@@ -48,7 +48,7 @@ object TrackAnalyzer {
         val duration = track.endMs?.let { minOf(track.durationMs, it - start) } ?: track.durationMs
         val initial = PcmContract.windows(start, duration)
         for (w in initial) sample(w, false)
-        val reasons = AnalysisEvidence(segments.toList(), emptyList(), false, null, 0).reasons()
+        val reasons = AnalysisEvidence(segments.toList(), emptyList(), false, null, 0, contract = 7).reasons()
         if (reasons.isNotEmpty()) for (w in PcmContract.additional(start, duration, initial)) sample(w, true)
         var f: AudioFeatures? = null
         var featureError: String? = null
@@ -56,21 +56,20 @@ object TrackAnalyzer {
             checkCancelled()
             if (longest.isEmpty()) break
             if (attempt > 0) delay(if (attempt == 1) 200L else 800L)
-            try { f = FeatureExtractor.extract(PcmContract.resample(longest, 16000, FeatureExtractor.SAMPLE_RATE)); break }
+            try { f = FeatureExtractor.extract(PcmContract.resample(longest, Clap2Model.SAMPLE_RATE, FeatureExtractor.SAMPLE_RATE)); break }
             catch (e: java.util.concurrent.CancellationException) { throw e }
             catch (e: Exception) { featureError = "features:" + e.javaClass.simpleName }
         }
-        val good = AnalysisEvidence(segments, emptyList(), false, null, 0).scoredSegments()
+        val good = AnalysisEvidence(segments, emptyList(), false, null, 0, contract = 7).scoredSegments()
         val count = good.sumOf { it.frames.size }
         fun mean(select: (ModelScores) -> Double) = good.sumOf { select(it.mean!!) * it.frames.size } / count
         val m = if (count == 0) null else ModelScores(mean { it.vocal }, mean { it.classical }, mean { it.calm }, mean { it.energy }, mean { it.orchestra })
         val finalReasons = if (segments.any { it.additional && !it.complete }) reasons + "additional_failure_first_pass_retained" else reasons
         val evidence = AnalysisEvidence(segments, finalReasons, f != null, if (f == null) featureError ?: "features:no_pcm" else null,
-            (System.nanoTime() - started) / 1_000_000)
-        val base = TrackFeaturesEntity(track.trackKey, "${track.dateModified}:${track.size}", 5,
+            (System.nanoTime() - started) / 1_000_000, contract = 7)
+        return TrackFeaturesEntity(track.trackKey, "${track.dateModified}:${track.size}", 7,
             f?.bpm, f?.bpmConfidence ?: 0.0, f?.loudness ?: -70.0, f?.loudnessRange ?: 0.0, f?.onsetRate ?: 0.0,
             f?.centroidHz ?: 0.0, f?.lowRatio ?: 0.0, System.currentTimeMillis(), !evidence.complete,
             m?.vocal, m?.classical, m?.calm, m?.energy, m?.orchestra, evidence.toJson(), if (evidence.complete) 1 else 3)
-        return WorkoutAnalysis.complete(track,base,decode)
     }
 }

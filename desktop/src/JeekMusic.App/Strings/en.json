@@ -143,7 +143,7 @@
   "Jeek Music 桌面歌词": "Jeek Music desktop lyrics",
   "Jeek Music 桌面端 {0}": "Jeek Music desktop {0}",
   "Microsoft.Data.Sqlite、SQLitePCLRaw：MIT / Apache 2.0；SQLite：公有领域\n": "Microsoft.Data.Sqlite, SQLitePCLRaw: MIT / Apache 2.0; SQLite: public domain\n",
-  "ONNX Runtime：MIT；YAMNet 模型：Apache 2.0\n": "ONNX Runtime: MIT; YAMNet model: Apache 2.0\n",
+  "ONNX Runtime：MIT；CLAP2 模型：Apache 2.0\n": "ONNX Runtime: MIT; CLAP2 model: Apache 2.0\n",
   "QQ 音乐": "QQ Music",
   "Shift-JIS（日文）": "Shift-JIS (Japanese)",
   "WASAPI 独占模式": "WASAPI exclusive mode",

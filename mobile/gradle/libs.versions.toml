@@ -12,7 +12,7 @@ lifecycle = "2.11.1"
 composeBom = "2026.09.00"
 media3 = "1.11.1"
 taglib = "1.0.6"
-litert = "2.4.1"
+onnxruntime = "1.32.0"
 serialization = "1.13.0"
 room = "2.8.5"
 datastore = "1.3.0"
@@ -74,7 +74,7 @@ hilt-lifecycle-viewmodel-compose = { module = "androidx.hilt:hilt-lifecycle-view
 kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
 kotlinx-coroutines-guava = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-guava", version.ref = "coroutines" }
 taglib = { module = "io.github.kyant0:taglib", version.ref = "taglib" }
-litert = { module = "com.google.ai.edge.litert:litert", version.ref = "litert" }
+onnxruntime-android = { module = "com.microsoft.onnxruntime:onnxruntime-android", version.ref = "onnxruntime" }
 kotlinx-serialization-bom = { module = "org.jetbrains.kotlinx:kotlinx-serialization-bom", version.ref = "serialization" }
 junit = { module = "junit:junit", version.ref = "junit" }
 org-json = { module = "org.json:json", version.ref = "orgJson" }

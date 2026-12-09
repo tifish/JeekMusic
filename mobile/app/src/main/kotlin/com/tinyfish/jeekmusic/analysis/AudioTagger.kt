@@ -1,107 +1,113 @@
 package com.tinyfish.jeekmusic.analysis
 
+import ai.onnxruntime.OnnxTensor
+import ai.onnxruntime.OrtEnvironment
+import ai.onnxruntime.OrtSession
 import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
-import org.tensorflow.lite.Interpreter
-import java.io.FileInputStream
-import java.nio.channels.FileChannel
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.FloatBuffer
+import java.nio.LongBuffer
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlin.math.ln
 
 /**
- * 用 Google 的 YAMNet 音频分类模型（AudioSet 521 类，Apache 2.0）给歌曲打分（docs/design.md §6.3）。
- * 完全在本地运行；模型约 4MB，放在 assets 里，第一次分析时才加载，分析完释放。
+ * 与桌面端同一份 CLAP2-XXS QInt8 音频塔 ONNX（Apache 2.0，约 9.8MB）。
+ * 完全在本地运行，放在 assets 里，首次分析时按需加载，分析完释放。
  */
 @Singleton
 class AudioTagger @Inject constructor(
     @param:ApplicationContext private val context: Context,
 ) {
-    private var interpreter: Interpreter? = null
+    private var session: OrtSession? = null
+
+    @Synchronized
+    fun analyze(pcm: FloatArray, sampleRate: Int = SAMPLE_RATE, checkCancelled: () -> Unit = {}): ModelScores? {
+        val input = if (sampleRate == SAMPLE_RATE) pcm else PcmContract.resample(pcm, sampleRate, SAMPLE_RATE)
+        return analyzeWindows(input, checkCancelled).first
+    }
 
     /**
-     * 16kHz 单声道 PCM → 各类别在所有帧上的平均分（帧长 0.975 秒、不重叠）。不足一帧时返回 null。
+     * 32kHz 单声道 PCM → 按最多 10 秒切片提取 224 维音频嵌入，返回平均得分与逐段得分。
      */
     @Synchronized
-    fun meanScores(pcm: FloatArray): FloatArray? = analyzeWindows(pcm).first
-
-    @Synchronized
-    fun analyzeWindows(pcm: FloatArray, checkCancelled: () -> Unit = {}): Pair<FloatArray?, List<ModelScores>> {
-        if (pcm.size < FRAME) return null to emptyList()
-        val windows = mutableListOf<ModelScores>()
-        val model = interpreter ?: Interpreter(loadModel(), Interpreter.Options().setNumThreads(2)).also { interpreter = it }
-        val input = FloatArray(FRAME)
-        val output = arrayOf(FloatArray(CLASSES))
-        val sum = FloatArray(CLASSES)
-        var frames = 0
-        var start = 0
-        while (start + FRAME <= pcm.size) {
-            checkCancelled()
-            System.arraycopy(pcm, start, input, 0, FRAME)
-            model.run(input, output)
-            check(output[0].all { it.isFinite() }) { "Non-finite YAMNet output" }
-            windows += scores(output[0])
-            for (i in 0 until CLASSES) sum[i] += output[0][i]
-            frames++
-            start += FRAME
+    fun analyzeWindows(pcm: FloatArray, checkCancelled: () -> Unit = {}): Pair<ModelScores?, List<ModelScores>> {
+        if (pcm.size < Clap2Model.MIN_SAMPLES) return null to emptyList()
+        val chunks = mutableListOf<Pair<Int, Int>>()
+        var offset = 0
+        while (offset < pcm.size) {
+            val len = minOf(Clap2Model.MAX_SAMPLES, pcm.size - offset)
+            if (chunks.isNotEmpty() && len < Clap2Model.SAMPLE_RATE / 2) break
+            chunks += offset to len
+            offset += Clap2Model.MAX_SAMPLES
         }
-        return FloatArray(CLASSES) { sum[it] / frames } to windows
+        val env = OrtEnvironment.getEnvironment()
+        val ort = session ?: createSession(env).also { session = it }
+        val windows = ArrayList<ModelScores>(chunks.size)
+        val sum = DoubleArray(Clap2Model.EMBEDDING_DIM)
+
+        for ((start, len) in chunks) {
+            checkCancelled()
+            val patch = Clap2Model.extractPatches(pcm, start, len)
+            val validBytes = ByteBuffer.allocateDirect(Clap2Model.MAX_PATCHES)
+            for (b in patch.patchValid) validBytes.put(if (b) 1.toByte() else 0.toByte())
+            validBytes.rewind()
+            OnnxTensor.createTensor(env, FloatBuffer.wrap(patch.patches), PATCHES_SHAPE).use { tPatches ->
+                OnnxTensor.createTensor(env, LongBuffer.wrap(patch.patchCoord), COORD_SHAPE).use { tCoord ->
+                    OnnxTensor.createTensor(env, validBytes, VALID_SHAPE, ai.onnxruntime.OnnxJavaType.BOOL).use { tValid ->
+                        ort.run(mapOf("patches" to tPatches, "patch_coord" to tCoord, "patch_valid" to tValid)).use { result ->
+                            val raw = result[0].value as Array<FloatArray>
+                            val emb = raw[0]
+                            check(emb.size == Clap2Model.EMBEDDING_DIM) { "CLAP2 embedding dim mismatch: ${emb.size}" }
+                            check(emb.all { it.isFinite() }) { "Non-finite CLAP2 output" }
+                            windows += Clap2Model.score(emb)
+                            for (i in sum.indices) sum[i] += emb[i].toDouble()
+                        }
+                    }
+                }
+            }
+        }
+        val meanEmb = FloatArray(Clap2Model.EMBEDDING_DIM) { (sum[it] / chunks.size).toFloat() }
+        return Clap2Model.score(meanEmb) to windows
     }
 
-    /** 释放模型（约 20MB 内存）；分析任务结束时调用。 */
+    /** 释放模型内存；分析任务结束时调用。 */
     @Synchronized
     fun close() {
-        interpreter?.close()
-        interpreter = null
+        session?.close()
+        session = null
     }
 
-    private fun loadModel() = context.assets.openFd(MODEL).use { fd ->
-        FileInputStream(fd.fileDescriptor).channel.map(FileChannel.MapMode.READ_ONLY, fd.startOffset, fd.declaredLength)
+    private fun createSession(env: OrtEnvironment): OrtSession {
+        val modelFile = ensureModelFile()
+        val opts = OrtSession.SessionOptions().apply {
+            setIntraOpNumThreads(2)
+            setInterOpNumThreads(1)
+        }
+        return opts.use { env.createSession(modelFile.absolutePath, it) }
+    }
+
+    private fun ensureModelFile(): File {
+        val dir = File(context.noBackupFilesDir, "models").apply { mkdirs() }
+        val target = File(dir, Clap2Model.MODEL_FILE_NAME)
+        val expected = context.assets.openFd(Clap2Model.MODEL_FILE_NAME).use { it.declaredLength }
+        if (target.isFile && target.length() == expected) return target
+        val tmp = File(dir, "${Clap2Model.MODEL_FILE_NAME}.tmp")
+        context.assets.open(Clap2Model.MODEL_FILE_NAME).use { input ->
+            tmp.outputStream().use { output -> input.copyTo(output) }
+        }
+        if (!tmp.renameTo(target)) {
+            tmp.copyTo(target, overwrite = true)
+            tmp.delete()
+        }
+        return target
     }
 
     companion object {
-        const val SAMPLE_RATE = 16_000
-        private const val FRAME = 15_600
-        private const val CLASSES = 521
-        private const val MODEL = "yamnet.tflite"
-
-        // 类别编号来自 YAMNet 的 yamnet_class_map.csv；分组和阈值见 tools/calibration/ 的校准
-        /** Singing, Choir, Child singing, Rapping, Humming, Chant, Vocal music, A capella, Opera, Speech, Lullaby, Synthetic singing */
-        private val VOICE = intArrayOf(24, 25, 29, 31, 32, 27, 249, 250, 233, 0, 266, 30)
-
-        /**
-         * Musical instrument, Bowed string instrument, Violin, Cello, Piano, Keyboard, Orchestra, String section, Brass instrument,
-         * Trumpet, Woodwind instrument, Flute, Double bass, Electric piano, Pizzicato, Plucked string instrument, Guitar
-         */
-        private val INSTRUMENT = intArrayOf(133, 184, 186, 188, 148, 147, 179, 185, 180, 182, 190, 191, 189, 149, 187, 134, 135)
-
-        /** Classical music, Opera：只用曲风类。钢琴、弦乐等乐器类在流行抒情歌、翻奏和配乐里同样很高，不能当作古典的证据 */
-        private val CLASSICAL = intArrayOf(232, 233)
-
-        /**
-         * 其他所有曲风类：Pop、Rock、R&B、Jazz、Folk、Electronic、New-age、Music of Asia、Background / Theme / Soundtrack music、
-         * Video game、Wedding music 等（211–231、234–248、250–260、262–265、267–270，不含 Vocal music、Song、Lullaby）
-         */
-        private val POP = ((211..231) + (234..248) + (250..260) + (262..265) + (267..270)).toIntArray()
-
-        /** Tender, Sad, Lullaby, New-age, Ambient, Background music */
-        private val CALM = intArrayOf(273, 272, 266, 248, 241, 262)
-
-        /** Exciting, Happy, Dance, Electronic, Hip hop, Rock, Drum kit, Drum, Rapping, Disco, Pop, Electronic dance music */
-        private val ENERGY = intArrayOf(274, 271, 269, 234, 212, 214, 157, 159, 31, 231, 211, 240)
-
-        private const val ORCHESTRA = 179
-
-        /** 平均分 → 分类用的几组得分。 */
-        fun scores(means: FloatArray): ModelScores {
-            fun sum(ids: IntArray) = ids.sumOf { means[it].toDouble() }
-            return ModelScores(
-                vocal = ln((sum(VOICE) + 1e-3) / (sum(INSTRUMENT) + 1e-3)),
-                classical = ln((sum(CLASSICAL) + 1e-3) / (sum(POP) + 1e-3)),
-                calm = sum(CALM),
-                energy = sum(ENERGY),
-                orchestra = means[ORCHESTRA].toDouble(),
-            )
-        }
+        const val SAMPLE_RATE = Clap2Model.SAMPLE_RATE
+        private val PATCHES_SHAPE = longArrayOf(1L, Clap2Model.MAX_PATCHES.toLong(), Clap2Model.PATCH_DIM.toLong())
+        private val COORD_SHAPE = longArrayOf(1L, Clap2Model.MAX_PATCHES.toLong(), 2L)
+        private val VALID_SHAPE = longArrayOf(1L, Clap2Model.MAX_PATCHES.toLong())
     }
 }

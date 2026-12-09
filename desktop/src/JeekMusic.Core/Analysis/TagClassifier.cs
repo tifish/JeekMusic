@@ -151,6 +151,23 @@ public static class TagClassifier
             if (classicalTitle) legacy[TagDimension.GENRE] = Tag.CLASSICAL;
             return legacy;
         }
+        if (f.AnalyzerVersion == 7)
+        {
+            var ev7 = global::JeekMusic.Core.Analysis.AnalysisEvidence.Parse(f.AnalysisEvidence);
+            var a7 = ev7?.Contract == 7 && ev7.Complete ? ev7.Aggregate() : null;
+            double vocal = a7?.Vocal ?? m.Vocal;
+            double classical = a7?.Classical ?? m.Classical;
+            double sport = a7?.Sport ?? m.Energy;
+            double calm = a7?.Calm ?? m.Calm;
+            bool isSport = sport >= Clap2Model.SportThreshold;
+            return new Dictionary<TagDimension, Tag?>
+            {
+                [TagDimension.MOOD] = isSport ? Tag.SPORT : Tag.NON_SPORT,
+                [TagDimension.VOICE] = vocal >= Clap2Model.VocalThreshold ? Tag.VOCAL : Tag.INSTRUMENTAL,
+                [TagDimension.GENRE] = classicalTitle || classical >= Clap2Model.ClassicalThreshold ? Tag.CLASSICAL : Tag.NON_CLASSICAL,
+                [TagDimension.CALMNESS] = !isSport && calm >= Clap2Model.CalmThreshold ? Tag.CALM : Tag.NON_CALM,
+            };
+        }
         var evidence = f.AnalyzerVersion is 5 or 6 ? global::JeekMusic.Core.Analysis.AnalysisEvidence.Parse(f.AnalysisEvidence) : null;
         var a = evidence?.Complete == true ? evidence.Aggregate() : null;
         var genre = a is not null ? (a.Classical >= ClassicalThreshold ? Tag.CLASSICAL : Tag.NON_CLASSICAL) :
@@ -204,11 +221,11 @@ public static class LegacyMoodClassifier
 /// <summary>分析算法和分类规则的版本（移动端 TagRepository.kt）。</summary>
 public static class AnalysisVersions
 {
-    /// <summary>分析算法版本：旧结果渐进升级，完整匹配的 v5 基础证据可复用。</summary>
-    public const int AnalyzerVersion = 6;
+    /// <summary>分析算法版本：v7 切换为 CLAP2-XXS QInt8 音频塔 ONNX，旧结果在重新分析前按原规则保留。</summary>
+    public const int AnalyzerVersion = 7;
 
     /// <summary>分类规则的版本：规则变了但不需要重新分析时提高，启动时按保存的版本判断是否全部重算一次。</summary>
-    public const int RulesVersion = 10;
+    public const int RulesVersion = 11;
 
     public const string SourceAuto = "AUTO";
     public const string SourceManual = "MANUAL";

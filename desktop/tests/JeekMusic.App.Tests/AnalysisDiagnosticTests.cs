@@ -65,12 +65,12 @@ public sealed class AnalysisDiagnosticTests
     {
         using var model = new AudioTagger();
         var raw = new List<float[]>();
-        var pcm = new float[YamnetScores.Frame * 2];
+        var pcm = new float[Clap2Model.MaxSamples + Clap2Model.SampleRate];
         var a = model.AnalyzeObserved(pcm, default, (_, s) => raw.Add(s));
         var b = model.AnalyzeWindows(pcm);
         Assert.Equal(b.Mean, a.Mean); Assert.Equal(b.Frames, a.Frames);
         Assert.Equal(2, raw.Count);
-        for (int n = 0; n < 2; n++) { Assert.Equal(521, raw[n].Length); Assert.Equal(a.Frames[n], YamnetScores.Scores(raw[n])); }
+        for (int n = 0; n < 2; n++) { Assert.Equal(Clap2Model.EmbeddingDim, raw[n].Length); Assert.Equal(a.Frames[n], Clap2Model.Score(raw[n])); }
     }
 
     [Fact]

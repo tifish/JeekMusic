@@ -41,9 +41,9 @@ def collect(publish_directory, assets_path):
     index = ["Jeek Music third-party dependencies", "", "Package versions and licenses from the restored NuGet graph.",
              "Some packages below contain build tools or assets for other platforms; they are not all included in the Windows binary.",
              "Full upstream notices are in upstream/, NuGet notices in nuget/, and libmpv source provenance in libmpv/.",
-             "", "YAMNet: Copyright 2019 The TensorFlow Authors. Apache-2.0.",
-             "Model source: https://www.kaggle.com/models/google/yamnet",
-             "The shipped ONNX file was converted from mobile/app/src/main/assets/yamnet.tflite using tools/yamnet-to-onnx.py.",
+             "", "CLAP2-XXS (laion/clap2-xxs-audioxl-s1B): LAION and collaborators. Apache-2.0.",
+             "Model source: https://huggingface.co/laion/clap2-xxs-audioxl-s1B (revision 2557ac6ae340055f69cf6c2213899a123817d776)",
+             "The shipped QInt8 audio-tower ONNX file (clap2-xxs-audio-qint8.onnx) is shared between Windows and Android.",
              "Ude.NetStandard: used under the MPL-1.1 option, without source modifications.",
              "Source: https://github.com/yinyue200/ude (NuGet Ude.NetStandard 1.2.0).", ""]
     for name, info in sorted(assets["libraries"].items()):

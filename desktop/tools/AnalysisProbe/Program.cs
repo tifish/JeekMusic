@@ -28,7 +28,7 @@ try {
     }
     var result = await TrackAnalyzer.Analyze(args[0], track, cancel.Token, (pcm, ct) => (model ??= new AudioTagger()).AnalyzeWindows(pcm, ct));
     var output = JsonNode.Parse(result.ToJson())!.AsObject();
-    output["provenance"] = "desktop_production_v6_onnx";
+    output["provenance"] = "desktop_production_v7_clap2_xxs_qint8_onnx";
     output["analyzerVersion"] = AnalysisVersions.AnalyzerVersion;
     output["rulesVersion"] = AnalysisVersions.RulesVersion;
     var classifications = new JsonObject();
@@ -40,7 +40,7 @@ try {
         classifications[sensitivity.ToString()] = tags;
     }
     output["classifications"] = classifications;
-    output["model_sha256"] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Models", "yamnet.onnx")))).ToLowerInvariant();
+    output["model_sha256"] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Models", Clap2Model.ModelFileName)))).ToLowerInvariant();
     Console.WriteLine(output.ToJsonString());
     return result.Complete ? 0 : 1;
 } finally { model?.Dispose(); }

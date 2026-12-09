@@ -18,6 +18,7 @@ internal class LanProtocol(
     private val networkPolicy: SyncNetworkPolicy? = null,
     private val endpointObserver: EndpointObserver? = null,
     private val meshAuth: MeshAuth? = null,
+    private val enforceWifiOnly: Boolean = false,
 ) : java.io.Closeable {
     interface MeshAuth {
         val meshKey: String
@@ -73,7 +74,7 @@ internal class LanProtocol(
     private fun pause(milliseconds: Long) {
         var remaining = milliseconds
         while(remaining > 0) { check(!cancelled) { "LAN transfer cancelled" }; val step=minOf(remaining,100L); Thread.sleep(step); remaining-=step }
-        networkPolicy?.requireAllowed()
+        networkPolicy?.requireAllowed(enforceWifiOnly)
         check(!cancelled) { "LAN transfer cancelled" }
     }
     @Synchronized fun call(op: String, args: JSONObject = JSONObject()): JSONObject {
@@ -183,10 +184,10 @@ internal class LanProtocol(
                 runCatching { endpointObserver?.onAdvertised(lan, ext, hasExternal) }
             }
             return result
-        } catch (e: Exception) { if(cancelled) cancelRemotePlan(); close(); networkPolicy?.requireAllowed(); throw e }
+        } catch (e: Exception) { if(cancelled) cancelRemotePlan(); close(); networkPolicy?.requireAllowed(enforceWifiOnly); throw e }
     }
     private fun send(value: JSONObject, maximum: Int) {
-        networkPolicy?.requireAllowed()
+        networkPolicy?.requireAllowed(enforceWifiOnly)
         val bytes = value.toString().toByteArray(Charsets.UTF_8); require(bytes.size <= maximum)
         output!!.writeInt(bytes.size); output!!.write(bytes); output!!.flush()
     }
@@ -223,12 +224,7 @@ internal class LanProtocol(
                 true
             } catch (e: Exception) {
                 close()
-                if (cancelled ||
-                    e is SyncWifiRequiredException ||
-                    e is javax.net.ssl.SSLException ||
-                    e is java.security.cert.CertificateException ||
-                    e !is java.io.IOException
-                ) {
+                if (isFatalConnectError(e)) {
                     throw e
                 }
                 if (firstError == null) firstError = e
@@ -353,12 +349,7 @@ internal class LanProtocol(
         return false
     }
 
-    private fun isFatalConnectError(e: Exception): Boolean =
-        cancelled ||
-            e is SyncWifiRequiredException ||
-            e is javax.net.ssl.SSLException ||
-            e is java.security.cert.CertificateException ||
-            e !is java.io.IOException
+    private fun isFatalConnectError(e: Exception): Boolean = isFatalConnectError(e, cancelled)
 
     private fun adopt(opened: OpenedEndpoint, viaLan: Boolean) {
         rawSocket = opened.rawSocket
@@ -390,7 +381,9 @@ internal class LanProtocol(
             override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
             override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) { error("Client trust not used") }
             override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
-                require(chain.isNotEmpty() && sha(chain[0].encoded) == pin) { "PC certificate changed; pair again on the PC" }
+                if (chain.isEmpty() || sha(chain[0].encoded) != pin) {
+                    throw java.security.cert.CertificateException("PC certificate changed; pair again on the PC")
+                }
                 chain[0].checkValidity()
             }
         }
@@ -399,7 +392,7 @@ internal class LanProtocol(
         socket.tcpNoDelay = true // Framed TLS control messages must not wait for delayed TCP acknowledgements.
         onSocketCreated?.invoke(socket)
         try {
-            if (networkPolicy != null) networkPolicy.connect(socket, ep.host, ep.port, connectTimeoutMs)
+            if (networkPolicy != null) networkPolicy.connect(socket, ep.host, ep.port, connectTimeoutMs, enforceWifiOnly)
             else socket.connect(InetSocketAddress(ep.host, ep.port), connectTimeoutMs)
             socket.soTimeout = 10_000
             val ssl = tls.socketFactory.createSocket(socket, ep.host, ep.port, true) as SSLSocket
@@ -420,6 +413,22 @@ internal class LanProtocol(
         internal const val LAN_CONNECT_TIMEOUT_MS = 1_000
         internal const val EXTERNAL_CONNECT_TIMEOUT_MS = 10_000
         internal const val LAN_DISCOVERY_TIMEOUT_MS = 450
+
+        internal fun isCertificateMismatch(e: Throwable): Boolean {
+            var cur: Throwable? = e
+            var depth = 0
+            while (cur != null && depth++ < 16) {
+                if (cur is java.security.cert.CertificateException) return true
+                cur = cur.cause
+            }
+            return false
+        }
+
+        internal fun isFatalConnectError(e: Exception, cancelled: Boolean): Boolean =
+            cancelled ||
+                e is SyncWifiRequiredException ||
+                isCertificateMismatch(e) ||
+                e !is java.io.IOException
 
         internal fun readEndpoint(obj: JSONObject?): LanDiscovery.Endpoint? {
             if (obj == null) return null

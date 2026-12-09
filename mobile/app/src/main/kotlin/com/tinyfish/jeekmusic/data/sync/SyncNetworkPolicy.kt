@@ -39,8 +39,10 @@ class SyncNetworkPolicy @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val store: LanSyncStore,
 ) : java.io.Closeable {
+    private data class SocketBinding(val network: Network?, val enforceWifiOnly: Boolean)
+
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
-    private val sockets = mutableMapOf<Socket, Network?>()
+    private val sockets = mutableMapOf<Socket, SocketBinding>()
     @Volatile private var latestCallbackWifiSsid: String? = null
     private val _state = MutableStateFlow(snapshot())
     val state = _state.asStateFlow()
@@ -50,6 +52,7 @@ class SyncNetworkPolicy @Inject constructor(
     val waitingForWifi get() = snapshot().waitingForWifi
     internal val isOnWifi: Boolean get() = wifiNetwork() != null
     internal val hasLocalNetworkPermission: Boolean get() = hasLocalNetworkPermission(context)
+    internal val hasAnyNetwork: Boolean get() = connectivity.activeNetwork != null || wifiNetwork() != null
     internal val hasSyncNetwork: Boolean
         get() {
             val snap = snapshot()
@@ -82,7 +85,7 @@ class SyncNetworkPolicy @Inject constructor(
         }
 
         fun handleLost(network: Network) {
-            synchronized(sockets) { sockets.filterValues { it == network }.keys.toList().forEach { runCatching { it.close() } } }
+            synchronized(sockets) { sockets.filterValues { it.network == network }.keys.toList().forEach { runCatching { it.close() } } }
             if (wifiNetwork() == null) latestCallbackWifiSsid = null
             refresh()
         }
@@ -161,13 +164,18 @@ class SyncNetworkPolicy @Inject constructor(
     private fun refresh() = synchronized(sockets) {
         val next = snapshot()
         _state.value = next
-        if (next.waitingForWifi) sockets.keys.toList().forEach { runCatching { it.close() } }
+        if (next.waitingForWifi) {
+            sockets.filterValues { it.enforceWifiOnly }.keys.toList().forEach { runCatching { it.close() } }
+        }
     }
 
     fun setWifiOnly(value: Boolean) = synchronized(sockets) {
         store.update { it.put("wifiOnly", value) }
-        // A connection opened on cellular before the switch must not continue afterwards.
-        if (value) sockets.filterValues { !isWifi(it) }.keys.toList().forEach { runCatching { it.close() } }
+        // A bulk transfer opened on cellular before the switch must not continue afterwards;
+        // lightweight metadata/probe sockets remain allowed.
+        if (value) {
+            sockets.filterValues { it.enforceWifiOnly && !isWifi(it.network) }.keys.toList().forEach { runCatching { it.close() } }
+        }
         refresh()
     }
 
@@ -225,9 +233,9 @@ class SyncNetworkPolicy @Inject constructor(
         }
     }
 
-    internal fun requireAllowed() {
+    internal fun requireAllowed(enforceWifiOnly: Boolean = true) {
         val snap = snapshot()
-        if (snap.waitingForWifi) {
+        if (blocksConnection(snap.waitingForWifi, enforceWifiOnly)) {
             val msg = if (!snap.blockedWifiSsid.isNullOrBlank()) {
                 context.getString(R.string.sync_wifi_excluded_waiting, snap.blockedWifiSsid)
             } else {
@@ -237,12 +245,22 @@ class SyncNetworkPolicy @Inject constructor(
         }
     }
 
-    internal fun connect(socket: Socket, host: String, port: Int, connectTimeoutMs: Int = 10_000) {
+    internal fun connect(
+        socket: Socket,
+        host: String,
+        port: Int,
+        connectTimeoutMs: Int = 10_000,
+        enforceWifiOnly: Boolean = true,
+    ) {
         val (network, restricted) = synchronized(sockets) {
-            requireAllowed()
-            val restricted = wifiOnly
-            val network = if (restricted) wifiNetwork() else connectivity.activeNetwork
-            sockets[socket] = network
+            requireAllowed(enforceWifiOnly)
+            val restricted = enforceWifiOnly && wifiOnly
+            val network = when {
+                restricted -> wifiNetwork()
+                LanDiscovery.isPrivateLanIp(host) -> wifiNetwork() ?: connectivity.activeNetwork
+                else -> connectivity.activeNetwork ?: wifiNetwork()
+            }
+            sockets[socket] = SocketBinding(network, enforceWifiOnly)
             network to restricted
         }
         try {
@@ -256,9 +274,9 @@ class SyncNetworkPolicy @Inject constructor(
                 network.bindSocket(socket)
                 InetSocketAddress(network.getByName(host), port)
             } else InetSocketAddress(host, port)
-            requireAllowed()
+            requireAllowed(enforceWifiOnly)
             socket.connect(address, connectTimeoutMs)
-            requireAllowed()
+            requireAllowed(enforceWifiOnly)
         } catch (e: Exception) { release(socket); throw e }
     }
 
@@ -276,6 +294,9 @@ class SyncNetworkPolicy @Inject constructor(
         fun hasLocalNetworkPermission(context: Context): Boolean =
             Build.VERSION.SDK_INT < Build.VERSION_CODES.CINNAMON_BUN ||
                 ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
+
+        internal fun blocksConnection(waitingForWifi: Boolean, enforceWifiOnly: Boolean): Boolean =
+            enforceWifiOnly && waitingForWifi
 
         internal fun shouldBindSocketToNetwork(isVpn: Boolean, host: String): Boolean =
             !(isVpn && LanDiscovery.isPrivateLanIp(host))

@@ -22,6 +22,7 @@ public sealed partial class LanSyncService : IDisposable
     readonly LanFirewall _firewall;
     readonly object _gate = new();
     readonly LanAdmission _admission = new();
+    internal const int HandshakeTimeoutSeconds = 15;
     static readonly TimeSpan WorkAdmissionWait = TimeSpan.FromSeconds(5);
     const long DeviceTransferBytesPerSecond = 128L * 1024 * 1024;
     const long GlobalTransferBytesPerSecond = 256L * 1024 * 1024;
@@ -490,7 +491,7 @@ public sealed partial class LanSyncService : IDisposable
             ["sourceBuckets"] = _admission.SourceCount, ["connectionRejected"] = _admission.Rejected, ["idleEvictions"] = _admission.IdleEvictions,
             ["authenticationFailures"] = Interlocked.Read(ref _authFailures), ["protocolFailures"] = Interlocked.Read(ref _protocolFailures), ["rateLimited"] = Interlocked.Read(ref _limited), ["overloadRejected"] = Interlocked.Read(ref _overload),
             ["recentEvents"] = RecentEventsSnapshot(),
-            ["budgets"] = new JsonObject { ["handshakeSeconds"] = 5, ["authenticationSeconds"] = 5, ["requestSeconds"] = 30, ["writeSeconds"] = 15, ["connections"] = LanAdmission.MaxConnections, ["unauthenticated"] = LanAdmission.MaxUnauthenticated, ["unauthenticatedPerSource"] = LanAdmission.MaxUnauthenticatedPerSource, ["authenticated"] = LanAdmission.MaxAuthenticated, ["authenticatedPerSource"] = LanAdmission.MaxAuthenticatedPerSource, ["deviceAuthenticatedConnections"] = LanAdmission.DeviceSessions, ["sourceConnectionsPerMinute"] = LanAdmission.MaxSourceConnectionsPerMinute, ["sourceFailuresPerMinute"] = LanAdmission.MaxSourceFailuresPerMinute, ["largeFrames"] = 4, ["expensiveWork"] = 4, ["workWaitSeconds"] = (int)WorkAdmissionWait.TotalSeconds, ["planConcurrency"] = 1, ["deviceRequestsPerSecond"] = 300, ["globalRequestsPerSecond"] = 1000, ["plansPerDevicePerMinute"] = 20, ["cachedPlansConsumeScanBudget"] = false, ["deviceReadBytesPerSecond"] = DeviceTransferBytesPerSecond, ["globalReadBytesPerSecond"] = GlobalTransferBytesPerSecond, ["authenticationBytes"] = LanLimits.AuthFrame, ["smallFrameBytes"] = LanLimits.SmallFrame, ["largeFrameBytes"] = LanLimits.LargeFrame, ["planFiles"] = 100000, ["planBytes"] = 500L * 1024 * 1024 * 1024, ["planSeconds"] = 1800 },
+            ["budgets"] = new JsonObject { ["handshakeSeconds"] = HandshakeTimeoutSeconds, ["authenticationSeconds"] = HandshakeTimeoutSeconds, ["requestSeconds"] = 30, ["writeSeconds"] = 15, ["connections"] = LanAdmission.MaxConnections, ["unauthenticated"] = LanAdmission.MaxUnauthenticated, ["unauthenticatedPerSource"] = LanAdmission.MaxUnauthenticatedPerSource, ["authenticated"] = LanAdmission.MaxAuthenticated, ["authenticatedPerSource"] = LanAdmission.MaxAuthenticatedPerSource, ["deviceAuthenticatedConnections"] = LanAdmission.DeviceSessions, ["sourceConnectionsPerMinute"] = LanAdmission.MaxSourceConnectionsPerMinute, ["sourceFailuresPerMinute"] = LanAdmission.MaxSourceFailuresPerMinute, ["largeFrames"] = 4, ["expensiveWork"] = 4, ["workWaitSeconds"] = (int)WorkAdmissionWait.TotalSeconds, ["planConcurrency"] = 1, ["deviceRequestsPerSecond"] = 300, ["globalRequestsPerSecond"] = 1000, ["plansPerDevicePerMinute"] = 20, ["cachedPlansConsumeScanBudget"] = false, ["deviceReadBytesPerSecond"] = DeviceTransferBytesPerSecond, ["globalReadBytesPerSecond"] = GlobalTransferBytesPerSecond, ["authenticationBytes"] = LanLimits.AuthFrame, ["smallFrameBytes"] = LanLimits.SmallFrame, ["largeFrameBytes"] = LanLimits.LargeFrame, ["planFiles"] = 100000, ["planBytes"] = 500L * 1024 * 1024 * 1024, ["planSeconds"] = 1800 },
             ["learningOwner"] = _app.Preferences.Training.RemoteOwner,
             ["tasks"] = new JsonArray(_jobs.Select(j => (JsonNode)new JsonObject { ["id"] = j.Key, ["deviceId"] = j.Value.Device,["kind"]=j.Value.Kind,["reason"]=j.Value.Task.IsCompletedSuccessfully?j.Value.Task.Result["reason"]?.DeepClone():null, ["state"] = j.Value.Cancel.IsCancellationRequested ? "cancelled" : j.Value.Task.IsFaulted || j.Value.Task.IsCompletedSuccessfully && j.Value.Task.Result.ContainsKey("error") ? "failed" : j.Value.Task.IsCompletedSuccessfully && j.Value.Task.Result["conflict"]?.GetValue<bool>()==true?"conflict":j.Value.Task.IsCompletedSuccessfully && j.Value.Task.Result["deferred"]?.GetValue<bool>()==true?"deferred":j.Value.Task.IsCompleted ? "complete" : "running" }).ToArray()),
             ["invitationActive"] = _invitation is not null && DateTime.UtcNow < _invitationUntil,
@@ -686,6 +687,32 @@ public sealed partial class LanSyncService : IDisposable
         if (recovered)
             RecordLanEvent("recovered", "authenticate", "recovered_after_rejection", null, proxied, ip, warn: false);
     }
+    void LogConnectedThrottled(string deviceId, IPAddress clientIp, bool isProxied, string? firstOp, long elapsedMs)
+    {
+        var now = DateTime.UtcNow;
+        var srcKind = SourceKind(clientIp);
+        var throttleKey = $"connected:{deviceId}:{srcKind}:{isProxied}";
+        int suppressed = 0;
+        lock (_gate)
+        {
+            if (_logThrottle.TryGetValue(throttleKey, out var state) && (now - state.LastLog).TotalSeconds < 60)
+            {
+                _logThrottle[throttleKey] = (state.LastLog, state.Suppressed + 1);
+                return;
+            }
+            suppressed = state.Suppressed;
+            _logThrottle[throttleKey] = (now, 0);
+            if (_logThrottle.Count > 64)
+                foreach (var old in _logThrottle.Where(p => (now - p.Value.LastLog).TotalMinutes >= 5).Select(p => p.Key).ToArray())
+                    _logThrottle.Remove(old);
+        }
+        var shortDev = deviceId.Length > 8 ? deviceId[..8] : deviceId;
+        var msg = $"connected dev={shortDev} src={MaskIp(clientIp)}({srcKind},proxied={isProxied})" +
+            (string.IsNullOrEmpty(firstOp) ? "" : $" op={firstOp}") +
+            $" active={_admission.Active} pending={_admission.Pending} ms={elapsedMs}" +
+            (suppressed > 0 ? $" (+{suppressed} suppressed)" : "");
+        Log.Info("lan", msg);
+    }
     async Task AcceptAndHandle(TcpClient client, CancellationToken cancel)
     {
         LanAdmission.Lease? lease = null;
@@ -714,7 +741,7 @@ public sealed partial class LanSyncService : IDisposable
             byte firstByte;
             using (var initialDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancel))
             {
-                initialDeadline.CancelAfter(TimeSpan.FromSeconds(5));
+                initialDeadline.CancelAfter(TimeSpan.FromSeconds(HandshakeTimeoutSeconds));
                 using var abort = initialDeadline.Token.Register(client.Dispose);
                 stage = "proxy_v2";
                 (clientIp, isProxied, transport) = await ProxyProtocolV2.UnwrapAsync(client.GetStream(), rawIp, initialDeadline.Token);
@@ -769,10 +796,10 @@ public sealed partial class LanSyncService : IDisposable
             string? currentOp = null;
             try
             {
-                deadline.CancelAfter(TimeSpan.FromSeconds(5));
+                deadline.CancelAfter(TimeSpan.FromSeconds(HandshakeTimeoutSeconds));
                 await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = Certificate(), EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13 }, deadline.Token);
                 stage = "auth_read";
-                deadline.CancelAfter(TimeSpan.FromSeconds(5));
+                deadline.CancelAfter(TimeSpan.FromSeconds(HandshakeTimeoutSeconds));
                 var first = await ReadFrame(ssl, deadline.Token, LanLimits.AuthFrame, authentication: true);
                 var firstOp = first["op"]?.GetValue<string>();
                 currentOp = firstOp;
@@ -794,6 +821,7 @@ public sealed partial class LanSyncService : IDisposable
                 if (evictedIdle)
                     RecordLanEvent("idle_evicted", "authenticate", "device_idle_replaced", firstOp, isProxied, clientIp, elapsedMs: started.ElapsedMilliseconds, warn: false);
                 RecordRecoveryIfNeeded("ip:" + clientIp, "dev:" + auth.Device, clientIp, isProxied);
+                LogConnectedThrottled(auth.Device, clientIp, isProxied, firstOp, started.ElapsedMilliseconds);
                 using var revoked = auth.Lifetime.Register(lifetime.Cancel);
                 lifetime.CancelAfter(TimeSpan.FromHours(6)); // Session resource lifetime, never a credential expiry.
                 var modern = first["op"]?.GetValue<string>() == "auth" && first["protocol"]?.GetValue<int>() == 4;

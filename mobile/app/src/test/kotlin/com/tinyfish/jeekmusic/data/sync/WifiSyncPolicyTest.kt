@@ -88,4 +88,11 @@ class WifiSyncPolicyTest {
         assertTrue(SyncNetworkPolicy.shouldBindSocketToNetwork(isVpn = false, host = "192.168.1.7"))
         assertTrue(SyncNetworkPolicy.shouldBindSocketToNetwork(isVpn = false, host = "h.198059.xyz"))
     }
+
+    @Test fun tieredWifiPolicyBlocksOnlyWifiEnforcedOperationsWhenWaitingForWifi() {
+        assertFalse(SyncNetworkPolicy.blocksConnection(waitingForWifi = true, enforceWifiOnly = false))
+        assertTrue(SyncNetworkPolicy.blocksConnection(waitingForWifi = true, enforceWifiOnly = true))
+        assertFalse(SyncNetworkPolicy.blocksConnection(waitingForWifi = false, enforceWifiOnly = true))
+        assertFalse(SyncNetworkPolicy.blocksConnection(waitingForWifi = false, enforceWifiOnly = false))
+    }
 }

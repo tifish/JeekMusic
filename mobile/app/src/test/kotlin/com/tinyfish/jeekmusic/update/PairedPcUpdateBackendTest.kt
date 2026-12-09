@@ -18,4 +18,10 @@ class PairedPcUpdateBackendTest {
         assertNull(PairedPcUpdateBackend.parseApkUrl("jeeklan-update://peer/notanumber"))
         assertNull(PairedPcUpdateBackend.parseApkUrl("jeeklan-update://peer/"))
     }
+
+    @Test
+    fun automaticUpdateDownloadRespectsWifiOnlyWhileManualBypassesIt() {
+        assertEquals(true, PairedPcUpdateBackend.shouldEnforceWifiOnlyForDownload(automatic = true))
+        assertEquals(false, PairedPcUpdateBackend.shouldEnforceWifiOnlyForDownload(automatic = false))
+    }
 }

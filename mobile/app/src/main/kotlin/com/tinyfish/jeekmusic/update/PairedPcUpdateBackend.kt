@@ -49,7 +49,7 @@ class PairedPcUpdateBackend @Inject constructor(
             currentCoroutineContext().ensureActive()
             val peerId = peer.optString("peerId")
             try {
-                LanProtocol(peer, networkPolicy, store.endpointObserver(peerId)).use { client ->
+                LanProtocol(peer, networkPolicy, store.endpointObserver(peerId), enforceWifiOnly = false).use { client ->
                     val caps = client.call("capabilities")
                     anyReachable = true
                     if (caps.optInt("appUpdateProtocol") < 1) return@use
@@ -99,9 +99,12 @@ class PairedPcUpdateBackend @Inject constructor(
 
         // When the user explicitly taps Install, allow downloading over any network that reaches the PC;
         // automatic background prefetch stays bounded by SyncNetworkPolicy / Wi-Fi constraints.
-        val policy = if (automatic) networkPolicy else null
-
-        LanProtocol(peer, policy, store.endpointObserver(peerId)).use { client ->
+        LanProtocol(
+            peer,
+            networkPolicy,
+            store.endpointObserver(peerId),
+            enforceWifiOnly = shouldEnforceWifiOnlyForDownload(automatic),
+        ).use { client ->
             destination.outputStream().use { output ->
                 var offset = 0L
                 val expectedSize = info.sizeBytes
@@ -139,8 +142,10 @@ class PairedPcUpdateBackend @Inject constructor(
     }
 
     internal companion object {
-        const val SCHEME_PREFIX = "jeeklan-update://"
+        internal const val SCHEME_PREFIX = "jeeklan-update://"
         private const val CHUNK_SIZE = 512 * 1024
+
+        internal fun shouldEnforceWifiOnlyForDownload(automatic: Boolean): Boolean = automatic
 
         internal fun parseApkUrl(url: String): Pair<String, Long>? {
             if (!url.startsWith(SCHEME_PREFIX)) return null

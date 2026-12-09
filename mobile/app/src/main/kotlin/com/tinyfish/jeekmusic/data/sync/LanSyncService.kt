@@ -190,6 +190,10 @@ class LanSyncService @Inject constructor(
      * still match their checkpoints. The mapping gate also serializes manual starts. */
     internal suspend fun checkScheduled(reason: String): Boolean {
         if(isSyncRunning() || store.read().optBoolean("autoCancelled"))return false
+        if (networkPolicy.waitingForWifi) {
+            syncBackgroundMetadata()
+            return false
+        }
         var needed=store.read().optBoolean("manualPending")
         gate.withLock {
             if(isSyncRunning())return false
@@ -216,7 +220,11 @@ class LanSyncService @Inject constructor(
             }
         }
         currentCoroutineContext().ensureActive()
-        if(store.read().optBoolean("autoCancelled") || networkPolicy.waitingForWifi)return false
+        if(store.read().optBoolean("autoCancelled"))return false
+        if(networkPolicy.waitingForWifi) {
+            syncBackgroundMetadata()
+            return false
+        }
         if(needed)startScheduled(reason)
         else syncBackgroundMetadata()
         return needed
@@ -278,7 +286,7 @@ class LanSyncService @Inject constructor(
     }
     internal fun pollFileRevision(mapping: JSONObject): String {
         val peerId = mappingPeer(mapping)
-        protocol(peerId).use { client ->
+        protocol(peerId, enforceWifiOnly = true).use { client ->
             val opened=client.call("file_open",JSONObject().put("fileProtocol",3).put("rootId",mapping.getString("rootId")).put("mapping",mapping.getString("key")).put("selection",mapping.getJSONArray("selection")))
             if(opened.optBoolean("deferred") || opened.optBoolean("conflict"))throw java.io.IOException("scope_unavailable")
             return client.call("file_revision",JSONObject().put("fileProtocol",3).put("scope",opened.getString("scope"))).getString("revision")
@@ -384,7 +392,7 @@ class LanSyncService @Inject constructor(
     }
     private fun report() { _revision.update { it+1 } }
     init { fileDatabase.onIssuesChanged=::refreshConflicts;scope.launch(Dispatchers.IO) { refreshConflicts() } }
-    private fun problem(e: Exception): String = if(networkPolicy.waitingForWifi || e is SyncWifiRequiredException) networkPolicy.waitingMessage()
+    private fun problem(e: Exception): String = if(e is SyncWifiRequiredException) networkPolicy.waitingMessage()
         else if(e is LanRemoteException && e.code=="unauthorized") context.getString(R.string.lan_pairing_revoked)
         else if(e is LanRemoteException && e.code=="upgrade_required") context.getString(R.string.lan_paired_upgrade)
         else if (e is java.net.SocketException || e is java.net.SocketTimeoutException || e is javax.net.ssl.SSLException || e is java.io.EOFException) context.getString(R.string.lan_network_error)
@@ -428,8 +436,17 @@ class LanSyncService @Inject constructor(
         }
     }
 
-    private fun protocol(peerId: String = store.selectedPeerId(), tracked: Boolean = false) =
-        LanProtocol(store.connection(peerId), networkPolicy, endpointObserver(peerId), meshAuthFor(peerId)).also { if (tracked) transport = it }
+    private fun protocol(
+        peerId: String = store.selectedPeerId(),
+        tracked: Boolean = false,
+        enforceWifiOnly: Boolean = false,
+    ) = LanProtocol(
+        store.connection(peerId),
+        networkPolicy,
+        endpointObserver(peerId),
+        meshAuthFor(peerId),
+        enforceWifiOnly = enforceWifiOnly,
+    ).also { if (tracked) transport = it }
 
     private suspend fun exchangeUserData(includeFeatures: Boolean, targetPeerId: String = "") {
         val meshState = groups.refresh()
@@ -476,7 +493,6 @@ class LanSyncService @Inject constructor(
     internal suspend fun syncBackgroundMetadata() = withContext(Dispatchers.IO) {
         gate.withLock {
             if (store.syncEnabledPeers().isEmpty() || store.read().optBoolean("autoCancelled")) return@withLock
-            networkPolicy.requireAllowed()
             exchangeUserData(includeFeatures = false)
         }
     }
@@ -523,7 +539,7 @@ class LanSyncService @Inject constructor(
         }
     }
     suspend fun synchronizeMesh(peerId: String = "") = withContext(Dispatchers.IO) {
-        gate.withLock { networkPolicy.requireAllowed(); exchangeUserData(false, targetPeerId = peerId); report() }
+        gate.withLock { exchangeUserData(false, targetPeerId = peerId); report() }
     }
     suspend fun roots(peerId: String = store.selectedPeerId()): List<JSONObject> = withContext(Dispatchers.IO) {
       try {
@@ -636,10 +652,13 @@ class LanSyncService @Inject constructor(
     fun refresh(peerId: String?) { scope.launch(Dispatchers.IO) { localFileIndex.requestRefresh();start(peerId) } }
     @Synchronized internal fun startScheduled(reason: String) {
         if (job?.isCompleted == false) return
-        if (networkPolicy.waitingForWifi) { _status.update { it.copy(running=false,text=networkPolicy.waitingMessage()) };return }
-        val stop=StopState();stopState=stop
         val requestedPeer=store.read().optString("manualPeerId")
         val includeUserData=(reason=="manual" || store.read().optBoolean("manualPending"))
+        if (networkPolicy.waitingForWifi && !includeUserData) {
+            _status.update { it.copy(running=false,text=networkPolicy.waitingMessage()) }
+            return
+        }
+        val stop=StopState();stopState=stop
         fun stoppedText()=context.getString(when(stop.reason) { "background"->R.string.lan_background_waiting;"cancelled"->R.string.lan_cancelled;else->R.string.lan_interrupted })
         automation.begin(reason)
         // Status reporting is advisory. An offline PC must not delay the actual sync round
@@ -661,7 +680,8 @@ class LanSyncService @Inject constructor(
                     drainRefresh()
                     val actions=mutableMapOf<String,Int>();val conflicts=mutableListOf<JSONObject>();var deferredCount=0;var processed=0;var lastProgress=0L
                     val failedPeers=mutableSetOf<String>()
-                    for (mapping in readyMappings()) {
+                    val fileTransferWifiBlocked = networkPolicy.waitingForWifi
+                    if (!fileTransferWifiBlocked) for (mapping in readyMappings()) {
                         ensureActive()
                         val peerId=mappingPeer(mapping)
                         if (peerId in failedPeers || !peerReady(peerId)) continue
@@ -671,7 +691,7 @@ class LanSyncService @Inject constructor(
                         activeFilePeer=peerId
                         mapping.put("syncPending",true);saveMappingRuntime(mapping)
                         val remoteRevision=pollFileRevision(mapping)
-                        val client=protocol(peerId, tracked=true)
+                        val client=protocol(peerId, tracked=true, enforceWifiOnly=true)
                         try {
                             val result=fileSynchronizer.synchronize(mapping,client,{ saveMappingRuntime(mapping);report() },{ path,progress ->
                                 if(progress.bytes>0 && firstTransferMs<0)firstTransferMs=(System.nanoTime()-roundStarted)/1_000_000
@@ -720,21 +740,23 @@ class LanSyncService @Inject constructor(
                         } finally { activeFileRoot=null;activeFilePeer=null }
                     }
                     ensureActive()
-                    fileRoundCompleted=true
+                    fileRoundCompleted=!fileTransferWifiBlocked
                     val nowMs = System.currentTimeMillis()
-                    val waitingPeers=store.mappings().filter { LanMappingTargets.isCurrent(it) && it.optBoolean("enabled",true) }
-                        .map(::mappingPeer).distinct().filter { LanPeerSettings.isPeerInBackoff(store.connection(it), nowMs) }
-                    if(waitingPeers.isNotEmpty()) {
-                        peerFailures=true
-                        for(peer in waitingPeers.filterNot { it in failedPeers }) {
-                            val peerObj = store.connection(peer)
-                            val connected = store.liveRoutes.value[peer] is LanConnectionRoute.Connected
-                            val retryRes = if (connected || peerObj.optJSONObject("schedule")?.optString("lastError") == "file_pending") {
-                                R.string.sync_retry_waiting_connected
-                            } else {
-                                R.string.sync_retry_waiting
+                    if (!fileTransferWifiBlocked) {
+                        val waitingPeers=store.mappings().filter { LanMappingTargets.isCurrent(it) && it.optBoolean("enabled",true) }
+                            .map(::mappingPeer).distinct().filter { LanPeerSettings.isPeerInBackoff(store.connection(it), nowMs) }
+                        if(waitingPeers.isNotEmpty()) {
+                            peerFailures=true
+                            for(peer in waitingPeers.filterNot { it in failedPeers }) {
+                                val peerObj = store.connection(peer)
+                                val connected = store.liveRoutes.value[peer] is LanConnectionRoute.Connected
+                                val retryRes = if (connected || peerObj.optJSONObject("schedule")?.optString("lastError") == "file_pending") {
+                                    R.string.sync_retry_waiting_connected
+                                } else {
+                                    R.string.sync_retry_waiting
+                                }
+                                problems += peerObj.optString("name", peer.take(8)) + ": " + context.getString(retryRes)
                             }
-                            problems += peerObj.optString("name", peer.take(8)) + ": " + context.getString(retryRes)
                         }
                     }
                     store.update { it.remove("manualPeerId");if(!includeUserData)it.remove("manualPending") }
@@ -743,7 +765,12 @@ class LanSyncService @Inject constructor(
                         try { preferences.synchronize(includeUserData=false) } catch(e: CancellationException) { throw e } catch(e: Exception) { problems += if(e is LanRemoteException) problem(e) else "Personal preference delta pending: peer offline or older protocol" }
                         store.update { it.remove("manualPending");it.remove("manualPeerId") }
                     }
-                    _status.value = _status.value.copy(running=false,text=context.getString(if(problems.isEmpty() && _status.value.fileConflicts.isEmpty()) R.string.lan_done else R.string.lan_issues),done=done,total=0,problems=problems,timeDetails=timeDetails,precisionNs=precisionNs,fileDeferredCount=deferredCount)
+                    val finalText = when {
+                        problems.isNotEmpty() || _status.value.fileConflicts.isNotEmpty() -> context.getString(R.string.lan_issues)
+                        fileTransferWifiBlocked || networkPolicy.waitingForWifi -> networkPolicy.waitingMessage()
+                        else -> context.getString(R.string.lan_done)
+                    }
+                    _status.value = _status.value.copy(running=false,text=finalText,done=done,total=0,problems=problems,timeDetails=timeDetails,precisionNs=precisionNs,fileDeferredCount=deferredCount)
                 } catch (e: CancellationException) {
                     _status.value = _status.value.copy(running=false,text=stoppedText(),done=done,total=total,problems=problems,timeDetails=timeDetails,precisionNs=precisionNs)
                 } catch (e: Exception) {

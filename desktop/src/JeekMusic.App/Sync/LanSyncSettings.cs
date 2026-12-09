@@ -68,7 +68,7 @@ internal static class LanSyncSettings
         Refresh();
         var diagnostics = service.Diagnostics();
         panel.Children.Add(Note(L.T("连接采用 TLS TCP 透传。自动维护当前程序路径、实际 TCP 端口及绑定地址的 Windows 入站规则（所有网络配置文件、任意来源）；回环监听无需放行。不会修改路由、公网映射或 UPnP。")));
-        panel.Children.Add(Note(L.T("安全预算") + $": TLS/auth 5s · {LanAdmission.MaxConnections} connections / {LanAdmission.MaxUnauthenticated} unauthenticated / {LanAdmission.MaxAuthenticated} authenticated · {diagnostics["authenticationFailures"]} auth failures · {diagnostics["connectionRejected"]} rejected · {diagnostics["rateLimited"]} limited"));
+        panel.Children.Add(Note(L.T("安全预算") + $": TLS/auth {LanSyncService.HandshakeTimeoutSeconds}s · {LanAdmission.MaxConnections} connections / {LanAdmission.MaxUnauthenticated} unauthenticated / {LanAdmission.MaxAuthenticated} authenticated · {diagnostics["authenticationFailures"]} auth failures · {diagnostics["connectionRejected"]} rejected · {diagnostics["rateLimited"]} limited"));
         panel.Children.Add(Action(L.T("修复 Windows 防火墙"), async () => { await service.RepairFirewall(); Refresh(); }));
         var bind = new TextBox { Text = diagnostics["bindAddress"]!.GetValue<string>(), PlaceholderText = "IPv4 bind", Width = 300 };
         var listenPort = new TextBox { Text = diagnostics["configuredPort"]!.ToString(), PlaceholderText = "TCP port", Width = 300 };

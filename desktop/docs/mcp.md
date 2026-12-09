@@ -33,7 +33,7 @@
 - 跨重启持久化监控版本号（`lan-watch-state.json`），避免重启后无变更全量扫描。
 - 零空闲流量的按需 UDP 局域网自动发现（`service="jeekmusic"`，UDP 47821 + 组播 `239.255.74.75`，`ReuseAddress` 与 JeekPhoto 共存，按证书指纹前缀过滤，手机仅在缓存 IP 连接失败时探测并走严格 TLS 证书钉扎验证）。
 - 按需文件指纹与原地重命名协议扩展（`file_fingerprint`、`file_rename`，原地重命名同步迁移 `FileEditTimes`），以及映射级同步方向（`send_receive` / `send_only` / `receive_only`）。
-- `lan_sync_status` 兼容增加只读 `stSync` 字段（`stfolderCompatible`、`stignoreCompatible`、`persistentWatchRevision`、`fileRenameSupported`、`lanDiscovery`）；`lan_sync_control` 增加 `action="probe_lan_discovery"` 触发一次局域网 UDP 探测并返回结果。开发版与正式 NativeAOT 使用同一工具与 Schema。
+- `lan_sync_status` 兼容增加只读 `stSync` 字段（`stfolderCompatible`、`stignoreCompatible`、`persistentWatchRevision`、`fileRenameSupported`、`lanDiscovery`）、`idleEvictions` 与 `recentEvents`（保留最近 20 条脱敏拒绝/错误/驱逐/恢复事件并同步节流写入 `[lan]` 日志；成功鉴权连接另按每设备/来源 60 秒节流输出 `[lan] connected` 脱敏日志），`budgets` 的 TLS 握手与鉴权超时为 15 秒（`handshakeSeconds=15`、`authenticationSeconds=15`）；`lan_sync_control` 增加 `action="probe_lan_discovery"` 触发一次局域网 UDP 探测并返回结果。开发版与正式 NativeAOT 使用同一工具与 Schema。
 
 ## 曲库集合与 Windows 文件副本（P3）
 

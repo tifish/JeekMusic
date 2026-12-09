@@ -63,4 +63,18 @@ class LanProtocolTest {
         assertEquals("ordinary", matcher.match("song.wav"))
         assertNull(BackupRefs.Matcher(mapOf("root:one/A/song.wav" to "one")).match("song.wav"))
     }
+
+    @Test fun transientTlsErrorAllowsFallbackWhileCertificateMismatchIsFatal() {
+        val transientTls = javax.net.ssl.SSLHandshakeException("Connection reset during handshake")
+        assertFalse(LanProtocol.isCertificateMismatch(transientTls))
+        assertFalse(LanProtocol.isFatalConnectError(transientTls, cancelled = false))
+
+        val certMismatch = javax.net.ssl.SSLHandshakeException("Pin mismatch").apply {
+            initCause(java.security.cert.CertificateException("PC certificate changed; pair again on the PC"))
+        }
+        assertTrue(LanProtocol.isCertificateMismatch(certMismatch))
+        assertTrue(LanProtocol.isFatalConnectError(certMismatch, cancelled = false))
+        assertTrue(LanProtocol.isFatalConnectError(SyncWifiRequiredException("wifi"), cancelled = false))
+        assertTrue(LanProtocol.isFatalConnectError(transientTls, cancelled = true))
+    }
 }

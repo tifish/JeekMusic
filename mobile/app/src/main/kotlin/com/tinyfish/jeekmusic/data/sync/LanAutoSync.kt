@@ -57,8 +57,7 @@ internal class LanAutoSync(private val context: Context,private val scope: Corou
                 synchronized(lock) {
                     _state.value=_state.value.copy(wifiOnly=network.wifiOnly,waitingForWifi=network.waitingForWifi)
                     if(network.waitingForWifi) {
-                        timer?.cancel();firstHint=0
-                        _state.value=_state.value.copy(state="waiting_for_wifi")
+                        if(!_state.value.running) _state.value=_state.value.copy(state="waiting_for_wifi")
                     } else { failures=0;_state.value=_state.value.copy(backoffUntil=0) }
                 }
                 if (recoveredNetwork) service.clearConnectionBackoffForAllPeers()
@@ -109,21 +108,21 @@ internal class LanAutoSync(private val context: Context,private val scope: Corou
         }
         conflictLoop=scope.launch(Dispatchers.IO) {
             while(isActive) {
-                try { if(service.conflictCount.value>0 && eligible() && !held() && !service.networkPolicy.waitingForWifi)service.exchangeConflictStatus() }
+                try { if(service.conflictCount.value>0 && eligible() && !held() && service.networkPolicy.hasAnyNetwork)service.exchangeConflictStatus() }
                 catch(e: CancellationException) { throw e }
                 catch(_: Exception) { /* Offline/busy retains local intent; no full-library retry storm. */ }
                 delay(2000)
             }
         }
         loop=scope.launch(Dispatchers.IO) {
-            if (!service.networkPolicy.waitingForWifi) {
+            if (service.networkPolicy.hasAnyNetwork) {
                 clearOfflineBackoff(force = true)
                 service.clearConnectionBackoffForAllPeers()
             }
             hint("foreground")
             while(isActive) {
                 delay(30_000)
-                if(!eligible() || held() || service.networkPolicy.waitingForWifi)continue
+                if(!eligible() || held() || !service.networkPolicy.hasAnyNetwork)continue
                 if(System.currentTimeMillis()<_state.value.backoffUntil)continue
                 hint("periodic_check")
             }
@@ -137,7 +136,10 @@ internal class LanAutoSync(private val context: Context,private val scope: Corou
             // trigger identifies the current/last execution. A pending hint must not
             // relabel a WorkManager run (including a completed run with dirty follow-up).
             _state.value=_state.value.copy(dirty=true,cancelled=false)
-            if(service.networkPolicy.waitingForWifi) { _state.value=_state.value.copy(state="waiting_for_wifi");return }
+            if(!service.networkPolicy.hasAnyNetwork) {
+                if(service.networkPolicy.waitingForWifi) _state.value=_state.value.copy(state="waiting_for_wifi")
+                return
+            }
             if(_state.value.running)return
             if(!foreground && !manual)return // WorkManager owns background execution, no wakeup loop.
             val now=System.currentTimeMillis();if(firstHint==0L)firstHint=now
@@ -152,7 +154,7 @@ internal class LanAutoSync(private val context: Context,private val scope: Corou
                         else {
                             synchronized(lock) { _state.value=_state.value.copy(state="checking",dirty=false) }
                             val started=service.checkScheduled(reason)
-                            if(!started)synchronized(lock) { _state.value=_state.value.copy(state="idle") }
+                            if(!started)synchronized(lock) { _state.value=_state.value.copy(state=if(service.networkPolicy.waitingForWifi) "waiting_for_wifi" else "idle") }
                         }
                     } catch(e: CancellationException) { throw e }
                     catch(_: Exception) { failed("offline_or_unavailable") }
@@ -219,13 +221,14 @@ internal class LanAutoSync(private val context: Context,private val scope: Corou
     } }
     fun resume() { service.store.update { it.put("autoCancelled",false) };synchronized(lock) { failures=0;_state.value=_state.value.copy(backoffUntil=0) };configure() }
     suspend fun background(): Boolean {
-        if(!service.networkPolicy.hasSyncNetwork)return true
+        if(!service.networkPolicy.hasAnyNetwork)return true
         if(!eligible() || held())return true
         if(System.currentTimeMillis()<_state.value.backoffUntil)return true
         if(service.isSyncRunning())return true
-        try { service.checkScheduled("workmanager_fallback") }
+        val started = try { service.checkScheduled("workmanager_fallback") }
         catch(e: CancellationException) { throw e }
         catch(_: Exception) { failed("offline_or_unavailable");return false }
+        if (!started) return true
         return try {
             withTimeout(8*60_000L) {
                 service.awaitSync()

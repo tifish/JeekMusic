@@ -109,7 +109,7 @@ fun LanSyncSettings(lan: LanSyncService) {
         delay(waitMs)
         clockTick++
     }
-    LaunchedEffect(selectedPeer, network.wifiConnected, network.blockedWifiSsid, localNetworkGranted, resumeCount) {
+    LaunchedEffect(selectedPeer, network.wifiOnly, network.wifiConnected, network.blockedWifiSsid, localNetworkGranted, resumeCount) {
         if (selectedPeer.isNotEmpty()) {
             lan.probeConnection(selectedPeer, showChecking = liveRoutes[selectedPeer] == null)
         }

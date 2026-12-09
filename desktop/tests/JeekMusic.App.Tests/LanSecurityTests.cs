@@ -259,4 +259,10 @@ public sealed class LanSecurityTests
         await Assert.ThrowsAsync<EndOfStreamException>(() =>
             LanSyncService.ReadFrameOrEof(new MemoryStream(new byte[] { 0x00, 0x00 }), CancellationToken.None, 4096, true));
     }
+
+    [Fact]
+    public void HandshakeTimeoutAllowsCellularAndProxiedRoundTrips()
+    {
+        Assert.Equal(15, LanSyncService.HandshakeTimeoutSeconds);
+    }
 }

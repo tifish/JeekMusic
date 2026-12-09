@@ -68,7 +68,6 @@ fun LanSyncSettings(lan: LanSyncService) {
     val revision by lan.revision.collectAsStateWithLifecycle()
     val storeRevision by lan.store.revision.collectAsStateWithLifecycle()
     val liveRoutes by lan.liveRoutes.collectAsStateWithLifecycle()
-    val group by lan.groups.status.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val resources = LocalResources.current
@@ -129,7 +128,6 @@ fun LanSyncSettings(lan: LanSyncService) {
     var editing by remember { mutableStateOf<JSONObject?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
-    LaunchedEffect(revision) { lan.groups.refresh() }
     var forget by remember { mutableStateOf<JSONObject?>(null) }
     var forgetPeer by remember { mutableStateOf<JSONObject?>(null) }
     var details by rememberSaveable { mutableStateOf(false) }
@@ -224,14 +222,6 @@ fun LanSyncSettings(lan: LanSyncService) {
                 enabled = !busy && !status.running,
                 modifier = Modifier.testTag("sync_peer_forget"),
                 onClick = { forgetPeer = connection },
-            )
-            SwitchRow(
-                title = stringResource(R.string.sync_mesh_enabled),
-                summary = stringResource(R.string.sync_mesh_help),
-                checked = !group.optBoolean("paused"),
-                enabled = !busy,
-                modifier = Modifier.testTag("sync_mesh_enabled"),
-                onChange = { value -> scope.launch { lan.groups.pause(!value) } },
             )
             SettingItem(
                 stringResource(R.string.sync_mesh_now),

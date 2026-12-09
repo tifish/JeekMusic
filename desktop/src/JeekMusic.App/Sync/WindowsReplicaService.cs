@@ -188,7 +188,7 @@ public sealed partial class WindowsReplicaService
 
     async Task Tick()
     {
-        if (lifetime.IsCancellationRequested || app.GroupSync.Paused) return;
+        if (lifetime.IsCancellationRequested) return;
         var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var mappings = store.Page("mapping")
             .Where(r => r.Value["paused"]?.GetValue<bool>() != true
@@ -219,7 +219,6 @@ public sealed partial class WindowsReplicaService
                 store.Put("mapping", mappingId, mapping);
             }
             lock (controlGate) running[mappingId] = linked;
-            if (app.GroupSync.Paused) throw new LanFileDeferred("sync_paused");
             await Task.Run(() => Round(mapping, linked.Token), linked.Token).ConfigureAwait(false);
             Update(mappingId, row =>
             {

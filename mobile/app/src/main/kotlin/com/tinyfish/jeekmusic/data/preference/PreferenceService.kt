@@ -118,7 +118,6 @@ class PreferenceService @Inject constructor(@param:ApplicationContext private va
     suspend fun delete() { store.clearLearning(); tags.recomputeAll(); notifyChanged() }
     fun export()=JSONObject().put("protocol",PreferenceStore.VERSION).put("resetBoundary",JSONArray(store.resetBoundary)).put("generation",store.generation).put("events",JSONArray(store.read(profile(),evaluation=true))).toString()
     suspend fun synchronize(includeUserData: Boolean=true,captureFeedback: Boolean=true,fetchResults: Boolean=true)=withContext(Dispatchers.IO) { syncGate.withLock {
-        if(userData.groupStatus().optBoolean("paused"))return@withLock
         if(captureFeedback)feedback.capture()
         syncState.value="syncing"
         try {
@@ -149,7 +148,6 @@ class PreferenceService @Inject constructor(@param:ApplicationContext private va
 
     suspend fun synchronizePeer(peerId: String, includeUserData: Boolean = false, captureFeedback: Boolean = false, fetchResults: Boolean = false) = withContext(Dispatchers.IO) {
         syncGate.withLock {
-            if (userData.groupStatus().optBoolean("paused")) return@withLock
             if (captureFeedback) feedback.capture()
             try {
                 synchronizeConnection(lan.connection(peerId), includeUserData)

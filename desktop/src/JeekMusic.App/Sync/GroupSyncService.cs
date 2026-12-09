@@ -23,14 +23,13 @@ public sealed partial class GroupSyncService
     SyncFeature? feature;
     DispatcherTimer? timer;
     JsonObject info = new();
-    volatile bool active, paused;
+    volatile bool active;
     string lastError = "";
     long lastSuccess;
     int projectedLibraryVersion = -1;
 
     public bool Active => active;
     public bool Coordinator => true; // Every peer is equal in the mesh.
-    public bool Paused => paused;
     public string LocalDeviceId => feature?.DeviceId ?? "";
     public event Action? Changed;
 
@@ -64,7 +63,7 @@ public sealed partial class GroupSyncService
         timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
         timer.Tick += async (_, _) => await Synchronize(waitIfBusy: false);
         timer.Start();
-        if (peers.SyncEnabledPeerIds().Count > 0 && !paused)
+        if (peers.SyncEnabledPeerIds().Count > 0)
             _ = Task.Run(() => Synchronize(waitIfBusy: false));
     }
 
@@ -95,18 +94,6 @@ public sealed partial class GroupSyncService
         {
             active = mesh.Active;
             info = active ? mesh.Info() : new JsonObject();
-            paused = app.Db.GetValue("group_paused") == "1";
-        }
-    }
-
-    // Called while LAN authorization is locked. Never acquire the database gate here.
-    internal void RequireGroupAccess(string actor, string? operation)
-    {
-        if (operation == "capabilities") return;
-        if (paused && (operation?.StartsWith("mesh_", StringComparison.Ordinal) == true
-            || operation is "preference_delta" or "file_open" or "file_delta_commit" or "file_begin" or "file_chunk" or "file_finish" or "file_delete" or "file_ack" or "file_reuse_audio" or "preference_training_start"))
-        {
-            throw new GroupSyncException("sync_paused");
         }
     }
 
@@ -122,7 +109,6 @@ public sealed partial class GroupSyncService
             result["mode"] = "mesh";
             result["joined"] = active;
             result["meshId"] = meshId;
-            result["paused"] = paused;
             result["lastError"] = lastError;
             result["lastSuccess"] = lastSuccess;
             result["peerCount"] = peerList.Count;
@@ -214,13 +200,6 @@ public sealed partial class GroupSyncService
         if (feature is null) return;
         Frame(() => true);
     }
-
-    public JsonObject Pause(bool value) => Frame(() =>
-    {
-        app.Db.SetValue("group_paused", value ? "1" : "0");
-        if (value) runningNetwork?.Cancel();
-        return new JsonObject { ["paused"] = value };
-    }, captureLocal: false, applyPending: false);
 
     internal JsonObject BuildSelfDirectoryEntry()
     {
@@ -380,7 +359,7 @@ public sealed partial class GroupSyncService
     {
         peers.SetSyncEnabled(peerId, enabled);
         NotifyChanged();
-        if (enabled && !paused) _ = Task.Run(() => Synchronize(peerId, waitIfBusy: false));
+        if (enabled) _ = Task.Run(() => Synchronize(peerId, waitIfBusy: false));
         return peers.List().OfType<JsonObject>().Single(p => S(p["peerId"]) == peerId).DeepClone().AsObject();
     }
 
@@ -441,7 +420,7 @@ public sealed partial class GroupSyncService
         NotifyChanged();
 
         // Kick off an immediate peer sync (gossip + personal data + roots discovery).
-        if (!paused) _ = Task.Run(() => Synchronize(peerId, waitIfBusy: false));
+        _ = Task.Run(() => Synchronize(peerId, waitIfBusy: false));
         return new JsonObject
         {
             ["peerId"] = peerId,
@@ -509,7 +488,7 @@ public sealed partial class GroupSyncService
 
     public async Task<JsonObject> Synchronize(string? onlyPeerId = null, CancellationToken cancellation = default, bool waitIfBusy = true)
     {
-        if (feature is null || paused) return Status();
+        if (feature is null) return Status();
         EnsureMeshInitialized();
         var targets = onlyPeerId is not null
             ? new[] { onlyPeerId }

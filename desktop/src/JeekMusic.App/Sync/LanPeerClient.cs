@@ -253,7 +253,7 @@ internal sealed class LanPeerClient(JsonObject connection, MeshClientAuth? meshA
             {
                 "pair" => 4096,
                 "state" => 32_000_000,
-                "preference_delta" or "group_push" or "mesh_push" => 4_000_000,
+                "preference_delta" or "mesh_push" => 4_000_000,
                 "mesh_gossip" => 512 * 1024,
                 "file_chunk" => 512 * 1024,
                 _ => 64 * 1024,

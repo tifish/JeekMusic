@@ -35,16 +35,9 @@ class GroupSyncService @Inject constructor(
 
     fun cancel() { transport?.cancel() }
 
-    suspend fun pause(value: Boolean) {
-        sync.pauseGroup(value)
-        if (value) cancel()
-        refresh()
-    }
-
     /** Captures local library mutations BEFORE opening the network socket to avoid idle read timeouts. */
     internal suspend fun prepareLocal() = gate.withLock {
-        val local = refresh()
-        if (local.optBoolean("paused")) return@withLock
+        refresh()
         sync.meshFrame { true }
     }
 
@@ -54,8 +47,7 @@ class GroupSyncService @Inject constructor(
         capabilities: JSONObject,
         alreadyCaptured: Boolean = false,
     ) = gate.withLock {
-        val local = refresh()
-        if (local.optBoolean("paused")) return@withLock
+        refresh()
         transport = client
         try {
             if (!alreadyCaptured) sync.meshFrame { true }

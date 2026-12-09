@@ -5,6 +5,17 @@ import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.UUID
 
+data class GroupRow(val key: String, val value: String, val cursor: Long)
+
+interface GroupRows {
+    fun read(kind: String, key: String): String?
+    fun put(kind: String, key: String, value: String, cursor: Long = 0)
+    fun delete(kind: String, key: String)
+    fun page(kind: String, after: Long, through: Long, limit: Int = 200): List<GroupRow>
+    fun scan(kind: String, afterKey: String = "", limit: Int = 200): List<GroupRow>
+    fun count(kind: String): Long
+}
+
 /**
  * Peer-to-peer CRDT register replica for Syncthing-style mesh synchronization.
  * Mirrors desktop MeshJournal: no sync groups, no coordinator, no generation resets.

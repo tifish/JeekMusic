@@ -14,7 +14,7 @@ class LanProtocolTest {
         assertEquals(800L, LanProtocol.busyRetryDelayMs("app_apk_read", 0))
         assertEquals(1_600L, LanProtocol.busyRetryDelayMs("app_apk_read", 1))
         assertEquals(800L, LanProtocol.busyRetryDelayMs("app_release", 0))
-        assertEquals(500L, LanProtocol.busyRetryDelayMs("group_pull", 0))
+        assertEquals(500L, LanProtocol.busyRetryDelayMs("mesh_pull", 0))
         assertEquals(1_500L, LanProtocol.busyRetryDelayMs("read", 0))
     }
     @Test fun pairedCapabilitiesRejectOldRestrictedServersRatherThanSilentlySkipSync() {

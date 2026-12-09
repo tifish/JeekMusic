@@ -122,12 +122,23 @@ public sealed class MeshJournalTests
     public void MigratesLegacyGroupRegistersWithoutFalsifyingTimestamps()
     {
         var rows = new MemoryRows();
-        var legacy = new GroupJournal(rows, () => 5000);
-        legacy.Create("oldgroup1", "pc-a", "inc-legacy");
-        legacy.Capture(new Dictionary<string, GroupSeed>
+        rows.Put("meta", "active", new JsonObject
         {
-            ["offset:collection:c1/song.flac"] = new("42", 1234),
-        });
+            ["groupId"] = "oldgroup1",
+            ["incarnation"] = "inc-legacy",
+            ["nextOrigin"] = 1,
+            ["clockMs"] = 1234,
+            ["clockCounter"] = 0,
+            ["seeded"] = true,
+        }.ToJsonString());
+        var legacyMutation = new GroupMutation(
+            "oldgroup1",
+            1,
+            "offset:collection:c1/song.flac",
+            new GroupVersion(new GroupClock(1234, 0), "pc-a", "inc-legacy", 1),
+            "42");
+        rows.Put("register:oldgroup1", legacyMutation.Key, GroupSyncContract.WriteMutation(legacyMutation).ToJsonString(), 1);
+        rows.Put("projection:oldgroup1", legacyMutation.Key, new JsonObject { ["payload"] = "42" }.ToJsonString());
 
         var mesh = new MeshJournal(rows, () => 9999);
         mesh.EnsureInitialized("pc-a");

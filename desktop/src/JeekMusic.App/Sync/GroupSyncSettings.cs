@@ -42,13 +42,11 @@ internal static class GroupSyncSettings
         void Refresh()
         {
             var state = service.Status();
-            var paused = state["paused"]?.GetValue<bool>() == true;
             var totalPeers = state["peerCount"]?.GetValue<int>() ?? 0;
             var enabledPeers = state["syncEnabledPeerCount"]?.GetValue<int>() ?? 0;
             var registers = state["registers"]?.GetValue<long>() ?? 0;
             var err = S(state["lastError"]);
             status.Text =
-                $"{L.T("状态")}: {(paused ? L.T("已暂停") : L.T("已启用"))} · " +
                 $"{L.T("网络设备")}: {totalPeers}（{L.T("已开启同步")} {enabledPeers}） · " +
                 $"{L.T("同步数据项")}: {registers}" +
                 (err.Length > 0 ? $" · {err}" : "");
@@ -69,12 +67,9 @@ internal static class GroupSyncSettings
             }
         }
 
-        var pausedNow = service.Paused;
         var syncAllBtn = Action(L.T("立即同步已开启设备"), async () => await Run(async () => { await service.Synchronize(); }));
         AutomationProperties.SetAutomationId(syncAllBtn, "mesh-sync-now");
-        var pauseBtn = Action(pausedNow ? L.T("恢复网络同步") : L.T("暂停网络同步"), async () => await Run(() => Task.Run(() => service.Pause(!service.Paused))));
-        AutomationProperties.SetAutomationId(pauseBtn, "mesh-sync-pause");
-        panel.Children.Add(Row(syncAllBtn, pauseBtn));
+        panel.Children.Add(syncAllBtn);
 
         var invitation = new TextBox { PasswordChar = '●', PlaceholderText = L.T("粘贴另一台 PC 的一次性配对邀请"), MinWidth = 320 };
         AutomationProperties.SetAutomationId(invitation, "mesh-pair-invitation");

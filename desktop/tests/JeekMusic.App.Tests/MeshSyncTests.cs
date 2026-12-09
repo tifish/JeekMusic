@@ -99,7 +99,8 @@ public sealed class MeshSyncTests
         var catalog = McpTools.BuildCatalog();
         var mesh = Assert.Single(catalog, t => t!["name"]!.GetValue<string>() == "sync_mesh")!;
         Assert.False(mesh["inputSchema"]!["additionalProperties"]!.GetValue<bool>());
-        Assert.Equal(new[] { "status", "sync", "pause", "resume" }, mesh["inputSchema"]!["properties"]!["action"]!["enum"]!.AsArray().Select(v => v!.GetValue<string>()));
+        Assert.Equal(new[] { "status", "sync" }, mesh["inputSchema"]!["properties"]!["action"]!["enum"]!.AsArray().Select(v => v!.GetValue<string>()));
+        Assert.DoesNotContain(catalog, t => t!["name"]!.GetValue<string>() == "sync_groups");
 
         var peers = Assert.Single(catalog, t => t!["name"]!.GetValue<string>() == "sync_peers")!;
         var peerActions = peers["inputSchema"]!["properties"]!["action"]!["enum"]!.AsArray().Select(v => v!.GetValue<string>()).ToArray();

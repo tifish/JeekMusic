@@ -394,7 +394,6 @@ public sealed partial class LanSyncService : IDisposable
     }
     void RequireOperation(string device, string? operation)
     {
-        _app.GroupSync.RequireGroupAccess(device,operation);
         if (operation is "capabilities" or "app_release" or "app_apk_read") return;
         if(operation?.StartsWith("file_",StringComparison.Ordinal)==true) {
             Require(device,"readMusic");
@@ -402,7 +401,7 @@ public sealed partial class LanSyncService : IDisposable
             if(operation=="file_delete") { Require(device,"writeFiles");Require(device,"deleteFiles"); }
             return;
         }
-        if (operation is "state" or "preference_delta" || operation?.StartsWith("group_",StringComparison.Ordinal)==true || operation?.StartsWith("mesh_",StringComparison.Ordinal)==true) Require(device, "writeSync");
+        if (operation is "state" or "preference_delta" || operation?.StartsWith("mesh_",StringComparison.Ordinal)==true) Require(device, "writeSync");
         else if (operation is "preference_training" or "preference_results")
         {
             Require(device, "readMusic");
@@ -893,7 +892,7 @@ public sealed partial class LanSyncService : IDisposable
                         Rate(auth.Device, kind);
                         stage = "dispatch";
                         using var dispatchDeadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-                        dispatchDeadline.CancelAfter(TimeSpan.FromSeconds(kind == "plan" && !modern ? 90 : kind?.StartsWith("group_", StringComparison.Ordinal) == true ? 60 : 30));
+                        dispatchDeadline.CancelAfter(TimeSpan.FromSeconds(kind == "plan" && !modern ? 90 : 30));
                         var response = await Dispatch(a, dispatchDeadline.Token, modern);
                         lifetime.Token.ThrowIfCancellationRequested();
                         stage = "write_response";
@@ -1115,7 +1114,7 @@ public sealed partial class LanSyncService : IDisposable
                 if (file["format"]?.GetValue<int>() != 2 || file["device"]?["id"]?.GetValue<string>() != device) throw new UnauthorizedAccessException();
                 if (SyncMerge.ParseFile(file.ToJsonString()) is null) throw new ArgumentException("Invalid sync state");
                 if (!(admitted=await _work.WaitAsync(WorkAdmissionWait, cancel))) throw Busy();
-                return await Dispatcher.UIThread.InvokeAsync(() => { lock (_gate) { cancel.ThrowIfCancellationRequested(); Authenticate(a); Require(device, "writeSync"); return Merge?.LanExchange(file, a["features"] as JsonObject, a["includeFeatures"]?.GetValue<bool>()??true, cancel, commit => { lock (_gate) { cancel.ThrowIfCancellationRequested(); Authenticate(a); Require(device, "writeSync"); _app.GroupSync.RequireGroupAccess(device,"state"); commit(); } }) ?? throw new IOException("Sync merge not ready"); } });
+                return await Dispatcher.UIThread.InvokeAsync(() => { lock (_gate) { cancel.ThrowIfCancellationRequested(); Authenticate(a); Require(device, "writeSync"); return Merge?.LanExchange(file, a["features"] as JsonObject, a["includeFeatures"]?.GetValue<bool>()??true, cancel, commit => { lock (_gate) { cancel.ThrowIfCancellationRequested(); Authenticate(a); Require(device, "writeSync"); commit(); } }) ?? throw new IOException("Sync merge not ready"); } });
             } catch(Exception ex) { MetadataFailed(device,ex);throw; }
             finally { if(admitted) _work.Release(); }
         }
@@ -1136,7 +1135,6 @@ public sealed partial class LanSyncService : IDisposable
                 {
                     cancel.ThrowIfCancellationRequested(); Authenticate(a); Require(device, "manageLearning");
                     if (action == "cancel") { training.CancelOwned("lan:" + device); return training.LearningStatus(); }
-                    _app.GroupSync.RequireGroupAccess(device, "preference_training_start");
                     var r = _rates.GetValueOrDefault(device); var now = DateTime.UtcNow;
                     if ((now - r.Learn).TotalMinutes < 1) throw Busy();
                     r.Learn = now; _rates[device] = r;

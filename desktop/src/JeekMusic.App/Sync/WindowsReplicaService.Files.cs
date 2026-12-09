@@ -161,7 +161,7 @@ public sealed partial class WindowsReplicaService
         var pin=LanFileMutation.PinRoot(root,S(mapping["nativeIdentity"]));using var handle=pin.Handle;
         lock(controlGate)
         {
-            if(Mapping(S(mapping["mappingId"]))["paused"]?.GetValue<bool>()==true || app.GroupSync.Paused || !app.GroupSync.IsPeerSyncEnabled(S(mapping["peerId"])))throw new LanFileDeferred("paused");
+            if(Mapping(S(mapping["mappingId"]))["paused"]?.GetValue<bool>()==true || !app.GroupSync.IsPeerSyncEnabled(S(mapping["peerId"])))throw new LanFileDeferred("paused");
             lock(Online.TagWriteCommit.Gate)
             {
                 token.ThrowIfCancellationRequested();if(app.Player.IsPathInUse(Path.Combine(root,path.Replace('/',Path.DirectorySeparatorChar))))throw new LanFileDeferred("playing_file");action();

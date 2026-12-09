@@ -14,7 +14,7 @@ public sealed record GroupReference(string CollectionId, string Path, int? CueTr
 public sealed record GroupMutation(string GroupId, long Generation, string Key, GroupVersion Version, string? Payload);
 
 /// <summary>
-/// Shared group contract primitives. Clock/sequence persistence and receipts belong to GroupJournal/GroupReplica;
+/// Shared mesh contract primitives. Clock/sequence persistence belongs to MeshJournal/MeshReplica;
 /// authenticated client services own transport and business projection. Legacy format 2 is a separate adapter.
 /// </summary>
 public static class GroupSyncContract

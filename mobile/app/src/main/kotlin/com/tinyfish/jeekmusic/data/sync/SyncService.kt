@@ -424,10 +424,6 @@ class SyncService @Inject constructor(
         ensureLoaded()
         (if (meshReplica.active) meshReplica.info().put("joined", true) else JSONObject().put("joined", false))
             .put("mode", "mesh")
-            .put("paused", metadata.optBoolean("group_paused"))
-    } }
-    suspend fun pauseGroup(value: Boolean) = withContext(Dispatchers.IO) { mutex.withLock {
-        ensureLoaded(); metadata.put("group_paused", value); saveJournal()
     } }
     private fun canonicalMeshReference(value: String): String {
         val mappings = lan.mappings().filter { LanMappingTargets.isCurrent(it) }

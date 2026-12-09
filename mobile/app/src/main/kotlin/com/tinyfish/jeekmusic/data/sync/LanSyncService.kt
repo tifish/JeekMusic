@@ -174,10 +174,8 @@ class LanSyncService @Inject constructor(
             LanMappingTargets.isCurrent(it) && it.optBoolean("enabled", true) && peerReady(mappingPeer(it)) && (target.isEmpty() || mappingPeer(it)==target) && groupMappingReady(it)
         }
     }
-    private fun groupMappingReady(mapping: JSONObject): Boolean {
-        if (groups.status.value.optBoolean("paused")) return false
-        return store.isPeerSyncEnabled(mappingPeer(mapping))
-    }
+    private fun groupMappingReady(mapping: JSONObject): Boolean =
+        store.isPeerSyncEnabled(mappingPeer(mapping))
     private val fileSynchronizer by lazy { LanFileSynchronizer(context,fileDatabase,playing,localFileIndex) }
     private val automation by lazy { LanAutoSync(context,scope,this) }
     val schedule get()=automation.state
@@ -449,8 +447,7 @@ class LanSyncService @Inject constructor(
     ).also { if (tracked) transport = it }
 
     private suspend fun exchangeUserData(includeFeatures: Boolean, targetPeerId: String = "") {
-        val meshState = groups.refresh()
-        if (meshState.optBoolean("paused")) return
+        groups.refresh()
         val targets = store.syncEnabledPeers()
             .map { it.getString("peerId") }
             .filter { targetPeerId.isEmpty() || it == targetPeerId }

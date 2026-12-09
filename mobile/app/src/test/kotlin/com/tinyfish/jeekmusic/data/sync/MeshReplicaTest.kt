@@ -1,5 +1,7 @@
 package com.tinyfish.jeekmusic.data.sync
 
+import com.tinyfish.jeekmusic.SharedCases
+import com.tinyfish.jeekmusic.objects
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -49,9 +51,27 @@ class MeshReplicaTest {
     fun triangleMeshConvergesQuietlyAndMigratesLegacyGroup() {
         var clock = 1000L
         val rowsA = MemoryRows()
-        val legacy = GroupReplica(rowsA) { 4000L }
-        legacy.join(JSONObject().put("groupId", "legacy1").put("generation", 1).put("coordinatorDeviceId", "pc-a"), "phone-a", "inc-a", "peer-a")
-        legacy.capture(mapOf("offset:collection:c1/s.flac" to GroupSeed("15", 777)))
+        rowsA.put(
+            "meta",
+            "active",
+            JSONObject()
+                .put("groupId", "legacy1")
+                .put("incarnation", "inc-a")
+                .put("nextOrigin", 1)
+                .put("clockMs", 777)
+                .put("clockCounter", 0)
+                .put("seeded", true)
+                .toString(),
+        )
+        val legacyMutation = GroupMutation(
+            "legacy1",
+            1,
+            "offset:collection:c1/s.flac",
+            GroupVersion(GroupClock(777, 0), "phone-a", "inc-a", 1),
+            "15",
+        )
+        rowsA.put("register:legacy1", legacyMutation.key, GroupSyncContract.writeMutation(legacyMutation).toString(), 1)
+        rowsA.put("projection:legacy1", legacyMutation.key, JSONObject().put("payload", "15").toString())
 
         val a = MeshReplica(rowsA) { clock += 10; clock }
         val b = MeshReplica(MemoryRows()) { clock += 10; clock }
@@ -80,5 +100,91 @@ class MeshReplicaTest {
             .single { it.key == "offset:collection:c1/s.flac" }
         assertEquals(777L, offsetMutation.version.clock.physicalMs)
         assertEquals("15", offsetMutation.payload)
+    }
+
+    @Test
+    fun bindingCopiesHistoryWithoutMakingItANewEditOrDeletingItsSource() {
+        val rows = MemoryRows()
+        val replica = MeshReplica(rows) { 9000L }
+        replica.ensureInitialized("phone-a", "inc-a")
+        val source = GroupUserData.tupleKey("tag", "device:phone-a/local:song", "MOOD")
+        val target = GroupUserData.tupleKey("tag", "collection:shared/song.flac", "MOOD")
+        replica.capture(mapOf(source to GroupSeed("\"SPORT\"", 10), target to GroupSeed("\"NON_SPORT\"", 30)))
+        val actual = mapOf(target to GroupSeed("\"SPORT\"", 10))
+        replica.rebindReferences({ if (it == "device:phone-a/local:song") "collection:shared/song.flac" else it }, actual)
+        replica.capture(actual)
+        assertEquals("\"NON_SPORT\"", replica.pendingApply().single { it.key == target }.payload)
+        assertNotNull(rows.read("register:mesh", source))
+        assertNull(rows.read("projection:mesh", source))
+    }
+
+    @Test
+    fun sharedBusinessIngressAndFingerprintsMatchCrossPlatformVectors() {
+        val business = SharedCases.load("sync-group-business.json")
+        for (row in business.getJSONArray("invalid").objects()) {
+            val mutation = GroupMutation(MeshReplica.MESH_GROUP_ID, 1, row.getString("key"), GroupVersion(GroupClock(1, 0), "pc-a", "inc-a", 1), row.getString("payload"))
+            assertThrows(Exception::class.java) { GroupUserData.materialize(listOf(mutation), 2) }
+        }
+        val seeds = GroupUserData.flatten(business.getJSONObject("cacheState"))
+        assertEquals(3, seeds.size)
+        val mutations = seeds.entries.mapIndexed { index, entry ->
+            GroupMutation(MeshReplica.MESH_GROUP_ID, 1, entry.key, GroupVersion(GroupClock(entry.value.editedAtMs, 0), "pc-a", "inc-a", index + 1L), entry.value.payload)
+        }
+        val actual = GroupUserData.flatten(GroupUserData.materialize(mutations, 500))
+        assertEquals(seeds.mapValues { it.value.payload }, actual.mapValues { it.value.payload })
+        assertTrue(seeds.keys.none(GroupUserData::deletesWhenMissing))
+
+        val transcript = SharedCases.load("sync-group-transcript.json")
+        for (row in transcript.getJSONArray("fingerprints").objects()) {
+            assertEquals(row.getString("expected"), MeshReplica.fingerprint(GroupSyncContract.readMutation(row.getJSONObject("mutation"))))
+        }
+    }
+
+    @Test
+    fun canonicalValuesUseUtf16TupleLengthsAndExcludeLegacyTimestamps() {
+        val reference = "collection:music/曲目🎵.flac"
+        val state = JSONObject("""{"playlists":[{"uid":"list-a","name":"<test>/曲目🎵","items":[],"updated_at":1}],"tag_overrides":{}}""")
+        state.getJSONObject("tag_overrides").put(reference, JSONObject().put("MOOD", JSONObject().put("value", "SPORT").put("updated_at", 1)))
+        val seeds = GroupUserData.flatten(state)
+        assertTrue(seeds.containsKey(GroupUserData.tupleKey("tag", reference, "MOOD")))
+        assertFalse(seeds.getValue("playlist:list-a").payload!!.contains("updated_at"))
+        val mutations = seeds.entries.mapIndexed { index, entry ->
+            GroupMutation(MeshReplica.MESH_GROUP_ID, 1, entry.key, GroupVersion(GroupClock(1, 0), "pc-a", "inc-a", index + 1L), entry.value.payload)
+        }
+        val restored = GroupUserData.flatten(GroupUserData.materialize(mutations, 200))
+        assertEquals(seeds.mapValues { it.value.payload }, restored.mapValues { it.value.payload })
+    }
+
+    @Test
+    fun unchangedCaptureUsesSingleScanWithoutPerKeyProjectionReads() {
+        var projectionReads = 0
+        val rows = object : GroupRows {
+            private val backing = MemoryRows()
+            override fun read(kind: String, key: String): String? {
+                if (kind.startsWith("projection:")) projectionReads++
+                return backing.read(kind, key)
+            }
+            override fun put(kind: String, key: String, value: String, cursor: Long) = backing.put(kind, key, value, cursor)
+            override fun delete(kind: String, key: String) = backing.delete(kind, key)
+            override fun page(kind: String, after: Long, through: Long, limit: Int) = backing.page(kind, after, through, limit)
+            override fun scan(kind: String, afterKey: String, limit: Int) = backing.scan(kind, afterKey, limit)
+            override fun count(kind: String) = backing.count(kind)
+        }
+        val replica = MeshReplica(rows) { 9000L }
+        replica.ensureInitialized("phone-a", "inc-a")
+        val seeds = (0 until 500).associate { i -> "offset:song-${i.toString().padStart(4, '0')}" to GroupSeed(i.toString(), i.toLong()) }.toMutableMap()
+        replica.capture(seeds)
+        assertEquals(500L, replica.info().getLong("head"))
+
+        projectionReads = 0
+        replica.capture(seeds)
+        assertEquals(0, projectionReads)
+        assertEquals(500L, replica.info().getLong("head"))
+
+        seeds["offset:song-0010"] = GroupSeed("9999", 2000L)
+        seeds.remove("offset:song-0020")
+        replica.capture(seeds)
+        assertEquals(0, projectionReads)
+        assertEquals(502L, replica.info().getLong("head"))
     }
 }

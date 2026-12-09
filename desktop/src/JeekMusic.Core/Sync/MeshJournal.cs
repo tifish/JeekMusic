@@ -5,6 +5,21 @@ using System.Text.Json.Nodes;
 
 namespace JeekMusic.Core.Sync;
 
+public sealed record GroupRow(string Key, string Value, long Cursor);
+
+/// <summary>All journal operations MUST run in the same transaction as their business projection.</summary>
+public interface IGroupRows
+{
+    string? Read(string kind, string key);
+    void Put(string kind, string key, string value, long cursor = 0);
+    void Delete(string kind, string key);
+    void DeleteThrough(string kind, long cursor);
+    void DeletePrefixThrough(string prefix, long cursor);
+    IReadOnlyList<GroupRow> Page(string kind, long after, long through, int limit = 200);
+    IReadOnlyList<GroupRow> Scan(string kind, string afterKey = "", int limit = 200);
+    long Count(string kind);
+}
+
 /// <summary>
 /// Peer-to-peer CRDT register journal for Syncthing-style mesh synchronization.
 /// No coordinator, no sync groups, no generation resets, and no append-only journal compaction:

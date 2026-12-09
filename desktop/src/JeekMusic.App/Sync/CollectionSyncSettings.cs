@@ -32,7 +32,6 @@ internal static class CollectionSyncSettings
         "unconfirmed_files" => L.T("有文件等待确认或处理冲突"),
         "local_directory_identity_changed" => L.T("目录已被替换，已停止写入。请恢复原目录或重新绑定。"),
         "local_directory_unavailable" => L.T("本机目录不可用，稍后重试。"),
-        "sync_paused" or "group_paused" => L.T("网络同步已暂停"),
         "peer_sync_disabled" => L.T("该设备的同步开关已关闭"),
         "cancelled" => L.T("同步已中断，检查点已保留"),
         _ => L.T("文件或连接暂不可用，检查点已保留，稍后重试。")

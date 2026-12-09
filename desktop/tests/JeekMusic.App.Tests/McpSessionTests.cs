@@ -88,8 +88,9 @@ public sealed class McpSessionTests
         await Ready(session, version);
         var response = await session.HandleAsync("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""");
         var tools = response!["result"]!["tools"]!.AsArray();
-        Assert.Equal(55, tools.Count);
+        Assert.Equal(54, tools.Count);
         Assert.Contains(tools, tool => tool!["name"]!.GetValue<string>() == "sync_mesh");
+        Assert.DoesNotContain(tools, tool => tool!["name"]!.GetValue<string>() == "sync_groups");
         Assert.Contains(tools, tool => tool!["name"]!.GetValue<string>() == "settings_window");
         Assert.Contains(tools, tool => tool!["name"]!.GetValue<string>() == "capture_window");
         Assert.Equal(tools.Count, tools.Select(t => t!["name"]!.GetValue<string>()).Distinct().Count());

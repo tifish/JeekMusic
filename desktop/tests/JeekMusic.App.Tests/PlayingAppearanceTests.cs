@@ -41,13 +41,20 @@ public sealed class PlayingAppearanceTests
             var cells = row.GetVisualDescendants().OfType<DataGridCell>().ToArray();
             Assert.True(cells[0].Focus(NavigationMethod.Tab));
             var title = row.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Classes.Contains("song-title"));
+            // Also sample the strongest part of the library glow behind a selected row.
+            var lower = h.Realized.Where(r => r.TranslatePoint(new Point(0, r.Bounds.Height), h.Viewport)!.Value.Y <= h.Viewport.Bounds.Height)
+                .MaxBy(r => r.TranslatePoint(default, h.Viewport)!.Value.Y)!;
+            h.Table.SelectedItems.Add(lower.DataContext!);
+            var corner = lower.TranslatePoint(new Point(h.Viewport.Bounds.Width * .9, lower.Bounds.Height - 5), h.Window)!.Value;
             foreach (var color in Enum.GetValues<ThemeColor>())
             {
                 ThemePalette.Apply(app, color);
                 foreach (var hover in new[] { false, true })
                 {
                     ((IPseudoClasses)row.Classes).Set(":pointerover", hover);
+                    ((IPseudoClasses)lower.Classes).Set(":pointerover", hover);
                     h.Pump();
+                    Assert.True(lower.IsSelected);
                     var palette = ThemePalette.For(color);
                     Assert.Equal(dark ? palette.Dark : palette.Light, BrushColor(Background(row).Fill));
                     using var frame = h.Window.CaptureRenderedFrame();
@@ -56,6 +63,10 @@ public sealed class PlayingAppearanceTests
                     var fill = Pixel(frame, h.Window, point);
                     var ratio = Contrast(fill, BrushColor(title.Foreground));
                     Assert.True(ratio >= 4.5, $"{color}, dark={dark}, hover={hover}, fill={fill}, contrast={ratio:F2}");
+                    var cornerFill = Pixel(frame, h.Window, corner);
+                    Assert.NotEqual(fill, cornerFill);
+                    var cornerRatio = Contrast(cornerFill, BrushColor(title.Foreground));
+                    Assert.True(cornerRatio >= 4.5, $"{color}, dark={dark}, hover={hover}, corner={cornerFill}, contrast={cornerRatio:F2}");
                 }
             }
 

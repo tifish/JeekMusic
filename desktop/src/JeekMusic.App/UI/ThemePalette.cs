@@ -24,10 +24,10 @@ internal sealed record ThemePalette(ThemeColor Id, string Label, Color Light, Co
         return new(id, name, Color.Parse(light), Color.Parse(dark));
     }
 
-    static Color Mix(Color a, Color b, double amount)
+    internal static Color Mix(Color a, Color b, double amount)
     {
         byte Blend(byte x, byte y) => (byte)Math.Round(x + (y - x) * amount);
-        return Color.FromRgb(Blend(a.R, b.R), Blend(a.G, b.G), Blend(a.B, b.B));
+        return Color.FromArgb(Blend(a.A, b.A), Blend(a.R, b.R), Blend(a.G, b.G), Blend(a.B, b.B));
     }
 
     // Dynamic resources also update existing windows when the mode or palette changes.
@@ -48,10 +48,35 @@ internal sealed record ThemePalette(ThemeColor Id, string Label, Color Light, Co
         Put("OnAccentBrush", dark ? Tint("#FFFFFF", "#0B0D11", .12) : Colors.White);
         Put("AccentHoverBrush", Mix(accent, dark ? Colors.White : Colors.Black, .16));
         Put("AccentPressedBrush", Mix(accent, Colors.Black, .22));
-        Put("CanvasBrush", Tint("#FFFFFF", "#101114", .026));
-        Put("SurfacePanelBrush", Tint("#FCFCFC", "#15161A", .05));
+        var canvas = Tint("#FFFFFF", "#101114", .026);
+        var panel = Tint("#FCFCFC", "#15161A", .05);
+        var card = dark ? Tint("#FFFFFF", "#1B1C20", .06) : Colors.White;
+        Put("CanvasBrush", canvas);
+        Put("SurfacePanelBrush", panel);
         Put("NavSelectionBrush", Tint("#FFFFFF", "#14151A", .18));
-        Put("SurfaceCardBrush", dark ? Tint("#FFFFFF", "#1B1C20", .06) : Colors.White);
+        Put("SurfaceCardBrush", card);
+        // Keep the full-window washes separate from the opaque cards and dialogs.
+        resources["LibraryField"] = new LinearGradientBrush
+        {
+            StartPoint = RelativePoint.TopLeft, EndPoint = new RelativePoint(.2, 1, RelativeUnit.Relative),
+            GradientStops =
+            {
+                new GradientStop(Mix(canvas, accent, .105), 0),
+                new GradientStop(canvas, .48),
+                new GradientStop(Tint("#EFF3FB", "#131A28", .035), 1)
+            }
+        }.ToImmutable();
+        var glow = new RelativePoint(.9, 1, RelativeUnit.Relative);
+        resources["LibraryGlow"] = new RadialGradientBrush
+        {
+            Center = glow, GradientOrigin = glow,
+            RadiusX = new RelativeScalar(.76, RelativeUnit.Relative),
+            RadiusY = new RelativeScalar(.78, RelativeUnit.Relative),
+            GradientStops = { new GradientStop(Alpha(accent, 42), 0), new GradientStop(Alpha(accent, 0), 1) }
+        }.ToImmutable();
+        resources["LibraryWaves"] = RecordSleeve.Gradient(Alpha(accent, 0), Alpha(accent, 9), Alpha(accent, 30));
+        Put("LibraryPaneBrush", Alpha(panel, 142));
+        resources["PlayerField"] = RecordSleeve.Gradient(Mix(card, accent, .10), card, Mix(card, accent, .05));
         Put("SurfaceCardHoverBrush", Tint("#F6F6F7", "#222327", .085));
         Put("SurfaceInputBrush", dark ? Tint("#FFFFFF", "#222327", .07) : Colors.White);
         Put("SurfaceInputHoverBrush", dark ? Tint("#FFFFFF", "#2A2B30", .1) : Colors.White);

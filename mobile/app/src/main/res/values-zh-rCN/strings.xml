@@ -71,6 +71,10 @@
     <string name="cancel">取消</string>
     <string name="replace">替换</string>
 
+    <string name="menu_set_artist_cover">设为艺术家封面</string>
+    <string name="artist_cover_set">已更新艺术家封面</string>
+    <string name="artist_cover_unavailable">歌曲或艺术家已不可用</string>
+    <string name="artist_cover_failed">更新艺术家封面失败</string>
     <string name="artist_cover_choose">选择艺术家封面</string>
     <string name="artist_cover_missing">暂无封面</string>
     <string name="unknown_artist">未知艺术家</string>

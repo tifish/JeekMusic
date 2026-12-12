@@ -71,10 +71,10 @@ public sealed class McpTools
         Tool("get_status", "Read current playback, queue summary and library scan state. idle means no loaded audio stream and may retain a paused track/queue/position after output release. Playback commands are asynchronous; poll this tool to observe the result.", "", [], true),
         Tool("fetch_resources", "Start/status/cancel the same missing-resource batch as the song list menu. start requires kind (covers/lyrics) and scope (current_list/track_ids); track_ids additionally requires trackIds (1-1000), current_list rejects trackIds. current_list captures ALL available rows in the current filtered/source result, including virtualized rows, with the existing search 200-song cap; rejects a computing or empty list. Range is frozen before work; navigating later cannot change it. Existing local/cache resources take priority; no forced overwrite. Covers deduplicate albums and may fill missing album-member artwork using existing save policy; existing same-name .lrc files are used directly without online lookup, and when lyricsSaveLocation is Embed they are embedded into non-CUE audio files and deleted after successful write (deferred while playing; kept on write failure), while other existing local/cache lyrics are skipped. Uses current save settings (may embed/modify audio); never changes save preferences or enables online access. Online access for this kind must already be enabled. One batch across UI/MCP; rejects reentry including pending UI confirmation. Returns immediately; status reports preparing/running/cancelling/completed/cancelled/failed, captured targetSongCount and deduplicated totalUnits/processedUnits/savedUnits/failedUnits. cancel is cooperative and does not roll back completed writes. status/cancel accept only action. No playback or navigation changes.",
             "\"action\":{\"type\":\"string\",\"enum\":[\"start\",\"status\",\"cancel\"]},\"kind\":{\"type\":\"string\",\"enum\":[\"covers\",\"lyrics\"]},\"scope\":{\"type\":\"string\",\"enum\":[\"current_list\",\"track_ids\"]},\"trackIds\":" + Ids, ["action"], destructive: true, openWorld: true),
-        Tool("artist_cover", "Read or change an artist avatar using the artist list artwork. Selection and reset sync per artist through mesh artistCoverProtocol=1. Tracks require a shared collection mapping. Unmapped choices stay local. A missing shared track retains its preference until mapped and scanned. artistKey comes from search_tracks.artistKeys (empty string for unknown). status and reset accept no trackId. set requires a trackId belonging to that artist with available cover art. Returns automatic, selectedTrackId and effectiveTrackId (null when unavailable), artistCoverProtocol and waitingForTrack (a choice without a matching local artist track). Missing choices fall back to automatic artwork. No music writes or downloads.",
+        Tool("artist_cover", "Read or change an artist avatar from the artist list or a song menu. Selection and reset sync per artist through mesh artistCoverProtocol=1. Tracks require a shared collection mapping. Unmapped choices stay local. A missing shared track retains its preference until mapped and scanned. artistKey comes from search_tracks.artistKeys (empty string for unknown). status and reset require artistKey and accept no trackId. set requires a trackId with available artwork. Omit artistKey only for a single artist. For collaborations specify one of the track’s artistKeys. Returns automatic, selectedTrackId and effectiveTrackId (null when unavailable), artistCoverProtocol and waitingForTrack (a choice without a matching local artist track). Missing choices fall back to automatic artwork. No music writes or downloads.",
             """
-            "action":{"type":"string","enum":["status","set","reset"]},"artistKey":{"type":"string"},"trackId":{"type":"integer","minimum":1}
-            """, ["action", "artistKey"]),
+            "action":{"type":"string","enum":["status","set","reset"]},"artistKey":{"type":"string","description":"Required except when setting a single-artist track. Use an empty string for unknown artist."},"trackId":{"type":"integer","minimum":1,"description":"Required for set only. Uses this song's existing artwork."}
+            """, ["action"], minProperties: 2),
         Tool("search_tracks", "Search using the UI library matching and sorting services. Empty query lists all tracks. Uses saved sorting, or file modification time newest first without a preference; sort/reverse override this query only. Invalid dates stay last; equal dates keep file/CUE order. CHINESE/NON_CHINESE and ENGLISH/NON_ENGLISH filter actual vocal languages from audio or manual correction, never title text; mixed languages can match both positives. Missing/unknown/stale/instrumental results match neither positive nor negative language filters. Use singing_language for recognition/correction. Filters combine with AND; optional tags (up to six, one per dimension) use the UI tag filter; omitted/empty tags means no tag filtering and never changes saved UI preferences. Sorting precedes pagination. Returns mtimeUtcTicks, modifiedUtc (ISO UTC or null) and modifiedLocal (local display or em dash). Pages default to 50, max 200.",
             "\"tags\":" + FilterTags + ",\"query\":{\"type\":\"string\",\"maxLength\":1000},\"folderId\":{\"type\":\"integer\"},\"artistKey\":{\"type\":\"string\"},\"albumKey\":{\"type\":\"string\"},\"sort\":{\"type\":\"string\",\"enum\":[\"FileName\",\"Modified\",\"Title\",\"Artist\",\"Album\",\"Duration\",\"Format\"],\"description\":\"Optional per-query sort, same values as UI settings. Modified is file mtime newest first.\"},\"reverse\":{\"type\":\"boolean\",\"description\":\"Reverse base order; Modified becomes oldest first, unknown dates still last. Defaults to saved direction, or false when sort is supplied. Does not save a preference.\"}," + Page, [], true),
         Tool("edit_file_tags", "Write selected embedded tags in one library file (MP3, FLAC, Ogg/Opus, M4A). Excludes CUE and temporary tracks. Omit unchanged fields, use empty text or null numbers to clear. Preserves mtime. Returns refreshed track. Separate from smart tags.", """
@@ -208,15 +208,22 @@ public sealed class McpTools
         }
         if (name == "artist_cover")
         {
-            var key = Required(a, "artistKey").GetValue<string>();
             var action = Required(a, "action").GetValue<string>();
             if (action is not ("status" or "reset" or "set") || (action == "set") != a.ContainsKey("trackId"))
                 throw new ArgumentException("Only set requires trackId");
             var covers = app.CoverArt;
-            if (!app.Library.Snapshot.ArtistByKey.TryGetValue(key, out var artist))
+            long? trackId = action == "set" ? Required(a, "trackId").GetValue<long>() : null;
+            var key = a["artistKey"]?.GetValue<string>();
+            if (key is null && trackId is { } id)
+            {
+                var artists = covers.ArtistsForTrack(Track(id));
+                if (artists.Count != 1) throw new ArgumentException("Specify one artistKey from the track's artistKeys");
+                key = artists[0].NameKey;
+            }
+            if (key is null || !app.Library.Snapshot.ArtistByKey.TryGetValue(key, out var artist))
                 throw new ArgumentException("Unknown artistKey");
             if (action != "status")
-                await covers.SetArtistCoverAsync(key, action == "set" ? Required(a, "trackId").GetValue<long>() : null);
+                await covers.SetArtistCoverAsync(key, trackId);
             var choice = covers.ArtistChoice(artist);
             var selected = artist.Tracks.FirstOrDefault(t => t.TrackKey == choice);
             var effective = await covers.ArtistCoverAsync(artist);

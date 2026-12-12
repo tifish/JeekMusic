@@ -842,15 +842,16 @@ Android 语言结果显示与后台交换：新版本后台同步在文件检查
 
 ## 艺术家封面
 
-`artist_cover` 与艺术家列表的头像按钮共用封面服务。传入 `search_tracks` 返回的 `artistKeys` 中的一个值作为 `artistKey`，未知艺术家用空字符串。选择和恢复自动选择都会随同步网络的用户数据交换，不额外下载图片或修改音乐文件。
+`artist_cover` 与艺术家列表的头像按钮、歌曲菜单的“设为艺术家封面”共用封面服务。传入 `search_tracks` 返回的 `artistKeys` 中的一个值作为 `artistKey`，未知艺术家用空字符串。选择和恢复自动选择都会随同步网络的用户数据交换，不额外下载图片或修改音乐文件。
 
 - `{"action":"status","artistKey":"echo lane"}` 查询选择和当前显示的封面。
+- `{"action":"set","trackId":42}` 直接使用这首歌的封面。歌曲只有一位艺术家时可省略 `artistKey`，合唱歌曲必须指定其中一位。没有封面或艺术家不匹配时保留原选择。
 - `{"action":"set","artistKey":"echo lane","trackId":42}` 指定该艺术家名下有封面的歌曲。可用 `search_tracks` 按 `artistKey` 查询歌曲 ID。同专辑歌曲共用封面。
 - `{"action":"reset","artistKey":"echo lane"}` 恢复自动选择。只有 set 接受且必须提供正整数 `trackId`。
 
 返回 `automatic`、用户指定的 `selectedTrackId` 和实际显示的 `effectiveTrackId`。指定歌曲暂时不可用时保留偏好并尝试其他歌曲，找不到对应歌曲时相应 ID 为空。没有可用封面时界面显示首字。
 
-`artist_cover` 和 `sync_mesh` 的结果包含 `artistCoverProtocol: 1`。前者的 `waitingForTrack` 表示已指定歌曲，但当前艺术家名下还没有匹配的本地歌曲。输入参数保持不变。可调用 `sync_mesh` 的 `sync` 操作触发与启用同步的电脑交换，Android 在同步轮次中拉取和推送。
+`artist_cover` 和 `sync_mesh` 的结果包含 `artistCoverProtocol: 1`。前者的 `waitingForTrack` 表示已指定歌曲，但当前艺术家名下还没有匹配的本地歌曲。原有显式传入 `artistKey` 的调用仍然有效。可调用 `sync_mesh` 的 `sync` 操作触发与启用同步的电脑交换，Android 在同步轮次中拉取和推送。
 
 用 `sync_mesh` 的 `status` 查询本地同步存储用量。输入参数和权限保持不变。返回的 `storage` 按 SQLite 中同步表的键、类型和值的 UTF-8 字节数统计，不含索引、数据库空闲页和日志。
 

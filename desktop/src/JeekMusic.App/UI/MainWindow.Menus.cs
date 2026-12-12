@@ -36,6 +36,7 @@ public partial class MainWindow
         {
             var t = tracks[0];
             Add(L.T("查看艺术家"), () => GoToArtist(t), t.Artists.Count > 0);
+            if (rows.Count == 1 && ArtistCoverItem(t) is { } cover) menu.Items.Add(cover);
             var artists = t.Artists.Select(name => (Name: name, Key: ArtistSplitter.NameKey(name)))
                 .Where(a => a.Key.Length > 0).DistinctBy(a => a.Key).ToList();
             if (artists.Count == 1) menu.Items.Add(ArtistPinItem(artists[0].Key));

@@ -45,6 +45,9 @@ import com.tinyfish.jeekmusic.data.sync.SyncService
 import com.tinyfish.jeekmusic.playback.ArtworkVersions
 import com.tinyfish.jeekmusic.playback.MediaItemMapper
 import com.tinyfish.jeekmusic.ui.components.Artwork
+import com.tinyfish.jeekmusic.ui.navigation.MessageBus
+import com.tinyfish.jeekmusic.ui.navigation.UiMessage
+import kotlinx.coroutines.CancellationException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
@@ -72,6 +75,7 @@ internal class ArtistCoverViewModel @Inject constructor(
     private val tracks: TrackDao,
     private val sync: SyncService,
     private val covers: CoverStore,
+    private val messages: MessageBus,
 ) : ViewModel() {
     private val slots = Semaphore(4)
     private val choices = sync.artistCovers.shareIn(viewModelScope, SharingStarted.WhileSubscribed(5000), replay = 1)
@@ -92,8 +96,19 @@ internal class ArtistCoverViewModel @Inject constructor(
         }
     }
 
-    fun select(nameKey: String, track: TrackEntity?) = viewModelScope.launch {
-        sync.setArtistCover(nameKey, track?.trackKey)
+    fun select(nameKey: String, track: TrackEntity?, notify: Boolean = false) = viewModelScope.launch {
+        try {
+            when {
+                track != null && !available(track) -> messages.post(UiMessage(R.string.artist_cover_missing))
+                !sync.setArtistCover(nameKey, track) -> messages.post(UiMessage(R.string.artist_cover_unavailable))
+                notify -> messages.post(UiMessage(R.string.artist_cover_set))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w("ArtistCover", "Cannot update artist cover", e)
+            messages.post(UiMessage(R.string.artist_cover_failed))
+        }
     }
 }
 

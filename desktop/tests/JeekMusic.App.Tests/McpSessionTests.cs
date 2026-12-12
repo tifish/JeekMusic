@@ -13,6 +13,7 @@ public sealed class McpSessionTests
         Assert.Contains("waitingForTrack", tool["description"]!.GetValue<string>());
         var schema = tool["inputSchema"]!.AsObject();
         McpSession.Validate(new() { ["artistKey"] = "", ["action"] = "reset" }, schema);
+        McpSession.Validate(new() { ["action"] = "set", ["trackId"] = 1L }, schema);
         McpSession.Validate(new() { ["artistKey"] = "artist", ["action"] = "set", ["trackId"] = 1L }, schema);
         Assert.Throws<ArgumentException>(() => McpSession.Validate(new() { ["action"] = "status" }, schema));
         Assert.Throws<ArgumentException>(() => McpSession.Validate(new() { ["artistKey"] = "a", ["action"] = "set", ["path"] = "x.jpg" }, schema));

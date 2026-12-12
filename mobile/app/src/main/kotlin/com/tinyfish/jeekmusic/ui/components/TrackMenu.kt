@@ -60,7 +60,8 @@ import com.tinyfish.jeekmusic.data.db.PlaylistEntity
 import com.tinyfish.jeekmusic.data.db.SearchDao
 import com.tinyfish.jeekmusic.data.db.TrackDao
 import com.tinyfish.jeekmusic.data.db.TrackEntity
-import com.tinyfish.jeekmusic.data.db.UNKNOWN_ARTIST_KEY
+import com.tinyfish.jeekmusic.ui.artists.ArtistCoverViewModel
+import com.tinyfish.jeekmusic.ui.artists.artistName
 import com.tinyfish.jeekmusic.data.playlist.PlaylistRepository
 import com.tinyfish.jeekmusic.playback.PlayerConnection
 import com.tinyfish.jeekmusic.ui.navigation.LocalNavigator
@@ -243,12 +244,14 @@ class TrackMenuViewModel @Inject constructor(
 
     suspend fun artistsOf(track: TrackEntity): List<ArtistEntity> = searchDao.artistsOfTrack(track.id)
 
+    fun artistUnavailable() = messages.post(UiMessage(R.string.artist_cover_unavailable))
+
     suspend fun folderOf(track: TrackEntity) = folderDao.byId(track.folderId)
 }
 
 private sealed interface MenuDialog {
     data object Playlist : MenuDialog
-    data class Artists(val artists: List<ArtistEntity>) : MenuDialog
+    data class Artists(val artists: List<ArtistEntity>, val forCover: Boolean) : MenuDialog
     data object FileTags : MenuDialog
     data object Info : MenuDialog
     data object Tags : MenuDialog
@@ -281,7 +284,24 @@ fun TrackMenuHost(
     ) { content() }
 
     val current = track
+    val artistCovers: ArtistCoverViewModel = hiltViewModel()
+    fun chooseArtist(song: TrackEntity, artist: ArtistEntity, forCover: Boolean) {
+        if (forCover) artistCovers.select(artist.nameKey, song, notify = true)
+        else navigator.openArtist(artist.nameKey)
+    }
     if (current != null) {
+        fun pickArtist(forCover: Boolean) {
+            scope.launch {
+                val artists = viewModel.artistsOf(current)
+                if (viewModel.track.value != current) return@launch
+                viewModel.dismiss()
+                when (artists.size) {
+                    0 -> viewModel.artistUnavailable()
+                    1 -> chooseArtist(current, artists.single(), forCover)
+                    else -> { dialogTrack = current; dialog = MenuDialog.Artists(artists, forCover) }
+                }
+            }
+        }
         // 菜单项较多，直接完全展开，避免下面的选项被截掉
         ModalBottomSheet(
             onDismissRequest = viewModel::dismiss,
@@ -309,17 +329,8 @@ fun TrackMenuHost(
                 MenuItem(R.drawable.ic_playlist_add, R.string.menu_add_to_playlist) {
                     dialogTrack = current; dialog = MenuDialog.Playlist; viewModel.dismiss()
                 }
-                MenuItem(R.drawable.ic_person, R.string.menu_go_to_artist) {
-                    scope.launch {
-                        val artists = viewModel.artistsOf(current)
-                        viewModel.dismiss()
-                        when (artists.size) {
-                            0 -> Unit
-                            1 -> navigator.openArtist(artists.first().nameKey)
-                            else -> { dialogTrack = current; dialog = MenuDialog.Artists(artists) }
-                        }
-                    }
-                }
+                MenuItem(R.drawable.ic_person, R.string.menu_go_to_artist) { pickArtist(forCover = false) }
+                MenuItem(R.drawable.ic_image, R.string.menu_set_artist_cover) { pickArtist(forCover = true) }
                 current.albumKey?.let { key ->
                     MenuItem(R.drawable.ic_album, R.string.menu_go_to_album) { navigator.openAlbum(key); viewModel.dismiss() }
                 }
@@ -356,15 +367,15 @@ fun TrackMenuHost(
     val target = dialogTrack
     when (val d = dialog) {
         MenuDialog.Playlist -> if (target != null) AddToPlaylistDialog(viewModel, listOf(target)) { dialog = null }
-        is MenuDialog.Artists -> AlertDialog(
+        is MenuDialog.Artists -> if (target != null) AlertDialog(
             onDismissRequest = { dialog = null },
-            title = { Text(stringResource(R.string.choose_artist)) },
+            title = { Text(stringResource(if (d.forCover) R.string.menu_set_artist_cover else R.string.choose_artist)) },
             text = {
                 LazyColumn {
                     items(d.artists) { artist ->
                         Text(
-                            if (artist.nameKey == UNKNOWN_ARTIST_KEY) stringResource(R.string.unknown_artist) else artist.name,
-                            Modifier.fillMaxWidth().clickable { navigator.openArtist(artist.nameKey); dialog = null }.padding(vertical = 12.dp),
+                            artistName(artist),
+                            Modifier.fillMaxWidth().clickable { chooseArtist(target, artist, d.forCover); dialog = null }.padding(vertical = 12.dp),
                         )
                     }
                 }

@@ -38,7 +38,30 @@ public partial class MainWindow
         if (_covers is not { } covers) return;
         var selection = await ArtistCoverDialog.Show(this, artist, covers);
         if (selection is null) return;
-        try { await covers.SetArtistCoverAsync(artist.NameKey, selection.TrackId); }
+        await SaveArtistCover(artist, selection.TrackId);
+    }
+
+    internal MenuItem? ArtistCoverItem(Track track)
+    {
+        var artists = _app.CoverArt.ArtistsForTrack(track);
+        if (artists.Count == 0) return null;
+        var item = new MenuItem { Header = L.T("设为艺术家封面") };
+        foreach (var artist in artists)
+        {
+            var target = artists.Count == 1 ? item : new MenuItem { Header = artist.DisplayName };
+            target.Click += async (_, _) => await SaveArtistCover(artist, track.Id, notify: true);
+            if (target != item) item.Items.Add(target);
+        }
+        return item;
+    }
+
+    async Task SaveArtistCover(ArtistInfo artist, long? trackId, bool notify = false)
+    {
+        try
+        {
+            await _app.CoverArt.SetArtistCoverAsync(artist.NameKey, trackId);
+            if (notify) _vm.ShowToast(L.F($"已更新「{artist.DisplayName}」的封面"));
+        }
         catch (Exception ex)
         {
             Log.Warn("cover", "选择艺术家封面失败", ex);

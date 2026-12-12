@@ -10,6 +10,14 @@ public sealed partial class CoverService
 
     internal void RefreshArtistCovers() => ArtistCoverChanged?.Invoke();
 
+    internal IReadOnlyList<ArtistInfo> ArtistsForTrack(Track track)
+    {
+        var snapshot = _library.Snapshot;
+        if (!snapshot.ById.TryGetValue(track.Id, out var current) || current.TrackKey != track.TrackKey) return [];
+        return current.Artists.Select(Core.Library.ArtistSplitter.NameKey).DefaultIfEmpty("").Distinct()
+            .Select(key => snapshot.ArtistByKey.GetValueOrDefault(key)).OfType<ArtistInfo>().ToList();
+    }
+
     internal string? ArtistChoice(ArtistInfo artist)
     {
         lock (_library.Db.Gate) return _library.ArtistCovers.Read(artist.NameKey);

@@ -57,8 +57,12 @@ class SyncService @Inject constructor(
             rows.associate { it.key.removePrefix(GroupUserData.ARTIST_COVER_PREFIX) to it.value.ifEmpty { null } }
         }
 
-    internal suspend fun setArtistCover(nameKey: String, trackKey: String?) {
-        db.withTransaction { coverChoices.set(nameKey, trackKey) }
+    internal suspend fun setArtistCover(nameKey: String, track: TrackEntity?): Boolean = db.withTransaction {
+        // A scan or tag edit may have changed the artist while the selection dialog was open.
+        if (track != null && (db.trackDao().byId(track.id)?.trackKey != track.trackKey ||
+                db.searchDao().artistsOfTrack(track.id).none { it.nameKey == nameKey })) return@withTransaction false
+        coverChoices.set(nameKey, track?.trackKey)
+        true
     }
 
     private var groupLibrarySignatures: List<String>? = null

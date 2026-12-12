@@ -54,6 +54,18 @@ public sealed class ArtistListTests
     });
 
     [Fact]
+    public Task SongCoverMenuOffersArtistChoicesOnlyForCollaborations() => Run(() =>
+    {
+        using var h = new Harness(["Amber", "Amber;Beryl", ""]);
+        var tracks = h.App.Library.Snapshot.Tracks.OrderBy(t => t.FileName).ToArray();
+        Assert.Empty(h.Window.ArtistCoverItem(tracks[0])!.Items);
+        Assert.Equal(new[] { "Amber", "Beryl" },
+            h.Window.ArtistCoverItem(tracks[1])!.Items.Cast<MenuItem>().Select(i => i.Header?.ToString()));
+        Assert.True(Assert.Single(h.App.CoverArt.ArtistsForTrack(tracks[2])).IsUnknown);
+        Assert.Empty(h.Window.ArtistCoverItem(tracks[2])!.Items);
+    });
+
+    [Fact]
     public Task ArtistCoverDialogRecyclesRowsWhenScrollingBothWays() => Run(() =>
     {
         using var h = new Harness(Enumerable.Repeat("Amber", 40));
@@ -326,7 +338,7 @@ public sealed class ArtistListTests
             {
                 var file = $"{++i}.flac";
                 App.Db.ReplaceFile(tx, FolderId, "", file, [new JeekMusic.Library.Track { FolderId = FolderId, TrackKey = file, Dir = "", FileName = file,
-                    Title = file, ArtistDisplay = name, Artists = name.Length == 0 ? [] : [name] }]);
+                    Title = file, ArtistDisplay = name, Artists = name.Length == 0 ? [] : name.Split(';') }]);
             }
             tx.Commit();
             App.Library.RebuildSnapshot(); Pump();

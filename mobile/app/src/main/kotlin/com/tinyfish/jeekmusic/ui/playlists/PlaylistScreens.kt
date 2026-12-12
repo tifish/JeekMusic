@@ -14,7 +14,7 @@ import com.tinyfish.jeekmusic.data.filter.TagFilterRepository
 import com.tinyfish.jeekmusic.data.settings.TagFilter
 import kotlinx.coroutines.flow.combine
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
@@ -32,6 +32,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import com.tinyfish.jeekmusic.ui.components.ListAction
 import com.tinyfish.jeekmusic.ui.components.ListActionBar
@@ -46,6 +47,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
@@ -108,6 +110,21 @@ class PlaylistListViewModel @Inject constructor(
 
     fun create(name: String) = viewModelScope.launch { repository.create(name) }
 
+    fun rename(id: Long, name: String) = viewModelScope.launch { repository.rename(id, name) }
+
+    fun delete(id: Long, onDeleted: () -> Unit) = viewModelScope.launch {
+        repository.delete(id)
+        onDeleted()
+    }
+
+    fun export(playlistId: Long, uri: Uri) = viewModelScope.launch {
+        val text = repository.exportM3u(playlistId)
+        val ok = withContext(Dispatchers.IO) {
+            runCatching { context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(text.toByteArray(Charsets.UTF_8)) } != null }.getOrDefault(false)
+        }
+        messages.post(UiMessage(if (ok) R.string.m3u_exported else R.string.m3u_export_failed))
+    }
+
     fun import(uri: Uri) = viewModelScope.launch {
         val (name, text) = withContext(Dispatchers.IO) {
             val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
@@ -120,11 +137,55 @@ class PlaylistListViewModel @Inject constructor(
     }
 }
 
+/** 列表长按和详情页共用菜单。对话框与文件选择器留在页面层，关闭菜单后仍能操作原列表。 */
+@Composable
+private fun rememberPlaylistMenuItems(
+    viewModel: PlaylistListViewModel = hiltViewModel(),
+    onDeleted: () -> Unit = {},
+): @Composable (PlaylistEntity, () -> Unit) -> Unit {
+    var renaming by remember { mutableStateOf<PlaylistEntity?>(null) }
+    var deleting by remember { mutableStateOf<PlaylistEntity?>(null) }
+    var exportId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val exportM3u = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/x-mpegurl")) { uri ->
+        val id = exportId
+        exportId = null
+        if (uri != null && id != null) viewModel.export(id, uri)
+    }
+    renaming?.let { playlist ->
+        NameDialog(stringResource(R.string.playlist_rename), playlist.name, stringResource(R.string.save), { renaming = null }) {
+            viewModel.rename(playlist.id, it)
+            renaming = null
+        }
+    }
+    deleting?.let { playlist ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text(stringResource(R.string.playlist_delete)) },
+            text = { Text(stringResource(R.string.playlist_delete_message, playlist.name)) },
+            confirmButton = { TextButton(onClick = { deleting = null; viewModel.delete(playlist.id, onDeleted) }) { Text(stringResource(R.string.delete)) } },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+    return { playlist, close ->
+        DropdownMenuItem(text = { Text(stringResource(R.string.playlist_rename)) }, onClick = { close(); renaming = playlist })
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.m3u_export)) },
+            onClick = {
+                close()
+                exportId = playlist.id
+                exportM3u.launch("${playlist.name}.m3u8")
+            },
+        )
+        DropdownMenuItem(text = { Text(stringResource(R.string.playlist_delete)) }, onClick = { close(); deleting = playlist })
+    }
+}
+
 /** 播放列表标签页（需求 PL-1）。 */
 @Composable
 fun PlaylistListScreen(onOpen: (Long) -> Unit, viewModel: PlaylistListViewModel = hiltViewModel()) {
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     var creating by remember { mutableStateOf(false) }
+    val playlistMenuItems = rememberPlaylistMenuItems(viewModel)
     val pickM3u = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) viewModel.import(uri) }
     Column(Modifier.fillMaxSize()) {
         ListActionBar {
@@ -149,12 +210,17 @@ fun PlaylistListScreen(onOpen: (Long) -> Unit, viewModel: PlaylistListViewModel 
             list.isEmpty() -> CenteredMessage(stringResource(R.string.playlists_empty))
             else -> LazyColumn(Modifier.fillMaxSize().verticalScrollbar(listState, draggable = true).testTag("playlist_list"), state = listState) {
                 items(list, key = { it.playlist.id }) { (playlist, count) ->
+                    var menuOpen by remember { mutableStateOf(false) }
                     Row(
                         Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 8.dp, vertical = 1.dp)
                             .clip(RoundedCornerShape(14.dp))
-                            .clickable { onOpen(playlist.id) }
+                            .combinedClickable(
+                                onClick = { onOpen(playlist.id) },
+                                onLongClickLabel = stringResource(R.string.action_more),
+                                onLongClick = { menuOpen = true },
+                            )
                             .padding(horizontal = 10.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -177,12 +243,17 @@ fun PlaylistListScreen(onOpen: (Long) -> Unit, viewModel: PlaylistListViewModel 
                             Text(playlist.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
                             Text(songCount(count), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Icon(
-                            painterResource(R.drawable.ic_chevron_right),
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                        )
+                        Box {
+                            Icon(
+                                painterResource(R.drawable.ic_chevron_right),
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                            )
+                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                playlistMenuItems(playlist) { menuOpen = false }
+                            }
+                        }
                     }
                 }
             }
@@ -201,8 +272,6 @@ class PlaylistDetailViewModel @AssistedInject constructor(
     @Assisted private val playlistId: Long,
     private val repository: PlaylistRepository,
     private val player: PlayerConnection,
-    @param:ApplicationContext private val context: Context,
-    private val messages: MessageBus,
     tagFilters: TagFilterRepository,
     private val sorter: SongSorter,
     sources: QueueSourceRepository,
@@ -218,14 +287,6 @@ class PlaylistDetailViewModel @AssistedInject constructor(
     @AssistedFactory
     interface Factory {
         fun create(playlistId: Long): PlaylistDetailViewModel
-    }
-
-    fun export(uri: Uri) = viewModelScope.launch {
-        val text = repository.exportM3u(playlistId)
-        val ok = withContext(Dispatchers.IO) {
-            runCatching { context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(text.toByteArray(Charsets.UTF_8)) } != null }.getOrDefault(false)
-        }
-        messages.post(UiMessage(if (ok) R.string.m3u_exported else R.string.m3u_export_failed))
     }
 
     val playlist: StateFlow<PlaylistEntity?> = repository.playlist(playlistId)
@@ -260,10 +321,6 @@ class PlaylistDetailViewModel @AssistedInject constructor(
     }
 
     fun reorder(itemIds: List<Long>) = viewModelScope.launch { repository.reorder(playlistId, itemIds) }
-
-    fun rename(name: String) = viewModelScope.launch { repository.rename(playlistId, name) }
-
-    fun delete() = viewModelScope.launch { repository.delete(playlistId) }
 }
 
 /** 播放列表详情（需求 PL-2、PL-3）：拖动排序、移除；文件不可用的条目显示为"不可用"。 */
@@ -280,10 +337,8 @@ fun PlaylistDetailScreen(
     val entries by viewModel.entries.collectAsStateWithLifecycle()
     val currentTrackId by viewModel.currentTrackId.collectAsStateWithLifecycle()
     val selection = rememberTrackSelection()
-    var renaming by remember { mutableStateOf(false) }
-    var deleting by remember { mutableStateOf(false) }
+    val playlistMenuItems = rememberPlaylistMenuItems(onDeleted = onBack)
     val download = rememberListDownload(tracks = { viewModel.entries.value.orEmpty().mapNotNull { it.track } })
-    val exportM3u = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/x-mpegurl")) { uri -> if (uri != null) viewModel.export(uri) }
 
     Column(Modifier.fillMaxSize()) {
         if (selection.active) {
@@ -298,9 +353,7 @@ fun PlaylistDetailScreen(
             onBack = onBack,
             actions = {
                 ListMoreButton(download, selection) { close ->
-                    DropdownMenuItem(text = { Text(stringResource(R.string.playlist_rename)) }, onClick = { close(); renaming = true })
-                    DropdownMenuItem(text = { Text(stringResource(R.string.m3u_export)) }, onClick = { close(); exportM3u.launch("${playlist?.name ?: "playlist"}.m3u8") })
-                    DropdownMenuItem(text = { Text(stringResource(R.string.playlist_delete)) }, onClick = { close(); deleting = true })
+                    playlist?.let { playlistMenuItems(it, close) }
                 }
             },
         )
@@ -366,22 +419,6 @@ fun PlaylistDetailScreen(
             }
             LocateCurrentButton(listState, currentRow, Modifier.align(Alignment.BottomEnd))
         }
-    }
-
-    if (renaming) {
-        NameDialog(stringResource(R.string.playlist_rename), playlist?.name.orEmpty(), stringResource(R.string.save), { renaming = false }) {
-            viewModel.rename(it)
-            renaming = false
-        }
-    }
-    if (deleting) {
-        AlertDialog(
-            onDismissRequest = { deleting = false },
-            title = { Text(stringResource(R.string.playlist_delete)) },
-            text = { Text(stringResource(R.string.playlist_delete_message, playlist?.name.orEmpty())) },
-            confirmButton = { TextButton(onClick = { viewModel.delete(); deleting = false; onBack() }) { Text(stringResource(R.string.delete)) } },
-            dismissButton = { TextButton(onClick = { deleting = false }) { Text(stringResource(R.string.cancel)) } },
-        )
     }
 }
 

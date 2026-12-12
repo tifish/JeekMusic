@@ -5,7 +5,8 @@ import androidx.compose.ui.graphics.Color
 import com.tinyfish.jeekmusic.ui.components.currentRowColor
 import com.tinyfish.jeekmusic.ui.components.FollowCurrentTrack
 import com.tinyfish.jeekmusic.ui.components.verticalScrollbar
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import com.tinyfish.jeekmusic.ui.components.LocalTrackMenuById
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -59,6 +60,7 @@ import sh.calvin.reorderable.rememberReorderableLazyListState
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun QueueSheet(viewModel: PlayerViewModel, state: PlayerUiState, onDismiss: () -> Unit) {
+    val openMenu = LocalTrackMenuById.current
     val items = remember(state.queue) { state.queue.toMutableStateList() }
     var draggingUid by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
@@ -130,7 +132,11 @@ fun QueueSheet(viewModel: PlayerViewModel, state: PlayerUiState, onDismiss: () -
                                 Modifier.fillMaxWidth()
                                     .clip(rowShape)
                                     .background(if (current) currentRowColor() else Color.Transparent)
-                                    .clickable { viewModel.skipTo(state.queue.indexOfFirst { it.uid == item.uid }) }
+                                    .combinedClickable(
+                                        onClick = { viewModel.skipTo(state.queue.indexOfFirst { it.uid == item.uid }) },
+                                        onLongClickLabel = stringResource(R.string.action_more),
+                                        onLongClick = { openMenu(item.trackId) },
+                                    )
                                     .padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {

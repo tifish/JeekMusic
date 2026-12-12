@@ -19,10 +19,15 @@ on:
       - "build-and-run.cmd"
   pull_request:
     paths: ["desktop/**", "shared/**", "JeekTools.NET", "build-and-run.cmd", ".github/workflows/desktop.yml"]
-  workflow_dispatch: # 在 Actions 页面手动运行（也会发布）
+  workflow_dispatch:
+    inputs:
+      cache_only:
+        description: 仅检查 NuGet 缓存和离线还原，不构建或发布
+        type: boolean
+        default: false
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.cache_only && '-cache-only' || '' }}
   cancel-in-progress: true
 
 permissions:
@@ -38,6 +43,7 @@ defaults:
 
 jobs:
   test:
+    if: ${{ !inputs.cache_only }}
     strategy:
       fail-fast: false
       # Headless UI tests need separate runners to avoid starving the dispatcher.
@@ -64,6 +70,22 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
+      - &nuget-path
+        name: Isolate NuGet packages
+        id: nuget
+        run: |
+          echo "NUGET_PACKAGES=$RUNNER_TEMP/desktop-nuget" >> "$GITHUB_ENV"
+          echo "sdk=$(dotnet --version | tr -d '\r')" >> "$GITHUB_OUTPUT"
+
+      # All three runners still perform their normal restore, including on a hit.
+      - &nuget-restore
+        name: Restore NuGet packages
+        id: packages
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.NUGET_PACKAGES }}
+          key: desktop-nuget-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.nuget.outputs.sdk }}-${{ hashFiles('desktop/Directory.*.props', 'desktop/BuildSupport/*.targets', 'desktop/*.slnx', 'desktop/src/*/*.csproj', 'desktop/tests/*/*.csproj', 'JeekTools.NET/Sync/*.csproj', 'JeekTools.NET/Update/*.csproj', '**/packages.lock.json', '**/NuGet.Config', 'global.json') }}
+
       - &libmpv
         name: libmpv (LGPL)
         run: bash desktop/tools/get-libmpv.sh --lgpl
@@ -78,7 +100,40 @@ jobs:
         run: |
           bash desktop/tools/test-ci.sh "${{ matrix.group }}"
 
+      # Only the full solution job populates the cache. Its graph includes the
+      # test dependencies and the Windows runtime packs used by Native AOT.
+      - name: Save NuGet packages
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && matrix.group == 'remaining' && steps.packages.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.NUGET_PACKAGES }}
+          key: ${{ steps.packages.outputs.cache-primary-key }}
+
+  cache-check:
+    if: inputs.cache_only
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - *check-sdk
+      - *setup-sdk
+      - *nuget-path
+      - *nuget-restore
+      - name: Verify cached AOT and test dependencies offline
+        env:
+          HIT: ${{ steps.packages.outputs.cache-hit }}
+        run: |
+          [[ "$HIT" == true ]] || { echo "::error::NuGet cache miss"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/empty-source"
+          dotnet restore desktop/src/JeekMusic.App/JeekMusic.App.csproj --source "$RUNNER_TEMP/empty-source" \
+            -p:Configuration=Release -p:_IsPublishing=true -p:RuntimeIdentifier=win-x64
+          dotnet restore desktop/JeekMusic.slnx --source "$RUNNER_TEMP/empty-source" -p:Configuration=Release
+
   build:
+    if: ${{ !inputs.cache_only }}
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
@@ -89,6 +144,8 @@ jobs:
 
       - *check-sdk
       - *setup-sdk
+      - *nuget-path
+      - *nuget-restore
       - *libmpv
 
       - name: Version

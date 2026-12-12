@@ -48,7 +48,30 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - uses: gradle/actions/setup-gradle@v6
+      # setup-gradle 默认每个提交都保存一次。按任务、依赖和三天窗口限制写入，
+      # 仍由它恢复最近的快照、清理未用文件和对依赖分片去重。
+      - &gradle-window
+        name: Select Gradle cache window
+        id: gradle-window
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: echo "window=$(( $(date -u +%s) / 259200 ))" >> "$GITHUB_OUTPUT"
+
+      # 仅查询标记，不解压。先注册此步骤，使其在 Gradle 保存后的成功收尾阶段才写标记。
+      - &gradle-marker
+        name: Check Gradle cache marker
+        id: gradle-marker
+        if: steps.gradle-window.outputs.window != ''
+        continue-on-error: true
+        uses: actions/cache@v5
+        with:
+          path: mobile/gradle/wrapper/gradle-wrapper.properties
+          key: gradle-marker-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ steps.gradle-window.outputs.window }}-${{ hashFiles('mobile/gradle/wrapper/gradle-wrapper.properties', 'mobile/gradle/*.toml', 'mobile/**/gradle.properties', 'mobile/**/*.gradle.kts', 'JeekTools.Android/**/*.gradle.kts') }}
+          lookup-only: true
+
+      - &gradle-setup
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: ${{ steps.gradle-marker.outcome != 'success' || steps.gradle-marker.outputs.cache-hit == 'true' }}
 
       - name: Lint and unit tests
         run: ./gradlew :jeektools-update:lintDebug :jeektools-update:testDebugUnitTest :app:lintDebug :app:testDebugUnitTest
@@ -79,7 +102,9 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - uses: gradle/actions/setup-gradle@v6
+      - *gradle-window
+      - *gradle-marker
+      - *gradle-setup
 
       # 只改了测试（含 shared/testcases）时只跑测试、不发布：APK 内容没变
       - name: Check app changes

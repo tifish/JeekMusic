@@ -53,6 +53,8 @@ public sealed class AppSettings
     public long RulesUpdatedAt { get; set; }
 
     // ── 界面 ──
+    /// <summary>本机自选艺术家封面，艺术家 NameKey → 歌曲 TrackKey。</summary>
+    public Dictionary<string, string> ArtistCovers { get; set; } = new();
     public ThemeMode Theme { get; set; } = ThemeMode.System;
     public ThemeColor ThemeColor { get; set; } = ThemeColor.Pine;
     /// <summary>界面语言：默认简体中文；auto（跟随系统）/ zh-Hans / en。</summary>

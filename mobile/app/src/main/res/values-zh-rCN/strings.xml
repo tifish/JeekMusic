@@ -71,6 +71,8 @@
     <string name="cancel">取消</string>
     <string name="replace">替换</string>
 
+    <string name="artist_cover_choose">选择艺术家封面</string>
+    <string name="artist_cover_missing">暂无封面</string>
     <string name="unknown_artist">未知艺术家</string>
     <plurals name="song_count">
         <item quantity="other">%d 首</item>

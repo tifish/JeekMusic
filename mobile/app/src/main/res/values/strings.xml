@@ -71,6 +71,8 @@
     <string name="cancel">Cancel</string>
     <string name="replace">Replace</string>
 
+    <string name="artist_cover_choose">Choose artist cover</string>
+    <string name="artist_cover_missing">No cover</string>
     <string name="unknown_artist">Unknown artist</string>
     <plurals name="song_count">
         <item quantity="one">%d song</item>

@@ -6,6 +6,17 @@ namespace JeekMusic.App.Tests;
 public sealed class McpSessionTests
 {
     [Fact]
+    public void ArtistCoverSchemaUsesLibraryKeysAndRejectsArbitraryFiles()
+    {
+        var tool = McpTools.BuildCatalog().Single(t => t!["name"]!.GetValue<string>() == "artist_cover")!;
+        var schema = tool["inputSchema"]!.AsObject();
+        McpSession.Validate(new() { ["artistKey"] = "", ["action"] = "reset" }, schema);
+        McpSession.Validate(new() { ["artistKey"] = "artist", ["action"] = "set", ["trackId"] = 1L }, schema);
+        Assert.Throws<ArgumentException>(() => McpSession.Validate(new() { ["action"] = "status" }, schema));
+        Assert.Throws<ArgumentException>(() => McpSession.Validate(new() { ["artistKey"] = "a", ["action"] = "set", ["path"] = "x.jpg" }, schema));
+    }
+
+    [Fact]
     public void AppearanceCatalogSupportsIndependentModeAndColorChanges()
     {
         var tools = McpTools.BuildCatalog();
@@ -103,7 +114,7 @@ public sealed class McpSessionTests
         await Ready(session, version);
         var response = await session.HandleAsync("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""");
         var tools = response!["result"]!["tools"]!.AsArray();
-        Assert.Equal(56, tools.Count);
+        Assert.Equal(57, tools.Count);
         Assert.Contains(tools, tool => tool!["name"]!.GetValue<string>() == "get_appearance");
         Assert.Contains(tools, tool => tool!["name"]!.GetValue<string>() == "set_appearance");
         Assert.Contains(tools, tool => tool!["name"]!.GetValue<string>() == "sync_mesh");

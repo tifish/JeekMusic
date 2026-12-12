@@ -174,9 +174,12 @@ public partial class MainWindow
     {
         var artist = (e.Source as Visual)?.FindAncestorOfType<ListBoxItem>(includeSelf: true)?.DataContext as ArtistInfo;
         if (artist is null && !e.TryGetPosition(ArtistList, out _)) artist = ArtistList.SelectedItem as ArtistInfo;
-        if (artist is null || artist.NameKey.Length == 0) return;
+        if (artist is null) return;
         var menu = new ContextMenu();
-        menu.Items.Add(ArtistPinItem(artist.NameKey));
+        var choose = new MenuItem { Header = L.T("选择艺术家封面") };
+        choose.Click += async (_, _) => await ChooseArtistCover(artist);
+        menu.Items.Add(choose);
+        if (!artist.IsUnknown) menu.Items.Add(ArtistPinItem(artist.NameKey));
         e.Handled = true;
         menu.Open(ArtistList);
     }

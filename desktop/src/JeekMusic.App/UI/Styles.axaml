@@ -85,6 +85,9 @@
     </Style>
 
     <!-- 艺术家栏 -->
+    <Style Selector="Button.artist-cover-option:disabled /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent" />
+    </Style>
     <Style Selector="ListBox.artist-list > ListBoxItem">
         <Setter Property="Padding" Value="8,0" />
         <Setter Property="Margin" Value="0" />
@@ -558,7 +561,7 @@
         <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
 
-    <Style Selector="Border.sleeve.compact TextBlock.action-label, Border.sleeve.compact Border#HeaderCover, Border#HeaderCover.hidden">
+    <Style Selector="Border.sleeve.compact TextBlock.action-label, Border.sleeve.compact Border#HeaderCover, Border#HeaderCover.hidden, Border.sleeve.compact Border#ArtistHeaderCover, Border#ArtistHeaderCover.hidden">
         <Setter Property="IsVisible" Value="False" />
     </Style>
     <!-- Keep the artwork and its controls on the same dark surface in both themes. -->

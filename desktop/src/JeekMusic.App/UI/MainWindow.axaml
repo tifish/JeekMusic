@@ -163,15 +163,19 @@
                                     <Border Classes="artist-selection" Width="3" Height="26" CornerRadius="2" HorizontalAlignment="Left" Margin="-8,0,0,0"
                                             Background="{DynamicResource ArtistAccentBrush}" />
                                     <Grid ColumnDefinitions="Auto,*">
-                                        <Border Width="38" Height="38" CornerRadius="19" ClipToBounds="True" Background="{DynamicResource ArtistAccentSubtleBrush}"
+                                        <Button Width="38" Height="38" CornerRadius="19" ClipToBounds="True" Background="{DynamicResource ArtistAccentSubtleBrush}"
+                                                Padding="0" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" Cursor="Hand"
+                                                ToolTip.Tip="{ui:Tr &apos;选择艺术家封面&apos;}" AutomationProperties.Name="{ui:Tr &apos;选择艺术家封面&apos;}" Click="OnChooseArtistCover"
                                                 BorderThickness="1" BorderBrush="{DynamicResource SurfaceBorderSubtleBrush}">
                                             <Panel>
                                                 <TextBlock Text="{Binding AvatarText}" FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource ArtistAccentBrush}"
                                                            HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                                <Image x:Name="ArtistAvatarImage" Stretch="UniformToFill" Loaded="OnArtistAvatarLoaded" Unloaded="OnArtistAvatarUnloaded"
-                                                       DataContextChanged="OnArtistAvatarDataContextChanged" />
+                                                <Border CornerRadius="18" ClipToBounds="True">
+                                                    <Image x:Name="ArtistAvatarImage" Stretch="UniformToFill" Loaded="OnArtistAvatarLoaded" Unloaded="OnArtistAvatarUnloaded"
+                                                           DataContextChanged="OnArtistAvatarDataContextChanged" />
+                                                </Border>
                                             </Panel>
-                                        </Border>
+                                        </Button>
                                         <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center">
                                             <TextBlock Text="{Binding DisplayName}" Classes="artist-name" FontSize="13" TextTrimming="CharacterEllipsis" x:Name="ArtistName" />
                                             <TextBlock Text="{Binding TrackCountText}" Classes="secondary" FontSize="11" Margin="0,3,0,0" TextTrimming="CharacterEllipsis" />
@@ -225,6 +229,21 @@
                                         BorderThickness="1" BorderBrush="{DynamicResource SurfaceBorderSubtleBrush}"
                                         BoxShadow="0 4 14 0 #26000000">
                                     <Image Source="{Binding AlbumCover}" Stretch="UniformToFill" />
+                                </Border>
+                                <Border Grid.RowSpan="2" x:Name="ArtistHeaderCover" Width="88" Height="88" Margin="0,0,14,0"
+                                        Classes.hidden="{Binding HeaderArtist, Converter={x:Static ObjectConverters.IsNull}}"
+                                        CornerRadius="44" ClipToBounds="True" Background="#25FFFFFF">
+                                    <Button DataContext="{Binding HeaderArtist}" Click="OnChooseArtistCover" Cursor="Hand"
+                                            ToolTip.Tip="{ui:Tr &apos;选择艺术家封面&apos;}" AutomationProperties.Name="{ui:Tr &apos;选择艺术家封面&apos;}"
+                                            HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Padding="0" Background="Transparent"
+                                            HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" BorderThickness="0">
+                                        <Panel x:DataType="lib:ArtistInfo">
+                                            <TextBlock Text="{Binding AvatarText}" FontSize="32" FontWeight="SemiBold" Foreground="White"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                            <Image x:Name="ArtistHeaderImage" Stretch="UniformToFill" Loaded="OnArtistAvatarLoaded"
+                                                   Unloaded="OnArtistAvatarUnloaded" DataContextChanged="OnArtistAvatarDataContextChanged" />
+                                        </Panel>
+                                    </Button>
                                 </Border>
                                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
                                     <TextBlock Text="{Binding ContentTitle}" Foreground="White" FontSize="24" FontWeight="Bold" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding ContentTitle}" />

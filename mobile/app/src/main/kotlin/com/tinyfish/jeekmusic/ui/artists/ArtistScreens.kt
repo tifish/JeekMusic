@@ -41,10 +41,10 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import com.tinyfish.jeekmusic.ui.components.PlayShuffleBar
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -161,12 +161,6 @@ fun ArtistListScreen(
 @Composable
 private fun ArtistRow(artist: ArtistEntity, onClick: () -> Unit) {
     val name = artistName(artist)
-    val paletteIndex = (artist.nameKey.hashCode() and 0x7fffffff) % 3
-    val (avatarBg, avatarFg) = when (paletteIndex) {
-        0 -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
-        1 -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
-        else -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
-    }
     Row(
         Modifier
             .fillMaxWidth()
@@ -176,17 +170,7 @@ private fun ArtistRow(artist: ArtistEntity, onClick: () -> Unit) {
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            Modifier.size(48.dp).clip(CircleShape).background(avatarBg),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                name.take(1).uppercase(),
-                color = avatarFg,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-        }
+        ArtistAvatar(artist)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
@@ -359,6 +343,7 @@ fun ArtistDetailScreen(
     val pinned by viewModel.pinned.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
     val pinAction = @Composable {
+        artist?.let { ArtistAvatar(it) }
         val name = artist?.let { artistName(it) }.orEmpty()
         IconButton(onClick = { viewModel.togglePin(name) }, modifier = Modifier.testTag("pin_artist")) {
             Icon(

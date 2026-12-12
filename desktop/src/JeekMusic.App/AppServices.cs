@@ -34,6 +34,8 @@ public sealed class AppServices : IDisposable, IAsyncDisposable
     internal UI.ViewModels.MainViewModel? Navigation { get; set; }
     internal UI.ExternalFileOpener? ExternalFiles { get; set; }
     internal Online.OnlineFeature? Online { get; set; }
+    // MCP 可以在窗口和在线功能启动前查询本地封面，二者共用同一个缓存和变更通知。
+    internal Covers.CoverService CoverArt => field ??= new Covers.CoverService(Library, Settings);
     internal Action? CheckpointWindow { get; set; }
     internal Action? ShowSyncConflicts { get; set; }
     internal Func<System.Text.Json.Nodes.JsonObject>? MainLayoutDiagnostics { get; set; }

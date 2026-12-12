@@ -266,6 +266,7 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] private bool _isPlaylistView;
     [ObservableProperty] private bool _isFolderView;
     [ObservableProperty] private bool _isAlbumView;
+    [ObservableProperty] private ArtistInfo? _headerArtist;
     [ObservableProperty] private string _albumInfo = "";
     [ObservableProperty] private IReadOnlyList<ArtistInfo> _searchArtists = [];
     [ObservableProperty] private string _scanText = "";
@@ -407,6 +408,12 @@ public sealed partial class MainViewModel : ObservableObject
         IsPlaylistView = target is NavTarget.Playlist;
         IsFolderView = target is NavTarget.Folder;
         IsAlbumView = target is NavTarget.Album;
+        HeaderArtist = target switch
+        {
+            NavTarget.Artists { ArtistKey: { } key } => Snapshot.ArtistByKey.GetValueOrDefault(key),
+            NavTarget.PinnedArtist pinned => Snapshot.ArtistByKey.GetValueOrDefault(pinned.ArtistKey),
+            _ => null,
+        };
         QueueSource? source;
         string title;
         switch (target)

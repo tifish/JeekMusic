@@ -43,7 +43,7 @@ public sealed partial class OnlineFeature : IFeature
     {
         _app = app;
         app.Online = this;
-        Covers = new CoverService(app.Library, app.Settings);
+        Covers = app.CoverArt;
         var netEase = new NetEaseMusic(); var qq = new QqMusic(); var lrc = new LrcLibClient();
         CoverClient = new CoverClient(app.Settings, netEase, qq);
         LyricsClient = new OnlineLyricsClient(app.Settings, lrc, netEase, qq);

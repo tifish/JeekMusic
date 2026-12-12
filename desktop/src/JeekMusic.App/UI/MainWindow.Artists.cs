@@ -9,6 +9,8 @@ namespace JeekMusic.UI;
 
 public partial class MainWindow
 {
+    // 艺术家可能需要尝试多张专辑，不占用歌曲表格的加载名额。
+    readonly SemaphoreSlim _artistCoverSlots = new(4);
     readonly Dictionary<Image, CancellationTokenSource> _artistAvatarRequests = new();
 
     void OnArtistAvatarLoaded(object? sender, RoutedEventArgs e)
@@ -26,8 +28,27 @@ public partial class MainWindow
         if (sender is Image image) LoadArtistAvatar(image);
     }
 
+    async void OnChooseArtistCover(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: ArtistInfo artist }) await ChooseArtistCover(artist);
+    }
+
+    async Task ChooseArtistCover(ArtistInfo artist)
+    {
+        if (_covers is not { } covers) return;
+        var selection = await ArtistCoverDialog.Show(this, artist, covers);
+        if (selection is null) return;
+        try { await covers.SetArtistCoverAsync(artist.NameKey, selection.TrackId); }
+        catch (Exception ex)
+        {
+            Log.Warn("cover", "选择艺术家封面失败", ex);
+            _vm.ShowToast(L.T("所选歌曲或封面已不可用"));
+        }
+    }
+
     void RefreshArtistAvatars()
     {
+        LoadArtistAvatar(ArtistHeaderImage);
         foreach (var image in ArtistList.GetVisualDescendants().OfType<Image>().Where(i => i.Name == "ArtistAvatarImage"))
             LoadArtistAvatar(image);
     }
@@ -51,22 +72,14 @@ public partial class MainWindow
         _artistAvatarRequests[image] = request;
         try
         {
-            await _rowCoverSlots.WaitAsync(ct);
+            await _artistCoverSlots.WaitAsync(ct);
             try
             {
-                // 优先取含内嵌封面的歌曲；只尝试少量代表歌曲，避免为了头像扫描整位艺术家的文件。
-                var candidates = artist.Tracks.Where(t => t.HasEmbeddedCover).Take(1)
-                    .Concat(artist.Tracks.Take(3)).DistinctBy(CoverService.CacheKey);
-                foreach (var track in candidates)
-                {
-                    var bitmap = await covers.BitmapAsync(track, large: false, ct);
-                    if (ct.IsCancellationRequested || !ReferenceEquals(image.DataContext, artist)) return;
-                    if (bitmap is null) continue;
-                    image.Source = bitmap;
-                    break;
-                }
+                var result = await covers.ArtistCoverAsync(artist, ct);
+                if (!ct.IsCancellationRequested && ReferenceEquals(image.DataContext, artist))
+                    image.Source = result.Bitmap;
             }
-            finally { _rowCoverSlots.Release(); }
+            finally { _artistCoverSlots.Release(); }
         }
         catch (OperationCanceledException) { }
         catch (Exception e) { Log.Warn("cover", "加载艺术家头像失败", e); }

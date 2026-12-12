@@ -22,6 +22,38 @@ namespace JeekMusic.App.Tests;
 public sealed class ArtistListTests
 {
     [Fact]
+    public Task HeaderShowsTheSameArtistForOrdinaryAndPinnedViewsOnly() => Run(() =>
+    {
+        using var h = new Harness(["Amber", "Beryl"]);
+        var vm = h.Window.ViewModel;
+        var image = h.Window.FindControl<Image>("ArtistHeaderImage")!;
+        Assert.Null(vm.HeaderArtist);
+        vm.Navigate(new NavTarget.Artists(h.Artists[0].NameKey)); h.Pump();
+        Assert.Same(h.Artists[0], image.DataContext);
+        vm.Navigate(new NavTarget.PinnedArtist(h.Artists[1].NameKey)); h.Pump();
+        Assert.Same(h.Artists[1], image.DataContext);
+        vm.Navigate(new NavTarget.Artists(null)); h.Pump();
+        Assert.Null(image.DataContext);
+    });
+
+    [Fact]
+    public Task ArtistCoverPrefersChosenSongAndFallsBackWhenItLeavesTheArtist() => Run(() =>
+    {
+        using var h = new Harness(["Amber", "Amber", "Beryl"]);
+        var covers = h.App.CoverArt;
+        var artist = h.Artists[0];
+        var songs = artist.Tracks;
+        var choices = h.App.Settings.Current.ArtistCovers;
+        Assert.Equal(songs, covers.ArtistCandidates(artist));
+        choices[artist.NameKey] = songs[1].TrackKey;
+        Assert.Equal(songs[1], covers.ArtistCandidates(artist).First());
+        Assert.Equal(h.Artists[1].Tracks, covers.ArtistCandidates(h.Artists[1]));
+        h.Replace(["Amber", "Beryl"]);
+        Assert.Equal(songs[0].TrackKey, Assert.Single(covers.ArtistCandidates(h.Artists[0])).TrackKey);
+        Assert.Equal(songs[1].TrackKey, covers.ArtistChoice(h.Artists[0]));
+    });
+
+    [Fact]
     public Task ExistingClassificationIsGroupedWithUnknownAndSymbolsTogetherAndHeadersAreNotItems() => Run(() =>
     {
         using var h = new Harness(["123", "!symbol", "Alice", "Bob", "周杰伦", ""]);

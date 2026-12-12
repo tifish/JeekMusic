@@ -15,15 +15,22 @@ public partial class MainWindow
     /// <summary>只给表格已实现的行加载封面，滚出屏幕时取消并释放行持有的图片。</summary>
     public void SetCoverService(CoverService covers)
     {
-        if (_covers is not null) _covers.Changed -= RefreshRowCovers;
+        void Detach()
+        {
+            if (_covers is null) return;
+            _covers.Changed -= RefreshRowCovers;
+            _covers.ArtistCoverChanged -= RefreshArtistAvatars;
+        }
+        if (_covers is not null) Detach();
         else Closed += (_, _) =>
         {
-            if (_covers is not null) _covers.Changed -= RefreshRowCovers;
+            Detach();
             foreach (var container in _rowCoverRequests.Keys.ToList()) CancelRowCover(container);
             foreach (var image in _artistAvatarRequests.Keys.ToList()) CancelArtistAvatar(image);
         };
         _covers = covers;
         _covers.Changed += RefreshRowCovers;
+        _covers.ArtistCoverChanged += RefreshArtistAvatars;
         RefreshRowCovers(null);
     }
 

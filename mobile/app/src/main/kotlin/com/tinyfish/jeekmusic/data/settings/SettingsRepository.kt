@@ -228,6 +228,16 @@ class SettingsRepository @Inject constructor(
 
     val settings: Flow<Settings> = context.dataStore.data.map { it.toSettings() }
 
+    // 本机偏好，按艺术家和歌曲的稳定键保存，不依赖重新扫描后可能变化的数据库 ID。
+    fun artistCover(nameKey: String): Flow<String?> = context.dataStore.data.map {
+        it[stringPreferencesKey("artist_cover:$nameKey")]
+    }
+
+    suspend fun setArtistCover(nameKey: String, trackKey: String?) {
+        val key = stringPreferencesKey("artist_cover:$nameKey")
+        context.dataStore.edit { if (trackKey == null) it.remove(key) else it[key] = trackKey }
+    }
+
     suspend fun current(): Settings = settings.first()
 
     suspend fun setThemeColor(color: ThemeColor) = context.dataStore.edit { it[Keys.THEME_COLOR] = color.name }

@@ -59,7 +59,7 @@ public static class Log
                         File.Move(path, Path.Combine(AppPaths.LogsDir, file + ".1.log"), overwrite: true);
                     File.AppendAllText(path, text.ToString(), Encoding.UTF8);
                 }
-                catch (IOException)
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
                 {
                     // 日志写不进去不影响程序
                 }

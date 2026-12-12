@@ -168,7 +168,8 @@ private fun DownloadProgressDialog(kind: DownloadKind, viewModel: ListDownloadVi
                 Text(
                     when {
                         p == null || p.waiting -> stringResource(R.string.list_download_waiting)
-                        p.checking -> stringResource(R.string.list_download_checking)
+                        p.checking && covers -> stringResource(R.string.list_download_checking)
+                        p.checking -> stringResource(R.string.list_download_checking_lyrics)
                         finished && covers -> stringResource(R.string.list_download_covers_done, p.missing, p.found)
                         finished -> stringResource(R.string.list_download_lyrics_done, p.missing, p.found)
                         else -> stringResource(R.string.list_download_progress, p.done, p.total, p.found)

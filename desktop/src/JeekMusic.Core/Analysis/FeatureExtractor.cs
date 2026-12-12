@@ -25,21 +25,29 @@ public static class FeatureExtractor
     private const int Hop = 256;
     private const double Fps = (double)SampleRate / Hop;
 
+    private static readonly Fft SharedFft = new(Frame);
+    private static readonly double[] HannWindow = BuildHann();
+
+    private static double[] BuildHann()
+    {
+        var w = new double[Frame];
+        for (var i = 0; i < Frame; i++) w[i] = 0.5 - 0.5 * Math.Cos(2 * Math.PI * i / (Frame - 1));
+        return w;
+    }
+
     public static AudioFeatures Extract(float[] samples, int sampleRate = SampleRate, Action<double[]>? observeEnvelope = null)
     {
         if (sampleRate != SampleRate) throw new ArgumentException($"resample to {SampleRate} Hz first", nameof(sampleRate));
         var frames = samples.Length < Frame ? 0 : (samples.Length - Frame) / Hop + 1;
         if (frames < 8) { observeEnvelope?.Invoke([]); return new AudioFeatures(null, 0.0, -70.0, 0.0, 0.0, 0.0, 0.0); }
 
-        var fft = new Fft(Frame);
-        var window = new double[Frame];
-        for (var i = 0; i < Frame; i++) window[i] = 0.5 - 0.5 * Math.Cos(2 * Math.PI * i / (Frame - 1));
         const int bins = Frame / 2 + 1;
         const double binHz = (double)SampleRate / Frame;
         var lowBin = (int)(150 / binHz);
 
         var flux = new double[frames];
         var previous = new double[bins];
+        var current = new double[bins];
         var centroidSum = 0.0;
         var centroidFrames = 0;
         var lowEnergy = 0.0;
@@ -52,11 +60,10 @@ public static class FeatureExtractor
             var offset = f * Hop;
             for (var i = 0; i < Frame; i++)
             {
-                re[i] = samples[offset + i] * window[i];
+                re[i] = samples[offset + i] * HannWindow[i];
                 im[i] = 0.0;
             }
-            fft.Transform(re, im);
-            var current = new double[bins];
+            SharedFft.Transform(re, im);
             var magSum = 0.0;
             var weighted = 0.0;
             var fluxSum = 0.0;
@@ -80,7 +87,7 @@ public static class FeatureExtractor
                 centroidSum += weighted / magSum;
                 centroidFrames++;
             }
-            previous = current;
+            (previous, current) = (current, previous);
         }
         flux[0] = 0.0;
 

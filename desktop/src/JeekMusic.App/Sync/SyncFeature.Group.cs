@@ -44,16 +44,6 @@ public sealed partial class SyncFeature
                 roots[root.Folder.Id] = GroupUserData.FolderCoverPrefix + Canonical(reference);
         return new(references,Canonical,Match,roots);
     }
-    internal JsonObject CaptureGroupState(GroupContext context)
-    {
-        var state=NormalizeReferences(Capture(context.References),context.Canonical);
-        state["vocal_languages"]=_app.Db.ExportLanguages(context.References);
-        var cache=new JsonArray();
-        foreach(var row in _app.Db.AllFeatures().Where(r=>!r.Failed && r.AnalyzerVersion==Analysis.AnalysisFeature.AnalyzerVersion))
-            if(context.References.TryGetValue(row.TrackKey,out var reference) && _app.Library.ByKey(row.TrackKey) is { } track && row.Signature==Analysis.AnalysisFeature.Signature(track) && row.Data is not null && Analysis.FeaturesData.Parse(row.Data)?.CurrentComplete==true)
-                cache.Add((JsonNode)new JsonObject { ["reference"]=reference,["analyzer_version"]=row.AnalyzerVersion,["size"]=track.Size,["duration_ms"]=track.DurationMs,["start_ms"]=track.StartMs??0L,["features"]=JsonNode.Parse(row.Data) });
-        state["analysis_cache"]=cache;return state;
-    }
     internal bool NormalizeGroupLocal(GroupContext context)
     {
         var oldKeys=_app.Db.TagOverrides().Select(t=>t.TrackKey).Concat(_app.Db.LyricsOffsets().Select(t=>t.TrackKey)).Where(k=>k.StartsWith("foreign:",StringComparison.Ordinal)).Distinct().ToArray();

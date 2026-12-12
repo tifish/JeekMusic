@@ -273,7 +273,7 @@ class CoverStore @Inject constructor(
             changed += t
         }
         for ((key, allDone) in hiddenUsers) {
-            if (!allDone) continue
+            if (!allDone || isStopped()) continue
             val folder = folders[key.first] ?: continue
             tree.delete(folder, hiddenFiles.getValue(key).documentId)
             listings.remove("${folder.id}:${coversPath(folder)}")
@@ -320,11 +320,16 @@ class CoverStore @Inject constructor(
     private fun writeScaled(bytes: ByteArray, size: Int, target: File): Boolean? {
         val bitmap = decodeScaled(bytes, size) ?: return false
         val tmp = File(target.parentFile, target.name + ".tmp")
-        return runCatching {
-            target.parentFile?.mkdirs()
-            tmp.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }
-            tmp.renameTo(target)
-        }.onFailure { tmp.delete() }.getOrNull()?.takeIf { it }
+        return try {
+            runCatching {
+                target.parentFile?.mkdirs()
+                tmp.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it)) }
+                check(tmp.renameTo(target))
+                true
+            }.onFailure { tmp.delete() }.getOrNull()
+        } finally {
+            bitmap.recycle()
+        }
     }
 
     companion object {

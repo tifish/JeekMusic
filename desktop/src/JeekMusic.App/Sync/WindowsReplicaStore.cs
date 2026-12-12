@@ -77,6 +77,27 @@ internal sealed class WindowsReplicaStore : IDisposable
             catch { Execute("ROLLBACK");throw; }
         }
     }
-    public void Clear(string kind) { while(true) { var page=Page(kind);if(page.Count==0)return;foreach(var row in page)Delete(kind,row.Key); } }
+    public void Clear(string kind)
+    {
+        lock (gate)
+        {
+            Execute("BEGIN IMMEDIATE");
+            try
+            {
+                using var cmd = db.CreateCommand();
+                cmd.CommandText = "SELECT COUNT(*), COALESCE(SUM(LENGTH(CAST(kind AS BLOB)) + LENGTH(CAST(key AS BLOB)) + LENGTH(CAST(value AS BLOB))), 0) FROM rows WHERE kind=$kind";
+                cmd.Parameters.AddWithValue("$kind", kind);
+                long rows = 0, bytes = 0;
+                using (var r = cmd.ExecuteReader()) if (r.Read()) { rows = r.GetInt64(0); bytes = r.GetInt64(1); }
+                if (rows > 0)
+                {
+                    Quota(-rows, -bytes);
+                    Execute("DELETE FROM rows WHERE kind=$kind", ("$kind", kind));
+                }
+                Execute("COMMIT");
+            }
+            catch { Execute("ROLLBACK"); throw; }
+        }
+    }
     public void Dispose() { lock(gate)db.Dispose(); }
 }

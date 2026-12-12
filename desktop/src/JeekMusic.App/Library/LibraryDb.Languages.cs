@@ -25,6 +25,7 @@ public sealed partial class LibraryDb
     }
     public IReadOnlyDictionary<string,SingingLanguage> Languages(IReadOnlyList<Track> tracks)
     {
+        if(tracks.Count==0) return new Dictionary<string,SingingLanguage>();
         lock(Gate) {
             var signatures=tracks.ToDictionary(t=>t.TrackKey,SingingLanguage.Signature);
             var result=new Dictionary<string,SingingLanguage>();

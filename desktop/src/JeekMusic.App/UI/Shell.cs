@@ -40,7 +40,12 @@ public sealed partial class Shell
     {
         Current = this;
         ApplyTheme();
-        _app.Settings.Changed += c => { if (c == "theme") ApplyTheme(); };
+        _app.Settings.Changed += c =>
+        {
+            if (c == "theme") ApplyTheme();
+            else if (c == "mini") SyncMiniTopmost();
+            else if (c == "playback") UpdateSystemMedia();
+        };
 
         // 曲库在后台读，窗口先显示出来
         _ = _app.Library.StartAsync();
@@ -117,6 +122,7 @@ public sealed partial class Shell
             _ui.Height = _main.Height;
         }
         _ui.Maximized = _main.WindowState == WindowState.Maximized;
+        if (_desktopLyrics is not null && _desktopLyrics.Width > 0) _ui.LyricsBarWidth = _desktopLyrics.Width;
         _main.SaveLayout(_ui);
         switch (_main.ViewModel.Current)
         {

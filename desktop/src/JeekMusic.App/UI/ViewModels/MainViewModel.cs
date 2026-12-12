@@ -399,7 +399,7 @@ public sealed partial class MainViewModel : ObservableObject
     /// <summary>重算当前列表（来源、筛选、排序、曲库变了）。</summary>
     public void Recompute(bool playbackIntent = false)
     {
-        _computeCts?.Cancel();
+        if (_computeCts is { } oldCts) { oldCts.Cancel(); oldCts.Dispose(); _computeCts = null; }
         RowsGeneration++;
         ComputingRows = false;
         RowsInvalidated?.Invoke();
@@ -464,6 +464,7 @@ public sealed partial class MainViewModel : ObservableObject
         ContentTitle = title;
         CurrentSource = source;
         var cts = _computeCts = new CancellationTokenSource();
+        var token = cts.Token;
         ComputingRows = true;
         var snapshot = Snapshot;
         var settings = S;
@@ -489,7 +490,7 @@ public sealed partial class MainViewModel : ObservableObject
         _ = Task.Run(() =>
         {
             var list = ComputeTracks();
-            if (cts.IsCancellationRequested) return;
+            if (token.IsCancellationRequested) return;
             var rows = BuildRows(snapshot, list, entries, ordered, unfiltered);
             Dispatcher.UIThread.Post(() =>
             {

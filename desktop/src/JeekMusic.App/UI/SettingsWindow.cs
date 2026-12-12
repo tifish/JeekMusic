@@ -236,7 +236,7 @@ public sealed class SettingsWindow : Window
         }
         Fill();
         c.App.Library.SnapshotChanged += Fill;
-        c.Window.Closed += (_, _) => c.App.Library.SnapshotChanged -= Fill;
+        panel.DetachedFromVisualTree += (_, _) => c.App.Library.SnapshotChanged -= Fill;
         panel.Children.Add(list);
         panel.Children.Add(Row(
             Action(L.T("添加文件夹…"), async () => { await c.Main.AddFolder(); }),
@@ -350,7 +350,7 @@ public sealed class SettingsWindow : Window
             else formats.Children.Add(Note(L.T("独占模式自动匹配歌曲格式；返回共享模式时恢复共享自动偏好。")));
             formats.Children.Add(Note(AudioFormatDisplay.Source(p)));
             formats.Children.Add(Note(AudioFormatDisplay.Device(p)));
-            if ((p.SampleRateDiagnostic ?? p.FormatConversion ?? (!p.Exclusive ? caps.Diagnostic : null)) is { } diagnostic) formats.Children.Add(Note(diagnostic));
+            if (AudioFormatDisplay.Warning(p) is { } diagnostic) formats.Children.Add(Note(diagnostic));
         }
         p.RefreshRateCapabilities();
         RefreshFormats();

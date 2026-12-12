@@ -479,10 +479,11 @@ internal class LanProtocol(
         }
 
         internal fun retriesBusy(op: String): Boolean = op in setOf(
-            "mesh_gossip","mesh_pull","mesh_push",
-            "roots","tree","plan","plan_status","manifest","read","capabilities","state","preference_delta","preference_results",
+            "mesh_gossip","mesh_pull","mesh_push","mesh_folder_art",
+            "roots","tree","plan","plan_status","manifest","read","verify","capabilities","state","preference_delta","preference_results",
             "app_release","app_apk_read",
             "file_open","file_revision","file_schedule","file_rows","file_baseline","file_probe","file_verify","file_ack",
+            "file_delta","file_delta_rows","file_delta_commit","file_audio_layout","file_reuse_audio",
             "file_begin","file_chunk","file_finish","file_delete","file_upload_status","file_read","file_abort",
             "file_fingerprint","file_rename",
             "file_conflict","file_conflict_choose","file_conflict_clear","file_conflict_status")

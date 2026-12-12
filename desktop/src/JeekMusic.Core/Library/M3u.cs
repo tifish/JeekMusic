@@ -29,8 +29,7 @@ public static class M3u
         var result = new List<IReadOnlyList<string>>();
         foreach (var raw in CueParser.Lines(text))
         {
-            var line = raw.Trim();
-            if (line.StartsWith('﻿')) line = line[1..];
+            var line = raw.TrimStart('\uFEFF').Trim();
             if (line.Length == 0 || line.StartsWith('#')) continue;
             if (line.StartsWith("file://", StringComparison.Ordinal)) line = line["file://".Length..];
             // Java 的 URLDecoder 也把 "+" 解成空格，WebUtility.UrlDecode 一样

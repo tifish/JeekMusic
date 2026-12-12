@@ -39,12 +39,12 @@ public static class SearchWindow
         Bitmap? bitmap = null;
         var thumbnails = new List<Bitmap>();
         int queryGeneration = 0;
-        async Task LoadThumbnail(Image image, string url)
+        async Task LoadThumbnail(Image image, CoverCandidate art)
         {
             var query = queryGeneration;
             try
             {
-                var bytes = await Http.BytesAsync(url, ct: lifetime.Token);
+                var bytes = await feature.CoverClient.ThumbnailAsync(art, lifetime.Token);
                 if (bytes is null || lifetime.IsCancellationRequested || query != queryGeneration) return;
                 var scaled = await Task.Run(() => Covers.CoverImages.Scaled(bytes, 72), lifetime.Token);
                 if (scaled is null || lifetime.IsCancellationRequested || query != queryGeneration) return;
@@ -60,7 +60,7 @@ public static class SearchWindow
             if (candidate is CoverCandidate art)
             {
                 var thumb = new Image { Width = 48, Height = 48, Stretch = Stretch.UniformToFill };
-                row.Children.Add(thumb); _ = LoadThumbnail(thumb, art.ThumbUrl);
+                row.Children.Add(thumb); _ = LoadThumbnail(thumb, art);
                 row.Children.Add(new TextBlock { Text = $"{art.Title} — {art.Artist}\n{Sources.Name(art.Source)} · {art.Album}", VerticalAlignment = VerticalAlignment.Center });
             }
             else if (candidate is OnlineLyrics lyric)

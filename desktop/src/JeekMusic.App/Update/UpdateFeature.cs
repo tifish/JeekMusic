@@ -35,6 +35,7 @@ public sealed class UpdateFeature : IFeature
         var periodicCompanionSync = new DispatcherTimer { Interval = TimeSpan.FromMinutes(30) };
         periodicCompanionSync.Tick += (_, _) => _ = SyncCompanionApkQuietlyAsync();
         periodicCompanionSync.Start();
+        app.OnExit += periodicCompanionSync.Stop;
     }
 
     async Task SyncCompanionApkQuietlyAsync()
@@ -121,7 +122,7 @@ public sealed class UpdateFeature : IFeature
 
     async Task Prompt(Shell shell, UpdateInfo info)
     {
-        var owner = shell.Main.IsVisible ? (Window)shell.Main : shell.Main;
+        Window owner = shell.Main;
         var choice = await Dialogs.Choose(owner, L.T("发现新版本"), L.F($"Jeek Music {info.VersionName}（当前 {UpdateService.CurrentVersionName}）\n\n{Trim(info.Notes)}"),
             [L.T("更新"), L.T("跳过此版本"), L.T("以后再说")]);
         if (choice == 1) { _service!.Skip(info); return; }
@@ -140,8 +141,9 @@ public sealed class UpdateFeature : IFeature
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Content = new StackPanel { Margin = new Thickness(20), Children = { progressText, bar, cancel } },
         };
-        var cts = new CancellationTokenSource();
+        using var cts = new CancellationTokenSource();
         cancel.Click += (_, _) => { cts.Cancel(); w.Close(); };
+        w.Closed += (_, _) => cts.Cancel();
         _ = w.ShowDialog(owner);
         try
         {
@@ -159,8 +161,8 @@ public sealed class UpdateFeature : IFeature
                 shell.Exit();
             }
         }
-        catch (OperationCanceledException) { }
-        catch (Exception e) when (e is HttpRequestException or IOException or InvalidDataException)
+        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException or IOException or InvalidDataException)
         {
             w.Close();
             Log.Warn("update", "下载更新失败", e);

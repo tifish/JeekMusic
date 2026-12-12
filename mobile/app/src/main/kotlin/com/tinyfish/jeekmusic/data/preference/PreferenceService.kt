@@ -136,6 +136,8 @@ class PreferenceService @Inject constructor(@param:ApplicationContext private va
                 }
             }
             if (!anyOk && firstError != null) throw firstError
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch(e: Exception) {
             syncState.value=when((e as? com.tinyfish.jeekmusic.data.sync.LanRemoteException)?.code) {
                 "unauthorized"->"pairing_required"; "upgrade_required"->"upgrade_required"; else->"offline"
@@ -202,9 +204,9 @@ class PreferenceService @Inject constructor(@param:ApplicationContext private va
     private fun localHeads(): JSONArray {
         val all=store.current(activeProfile,"answer")
         return JSONArray(dimensions.map { d ->
-            var usable=all.filter { dimension(it.getJSONObject("payload"))==d && it.getJSONObject("payload").optString("role")=="training" }
+            var usable=all.filter { dimension(it.getJSONObject("payload"))==d && it.getJSONObject("payload").optString("role")=="training" && !it.getJSONObject("payload").optBoolean("repeat") }
                 .groupBy { it.getJSONObject("payload").optString("recordingId") }.values.filter { group -> group.groupBy { it.getString("entityId") }.values.all { it.size==1 } }
-                .map { group -> group.map { it.getJSONObject("payload") }.filter { it.optString("answer") in listOf(labels(d).first,labels(d).second) && ((it.optString("source")=="explicit_daily_tag_correction" && it.optString("basis")=="track_tag_feedback") || (it.optString("source")=="explicit_human_blind_batch" && it.optString("basis") in listOf("whole_recording_familiar","listened_full"))) } }
+                .map { group -> group.map { it.getJSONObject("payload") }.filter { it.optString("answer") in listOf(labels(d).first,labels(d).second) && ((it.optString("source")=="explicit_daily_tag_correction" && it.optString("basis")=="track_tag_feedback") || (it.optString("source") in listOf("explicit_human_blind_batch","synthetic_fixture") && it.optString("basis") in listOf("whole_recording_familiar","listened_full"))) } }
                 .filter { rows -> rows.isNotEmpty() && rows.map { it.getString("answer") }.distinct().size==1 }.map { it.first() }
             val hasStudy=store.current(activeProfile,"manifest").any { it.getString("entityId")=="study-v1" }
             if(!hasStudy && usable.any { it.optString("source")=="explicit_daily_tag_correction" }) {
@@ -218,7 +220,7 @@ class PreferenceService @Inject constructor(@param:ApplicationContext private va
             JSONObject().put("failure",LearningFailure.sanitize(computer?.optJSONObject("learning")?.optJSONObject("failure") ?: job?.optJSONObject("failure"))).put("dimension",d).put("annotated",all.filter { dimension(it.getJSONObject("payload"))==d }.groupBy { it.getString("entityId") }.values.count { it.size==1 && it.single().getJSONObject("payload").optString("answer") !in listOf("SKIP","WITHDRAWN") }).put("available",usable.size).put("positive",positive).put("negative",negative)
                 .put("computerMaterial",computer?.optJSONObject("material"))
                 .put("missingTotal",maxOf((if(d=="MOOD" && !hasStudy) 24 else if(d=="MOOD") 16 else 12)-usable.size,((if(d=="MOOD") 8 else 6)-positive).coerceAtLeast(0)+((if(d=="MOOD") 8 else 6)-negative).coerceAtLeast(0))).put("missingPositive",((if(d=="MOOD") 8 else 6)-positive).coerceAtLeast(0)).put("missingNegative",((if(d=="MOOD") 8 else 6)-negative).coerceAtLeast(0))
-                .put("state",store.current(activeProfile,"model").filter { dimension(it.getJSONObject("payload"))==d && it.getJSONObject("payload").optString("category")=="job" }.maxByOrNull { it.getLong("at") }?.getJSONObject("payload")?.optString("state") ?: "idle")
+                .put("state",job?.optString("state") ?: "idle")
         })
     }
     private suspend fun metadataConnection(): JSONObject {
@@ -234,6 +236,8 @@ class PreferenceService @Inject constructor(@param:ApplicationContext private va
         val connection=metadataConnection()
         val peerId = connection.optString("peerId")
         com.tinyfish.jeekmusic.data.sync.LanProtocol(connection, networkPolicy, lan.endpointObserver(peerId), meshAuthFor(peerId)).use { client ->
+            transport = client
+            try {
             val cursor=DesktopResultCursor(store); var pages=0
             do {
                 currentCoroutineContext().ensureActive()
@@ -252,6 +256,7 @@ class PreferenceService @Inject constructor(@param:ApplicationContext private va
             val status=client.call("preference_training",JSONObject().put("protocol",3).put("action","status"))
             store.setLocalForGeneration("desktop-learning",(status.optJSONObject("learning") ?: JSONObject()).toString(),generation)
             status.optJSONArray("heads")?.let { store.setLocalForGeneration("desktop-head-summaries",it.toString(),generation) }
+            } finally { transport = null }
         }
         // At most six exact byte hashes per foreground exchange; already matched signatures resume.
         kotlinx.coroutines.withTimeout(60000) {

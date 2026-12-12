@@ -42,6 +42,7 @@ internal sealed class RowTextOverflowReveal : IDisposable
     OverlayLayer? _layer;
     Border? _surface;
     Rect _sourceRect, _visibleRect;
+    TextBlock? _checkedFits;
     bool _disposed;
     string _reason = "none";
     double _naturalWidth;
@@ -65,6 +66,7 @@ internal sealed class RowTextOverflowReveal : IDisposable
         window.SizeChanged += OnSizeChanged;
         window.PositionChanged += OnPositionChanged;
         window.PropertyChanged += OnWindowChanged;
+        window.ScalingChanged += OnScalingChanged;
         window.Closed += OnClosed;
         host.LayoutUpdated += OnLayout;
         host.EffectiveViewportChanged += OnViewport;
@@ -117,9 +119,9 @@ internal sealed class RowTextOverflowReveal : IDisposable
                 new Rect(t.Bounds.Size).Contains(e.GetPosition(t)))
                 ?? fields.FirstOrDefault(t => t.Classes.Contains("nav-name"));
         }
-        if (ReferenceEquals(field, _source)) return;
+        if (ReferenceEquals(field, _source) || ReferenceEquals(field, _checkedFits)) return;
         Close("candidate-changed");
-        if (field is null || !TryClipped(field, out var source, out var visible, out var width)) { _reason = "fits"; return; }
+        if (field is null || !TryClipped(field, out var source, out var visible, out var width)) { _checkedFits = field; _reason = "fits"; return; }
         _source = field; _row = row; _identity = row.DataContext;
         _column = _songs ? DataGridColumn.GetColumnContainingElement(field)?.Tag as string : null;
         _rowBackground = RowBackground(field, row);
@@ -410,8 +412,9 @@ internal sealed class RowTextOverflowReveal : IDisposable
     void OnDeactivated(object? sender, EventArgs e) => Close("window-inactive");
     void OnSizeChanged(object? sender, SizeChangedEventArgs e) => Close("window-resized");
     void OnPositionChanged(object? sender, PixelPointEventArgs e) => Close("window-moved");
+    void OnScalingChanged(object? sender, EventArgs e) => Close("window-changed");
     void OnWindowChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
-    { if (e.Property == Window.IsVisibleProperty || e.Property.Name is "RenderScaling" or "ActualThemeVariant") Close("window-changed"); }
+    { if (e.Property == Window.IsVisibleProperty || e.Property.Name == "ActualThemeVariant") Close("window-changed"); }
     void OnClosed(object? sender, EventArgs e) => Dispose();
 
     public void Close(string reason)
@@ -424,7 +427,7 @@ internal sealed class RowTextOverflowReveal : IDisposable
         }
         if (_surface is not null) _layer?.Children.Remove(_surface);
         if (_rowBackground is not null) _rowBackground.PropertyChanged -= OnRowBackgroundChanged;
-        _surface = null; _layer = null; _source = null; _row = null; _rowBackground = null; _identity = null;
+        _surface = null; _layer = null; _source = null; _checkedFits = null; _row = null; _rowBackground = null; _identity = null;
         _column = null;
         _reason = reason;
     }
@@ -443,6 +446,7 @@ internal sealed class RowTextOverflowReveal : IDisposable
         _window.SizeChanged -= OnSizeChanged;
         _window.PositionChanged -= OnPositionChanged;
         _window.PropertyChanged -= OnWindowChanged;
+        _window.ScalingChanged -= OnScalingChanged;
         _window.Closed -= OnClosed;
         _host.LayoutUpdated -= OnLayout;
         _host.EffectiveViewportChanged -= OnViewport;

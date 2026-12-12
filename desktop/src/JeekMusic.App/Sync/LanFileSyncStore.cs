@@ -222,6 +222,19 @@ internal sealed partial class LanFileSyncStore:IDisposable
         var old=Convert.ToInt64(Scalar("SELECT backup_bytes FROM operations WHERE id=$id",("$id",operationKey))??0L);
         if(backupTotal-old+bytes>limits.BackupBytes)throw new LanFileDeferred("backup_byte_budget");
     }
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    static extern bool GetDiskFreeSpaceExW(string directoryName, out ulong freeBytesAvailable, out ulong totalNumberOfBytes, out ulong totalNumberOfFreeBytes);
+
+    static (long AvailableFreeSpace, long TotalSize)? DiskSpace(string root)
+    {
+        if (GetDiskFreeSpaceExW(root, out var avail, out var total, out _))
+            return ((long)Math.Min(avail, (ulong)long.MaxValue), (long)Math.Min(total, (ulong)long.MaxValue));
+        var pathRoot = Path.GetPathRoot(root);
+        if (string.IsNullOrEmpty(pathRoot) || pathRoot.StartsWith(@"\\", StringComparison.Ordinal)) return null;
+        var drive = new DriveInfo(pathRoot);
+        return (drive.AvailableFreeSpace, drive.TotalSize);
+    }
+
     public async Task<JsonObject> Finish(string scope,string root,string op,CancellationToken ct,Action<Action> commit)
     {
         var task=Task(scope,Operation(op))??throw new UnauthorizedAccessException();if(S(task["state"]) is "committed" or "acknowledged")return UploadStatus(scope,op);
@@ -238,8 +251,7 @@ internal sealed partial class LanFileSyncStore:IDisposable
             if(audio.Length==0)throw new LanFileDeferred("cue_dependency_unavailable");
         }
         using var mutation=new LanFileMutation(root,path,true);
-        var targetDrive=new DriveInfo(Path.GetPathRoot(root)!);
-        if(targetDrive.AvailableFreeSpace<task["size"]!.GetValue<long>()+Math.Min(5L*1024*1024*1024,Math.Max(256L*1024*1024,targetDrive.TotalSize/20)))throw new LanFileDeferred("target_free_space_reserve");
+        if(DiskSpace(root) is { } targetDrive && targetDrive.AvailableFreeSpace<task["size"]!.GetValue<long>()+Math.Min(5L*1024*1024*1024,Math.Max(256L*1024*1024,targetDrive.TotalSize/20)))throw new LanFileDeferred("target_free_space_reserve");
         // Stage first so a lengthy cross-volume copy never locks the user's existing file.
         await mutation.Stage(part,desired,task["size"]!.GetValue<long>(),op,ct,S(task["stageIdentity"]),S(task["stageStamp"]),(id,stamp)=> { task["stageIdentity"]=id;task["stageStamp"]=stamp;SaveTask(scope,task,S(task["state"])); });
         if(task["modifiedNs"] is not null)mutation.SetModified(N(task["modifiedNs"]));

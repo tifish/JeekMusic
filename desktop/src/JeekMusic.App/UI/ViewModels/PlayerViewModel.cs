@@ -87,7 +87,7 @@ public sealed partial class PlayerViewModel : ObservableObject
 
     public string OutputModeTip => FormatText + "\n" + L.T("点击或右键选择输出设备和模式，查看格式详情。") + "\n" +
         AudioFormatDisplay.Source(_player) + "\n" + AudioFormatDisplay.Device(_player) +
-        "\n" + (AudioFormatDisplay.Warning(_player) ?? "");
+        (AudioFormatDisplay.Warning(_player) is { } warning ? "\n" + warning : "");
 
     // ── 音量（需求 O-4）──
 

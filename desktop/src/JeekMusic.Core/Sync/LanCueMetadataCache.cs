@@ -13,7 +13,9 @@ public static class LanCueMetadataCache
         Directory.CreateDirectory(directory);
         var key=Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(root)+"\n"+relative)));
         var cache=Path.Combine(directory,key+".json");
-        var before=FileMetadata.Observe(root,relative);var version=FileMetadata.Token(before);
+        var before=FileMetadata.Observe(root,relative);
+        if(before["exists"]?.GetValue<bool>()!=true)throw new FileNotFoundException("CUE file not found",relative);
+        var version=FileMetadata.Token(before);
         if(before["size"]!.GetValue<long>()>2_000_000)throw new IOException("CUE too large");
         if(File.Exists(cache) && new FileInfo(cache).Length<=12_100_000) {
             try { var row=JsonNode.Parse(await File.ReadAllTextAsync(cache,ct));if(row is JsonObject record && record["version"]?.GetValue<string>()==version && record["text"] is JsonValue value)return value.GetValue<string>(); }
@@ -25,7 +27,7 @@ public static class LanCueMetadataCache
         var text=await reader.ReadToEndAsync(ct);Interlocked.Add(ref FileMetadata.SidecarParseBytes,input.Position);
         if(FileMetadata.Token(FileMetadata.Observe(root,relative))!=version)throw new IOException("CUE changed during parsing");
         var json=new JsonObject { ["version"]=version,["text"]=text }.ToJsonString();
-        var temporary=cache+".new";await File.WriteAllTextAsync(temporary,json,ct);File.Move(temporary,cache,true);
+        var temporary=cache+"."+Guid.NewGuid().ToString("N")+".new";await File.WriteAllTextAsync(temporary,json,ct);File.Move(temporary,cache,true);
         return text;
     }
 }

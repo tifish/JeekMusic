@@ -86,14 +86,6 @@ public static partial class Win32
     [LibraryImport("user32.dll")]
     public static partial nint RegisterPowerSettingNotification(nint recipient, in Guid powerSettingGuid, int flags);
 
-    [StructLayout(LayoutKind.Sequential)]
-    public struct POWERBROADCAST_SETTING
-    {
-        public Guid PowerSetting;
-        public int DataLength;
-        public int Data;
-    }
-
     /// <summary>QUNS_BUSY = 2（全屏程序）、QUNS_RUNNING_D3D_FULL_SCREEN = 3、QUNS_PRESENTATION_MODE = 4。</summary>
     [LibraryImport("shell32.dll")]
     public static partial int SHQueryUserNotificationState(out int state);
@@ -137,11 +129,6 @@ public static partial class Win32
 
     [LibraryImport("shell32.dll", EntryPoint = "SHFileOperationW")]
     public static partial int SHFileOperation(ref SHFILEOPSTRUCT op);
-
-    // ── 按流量计费的网络 ──
-
-    [LibraryImport("kernel32.dll")]
-    public static partial uint GetCurrentProcessId();
 
     // ── DPAPI 凭据保护（CurrentUser，AOT 安全） ──
 

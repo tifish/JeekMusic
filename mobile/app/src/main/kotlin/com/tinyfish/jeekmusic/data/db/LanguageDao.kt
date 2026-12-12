@@ -27,4 +27,12 @@ interface LanguageDao {
     @Query("SELECT * FROM track_language") suspend fun all(): List<TrackLanguageEntity>
     @Query("SELECT * FROM track_language WHERE track_key = :key") suspend fun forTrack(key: String): List<TrackLanguageEntity>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun save(value: TrackLanguageEntity)
+    @Query(
+        "UPDATE track_language SET signature = (" +
+            "SELECT t.date_modified || ':' || COALESCE(t.modified_nanos, 'null') || ':' || :newSize || ':' || " +
+            "COALESCE(t.start_ms, 'null') || ':' || COALESCE(t.end_ms, 'null') || ':' || t.duration_ms " +
+            "FROM track t WHERE t.track_key = track_language.track_key" +
+            ") WHERE track_key IN (SELECT track_key FROM track WHERE file_key = :fileKey)",
+    )
+    suspend fun renameSignatureForFile(fileKey: String, newSize: Long)
 }

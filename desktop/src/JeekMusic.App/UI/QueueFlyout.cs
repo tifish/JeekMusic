@@ -41,6 +41,7 @@ public static class QueueFlyout
         int dragFrom = -1;
         void Fill()
         {
+            dragFrom = -1;
             generation++;
             visibility?.Cancel("queue-changed");
             currentRow = null;
@@ -103,7 +104,8 @@ public static class QueueFlyout
             grid.Children.Add(handle);
             text.PointerReleased += (_, e) => { if (dragFrom < 0 && e.InitialPressMouseButton == MouseButton.Left) app.Player.JumpTo(index); };
             // 拖动手柄调整顺序
-            handle.PointerPressed += (_, e) => { dragFrom = index; e.Pointer.Capture(handle); e.Handled = true; };
+            handle.PointerPressed += (_, e) => { if (!e.GetCurrentPoint(handle).Properties.IsLeftButtonPressed) return; dragFrom = index; e.Pointer.Capture(handle); e.Handled = true; };
+            handle.PointerCaptureLost += (_, _) => { dragFrom = -1; };
             handle.PointerReleased += (_, e) =>
             {
                 if (dragFrom < 0) return;

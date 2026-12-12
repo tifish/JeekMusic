@@ -37,7 +37,11 @@ public sealed partial class WindowsReplicaService
         this.directory = directory ?? Path.Combine(AppPaths.DataDir, "windows-replicas");
         store = new(this.directory);
         timer = new() { Interval = TimeSpan.FromSeconds(30) };
-        timer.Tick += async (_, _) => await Tick();
+        timer.Tick += async (_, _) =>
+        {
+            try { await Tick(); }
+            catch (Exception e) { Infrastructure.Log.Warn("sync", "Replica periodic tick failed", e); }
+        };
         timer.Start();
         app.OnExit += () => { timer.Stop(); lifetime.Cancel(); lock (controlGate) foreach (var source in running.Values) source.Cancel(); };
     }
@@ -229,7 +233,7 @@ public sealed partial class WindowsReplicaService
                 row["retryAt"] = 0L;
             });
         }
-        catch (Exception exception) when (exception is IOException or OperationCanceledException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or System.Net.Sockets.SocketException or Microsoft.Data.Sqlite.SqliteException)
+        catch (Exception exception) when (exception is IOException or OperationCanceledException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or System.Net.Sockets.SocketException or Microsoft.Data.Sqlite.SqliteException or System.Text.Json.JsonException)
         {
             var code = exception is LanPeerException peer ? peer.Code
                 : exception is GroupSyncException group ? group.Code

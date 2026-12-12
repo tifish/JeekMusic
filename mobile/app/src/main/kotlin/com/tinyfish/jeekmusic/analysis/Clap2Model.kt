@@ -76,6 +76,23 @@ object Clap2Model {
         return i
     }
 
+    private val sharedFft: Fft by lazy { Fft(NFFT) }
+    private val melBounds: Array<IntArray> by lazy {
+        val nFreqs = NFFT / 2 + 1
+        val fb = melFb
+        Array(N_MELS) { m ->
+            var start = nFreqs
+            var end = -1
+            for (k in 0 until nFreqs) {
+                if (fb[k][m] > 0.0) {
+                    if (k < start) start = k
+                    end = k
+                }
+            }
+            intArrayOf(start, end)
+        }
+    }
+
     /** 32kHz 单声道 PCM（最多 10 秒）→ CLAP2 NaFlex 固定 504 patch 输入，与桌面端 Clap2Model.ExtractPatches 一致。 */
     fun extractPatches(pcm32k: FloatArray, offset: Int = 0, length: Int = pcm32k.size - offset): PatchInput {
         val rawLen = min(length, MAX_SAMPLES)
@@ -90,12 +107,13 @@ object Clap2Model {
         val bins = NFFT / 2 + 1
         val frames = min(MAX_TIME_TOKENS * PATCH_TIME, 1 + n / HOP)
         val mel = FloatArray(frames * N_MELS)
-        val fft = Fft(NFFT)
+        val fft = sharedFft
         val re = DoubleArray(NFFT)
         val im = DoubleArray(NFFT)
         val power = DoubleArray(bins)
         val win = hann
         val fb = melFb
+        val bounds = melBounds
         var floorVal = Float.POSITIVE_INFINITY
 
         for (t in 0 until frames) {
@@ -110,9 +128,10 @@ object Clap2Model {
             val rowOffset = t * N_MELS
             for (m in 0 until N_MELS) {
                 var sum = 0.0
-                for (k in 0 until bins) {
-                    val w = fb[k][m]
-                    if (w > 0.0) sum += power[k] * w
+                val startBin = bounds[m][0]
+                val endBin = bounds[m][1]
+                for (k in startBin..endBin) {
+                    sum += power[k] * fb[k][m]
                 }
                 val db = (10.0 * log10(max(sum, 1e-10))).toFloat()
                 mel[rowOffset + m] = db

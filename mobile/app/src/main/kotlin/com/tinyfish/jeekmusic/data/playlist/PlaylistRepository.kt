@@ -55,7 +55,10 @@ class PlaylistRepository @Inject constructor(
 
     /** 导出为扩展 m3u（需求 PL-4）。不可用的条目跳过。 */
     suspend fun exportM3u(id: Long): String {
-        val tracks = dao.items(id).mapNotNull { item -> trackDao.byTrackKeys(listOf(item.trackKey)).firstOrNull() }
+        val items = dao.items(id)
+        val byKey = items.map { it.trackKey }.distinct().chunked(500)
+            .flatMap { trackDao.byTrackKeys(it) }.associateBy { it.trackKey }
+        val tracks = items.mapNotNull { byKey[it.trackKey] }
         return M3u.format(
             tracks.map { t ->
                 val artist = t.artistDisplay.ifEmpty { null }

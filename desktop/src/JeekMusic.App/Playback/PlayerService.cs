@@ -205,6 +205,8 @@ public sealed partial class PlayerService : IDisposable
         }
         catch (Exception e) when (e is DllNotFoundException or InvalidOperationException or EntryPointNotFoundException)
         {
+            _restoringOutput = false;
+            OutputBlockReason = "engine-init-failed";
             Log.Error("player", "libmpv 初始化失败", e);
             Error?.Invoke(L.T("播放内核加载失败：") + e.Message);
             return;
@@ -749,10 +751,10 @@ public sealed partial class PlayerService : IDisposable
         OutputChanged?.Invoke();
     }
 
-    bool ReadEndpoint(string? device, bool bind = false)
+    bool ApplyEndpoint(EndpointVolumeSnapshot? snapshot, bool bind = false)
     {
         EndpointReadPending = false;
-        _endpoint = _endpointVolume?.Capture(device);
+        _endpoint = snapshot;
         if (bind) _boundDeviceId = _endpoint?.DeviceId;
         Volume = _endpoint?.Volume ?? 0;
         VolumeDiagnostic = _endpoint?.Error ?? _endpointVolume?.LastError;
@@ -764,11 +766,12 @@ public sealed partial class PlayerService : IDisposable
         return true;
     }
 
+    bool ReadEndpoint(string? device, bool bind = false) => ApplyEndpoint(_endpointVolume?.Capture(device), bind);
+
     bool SessionAllowsExclusive() => _endpoint is { SessionVolume: >= 99.999, SessionMuted: false };
 
-    bool CheckOutputSafety()
+    bool CheckCapturedOutputSafety()
     {
-        if (!ReadEndpoint(_boundDeviceId ?? Device)) { OutputBlockReason = "endpoint-read-failed"; return false; }
         if (Exclusive)
         {
             if (!SessionAllowsExclusive()) { OutputBlockReason = "session-attenuated-or-unreadable"; return false; }
@@ -779,12 +782,19 @@ public sealed partial class PlayerService : IDisposable
         return true;
     }
 
+    bool CheckOutputSafety()
+    {
+        if (!ReadEndpoint(_boundDeviceId ?? Device)) { OutputBlockReason = "endpoint-read-failed"; return false; }
+        return CheckCapturedOutputSafety();
+    }
+
     /// <summary>250ms 只读同步（含托盘状态）；从不因通知写回。auto 的实际输出固定为解析后的端点。</summary>
     internal void RefreshOutput(bool forceRateRefresh = false)
     {
         EndpointReadPending = false;
         var previous = _endpoint;
         var diagnostic = VolumeDiagnostic;
+        bool readable;
         if (Device is null)
         {
             var desired = _endpointVolume?.Capture(null);
@@ -802,9 +812,13 @@ public sealed partial class PlayerService : IDisposable
                 if (previous != _endpoint || diagnostic != VolumeDiagnostic) OutputChanged?.Invoke();
                 return;
             }
+            readable = ApplyEndpoint(desired, bind: _boundDeviceId is null);
         }
-        var readable = ReadEndpoint(_boundDeviceId ?? Device, bind: _boundDeviceId is null);
-        if (_mpv is not null && !_restoringOutput && (!readable || !CheckOutputSafety()))
+        else
+        {
+            readable = ReadEndpoint(_boundDeviceId ?? Device, bind: _boundDeviceId is null);
+        }
+        if (_mpv is not null && !_restoringOutput && (!readable || !CheckCapturedOutputSafety()))
             BlockOutputRestore(OutputBlockReason ?? "endpoint-read-failed");
         if (previous != _endpoint || diagnostic != VolumeDiagnostic) OutputChanged?.Invoke();
         if (_deviceAudioFormat is not null && (forceRateRefresh || Environment.TickCount64 >= _mixPoll) && _boundDeviceId is { } endpointId)

@@ -501,8 +501,11 @@ class LanSyncService @Inject constructor(
             val id = sync.lanDeviceId()
             val connection = JSONObject().put("host", uri.host).put("port", uri.port).put("pin", uri.pin).put("deviceId", id)
             val client = LanProtocol(connection, networkPolicy); transport = client
-            val response = client.call("pair", JSONObject().put("invitation", uri.token).put("name", Build.MODEL).put("platform", "android"))
-            client.close()
+            val response = try {
+                client.use { it.call("pair", JSONObject().put("invitation", uri.token).put("name", Build.MODEL).put("platform", "android")) }
+            } finally {
+                if (transport === client) transport = null
+            }
             require(response.optInt("protocol") == 4) { "Upgrade the PC for LAN protocol 4" }
             val remoteName = response.optString("name", uri.host)
             connection.put("token", response.getString("token"))
@@ -699,17 +702,20 @@ class LanSyncService @Inject constructor(
                                 }
                             },{ path,entry,deleted -> queueRefresh(mapping,path,entry,deleted) },{},phase={ stage,count,total ->
                                 automation.phase(stage)
-                                if(stage=="transferring")_status.update { it.copy(quiet=false) }
-                                val text=when(stage) {
-                                    "reading_baseline"->context.getString(R.string.sync_reading_baseline,count,total)
-                                    "pc_scan"->context.getString(R.string.sync_pc_scan)
-                                    "reading_manifest"->context.getString(R.string.sync_reading_manifest,count,total)
-                                    "reading_delta"->context.getString(R.string.sync_reading_delta,count,total)
-                                    "phone_scan"->context.getString(R.string.sync_phone_scan,count)
-                                    "reconciling"->context.getString(R.string.sync_reconciling)
-                                    else->context.getString(R.string.sync_recovering)
+                                if(stage=="transferring") {
+                                    _status.update { it.copy(quiet=false) }
+                                } else {
+                                    val text=when(stage) {
+                                        "reading_baseline"->context.getString(R.string.sync_reading_baseline,count,total)
+                                        "pc_scan"->context.getString(R.string.sync_pc_scan)
+                                        "reading_manifest"->context.getString(R.string.sync_reading_manifest,count,total)
+                                        "reading_delta"->context.getString(R.string.sync_reading_delta,count,total)
+                                        "phone_scan"->context.getString(R.string.sync_phone_scan,count)
+                                        "reconciling"->context.getString(R.string.sync_reconciling)
+                                        else->context.getString(R.string.sync_recovering)
+                                    }
+                                    _status.update { it.copy(text=text) }
                                 }
-                                _status.update { it.copy(text=text) }
                             })
                             val pendingLocal=localChanges(mapping)
                             mapping.put("remoteRevision",remoteRevision).put("syncPending",result.deferredCount>0 || pendingLocal)
@@ -740,12 +746,16 @@ class LanSyncService @Inject constructor(
                     fileRoundCompleted=!fileTransferWifiBlocked
                     val nowMs = System.currentTimeMillis()
                     if (!fileTransferWifiBlocked) {
+                        val peersById = store.peers().associateBy { it.getString("peerId") }
                         val waitingPeers=store.mappings().filter { LanMappingTargets.isCurrent(it) && it.optBoolean("enabled",true) }
-                            .map(::mappingPeer).distinct().filter { LanPeerSettings.isPeerInBackoff(store.connection(it), nowMs) }
+                            .map(::mappingPeer).distinct().filter { peerId ->
+                                val peerObj = peersById[peerId] ?: return@filter false
+                                LanPeerSettings.isSyncEnabled(peerObj) && LanPeerSettings.isPeerInBackoff(peerObj, nowMs)
+                            }
                         if(waitingPeers.isNotEmpty()) {
                             peerFailures=true
                             for(peer in waitingPeers.filterNot { it in failedPeers }) {
-                                val peerObj = store.connection(peer)
+                                val peerObj = peersById[peer] ?: continue
                                 val connected = store.liveRoutes.value[peer] is LanConnectionRoute.Connected
                                 val retryRes = if (connected || peerObj.optJSONObject("schedule")?.optString("lastError") == "file_pending") {
                                     R.string.sync_retry_waiting_connected
@@ -795,7 +805,8 @@ class LanSyncService @Inject constructor(
     fun startRecovery() {
         scope.launch(Dispatchers.IO) { gate.withLock {
             try { loadLedger(); recoverPending(); drainRefresh() }
-            catch (e: Exception) { _status.value = _status.value.copy(running = false, problems = (_status.value.problems + problem(e)).distinct()) }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { _status.update { it.copy(running = false, problems = (it.problems + problem(e)).distinct()) } }
         } }
     }
     private fun recoverPending() {

@@ -25,9 +25,12 @@ public sealed class DesktopLyricsWindow : Window
     readonly OutlinedText _line1 = new();
     readonly OutlinedText _line2 = new();
     readonly Border _toolbar;
+    readonly Button _playButton;
     readonly DispatcherTimer _next = new();
     FoundLyrics? _found;
     Track? _track;
+    int _loadVersion;
+    bool _closed;
 
     public DesktopLyricsWindow(PlayerService player, LyricsService lyrics, SettingsStore settings)
     {
@@ -52,6 +55,7 @@ public sealed class DesktopLyricsWindow : Window
             b.Click += (_, _) => action();
             return b;
         }
+        _playButton = Tool(player.IsPlaying ? Icons.Pause : Icons.Play, L.T("播放 / 暂停"), player.PlayPause);
         _toolbar = new Border
         {
             Background = new SolidColorBrush(Color.FromArgb(150, 0, 0, 0)), CornerRadius = new CornerRadius(6), Opacity = 0,
@@ -61,7 +65,7 @@ public sealed class DesktopLyricsWindow : Window
                 Orientation = Orientation.Horizontal, Spacing = 2,
                 Children =
                 {
-                    Tool(Icons.Previous, L.T("上一首"), player.Previous), Tool(Icons.Play, L.T("播放 / 暂停"), player.PlayPause), Tool(Icons.Next, L.T("下一首"), player.Next),
+                    Tool(Icons.Previous, L.T("上一首"), player.Previous), _playButton, Tool(Icons.Next, L.T("下一首"), player.Next),
                     Tool("A−", L.T("缩小字号"), () => Resize(-2)), Tool("A+", L.T("放大字号"), () => Resize(2)),
                     Tool(Icons.Lock, L.T("锁定（鼠标穿透；从托盘或快捷键解锁）"), () => SetLocked(true)),
                     Tool(Icons.Close, L.T("关闭桌面歌词"), () => VisibilityChanged?.Invoke(false)),
@@ -79,22 +83,48 @@ public sealed class DesktopLyricsWindow : Window
         root.PointerPressed += (_, e) => { if (!Locked && e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) BeginMoveDrag(e); };
         Content = root;
         ApplyStyle();
-        settings.Changed += category =>
+        void OnSettingsChanged(string category)
         {
             if (category != "lyrics-window") return;
             ApplyStyle();
-            if (Locked != settings.Current.DesktopLyricsLocked) SetLocked(settings.Current.DesktopLyricsLocked);
-        };
+            if (Locked != settings.Current.DesktopLyricsLocked) ApplyLocked(settings.Current.DesktopLyricsLocked);
+        }
+        void OnTrackChanged(Track? t) { if (IsVisible) Load(t); }
+        void OnStateChanged()
+        {
+            _playButton.Content = player.IsPlaying ? Icons.Pause : Icons.Play;
+            if (!IsVisible || !player.IsPlaying) _next.Stop();
+            else Update();
+        }
+        void OnSeeked() { if (IsVisible) Update(); }
+        void OnLyricsChanged(Track t) { if (IsVisible && t.TrackKey == _track?.TrackKey) Load(t); }
 
-        _next.Tick += (_, _) => { _next.Stop(); Update(); };
-        player.TrackChanged += t => Load(t);
-        player.StateChanged += () => { if (!player.IsPlaying) _next.Stop(); else Update(); };
-        player.Seeked += Update;
-        lyrics.Changed += t => { if (t.TrackKey == _track?.TrackKey) Load(t); };
+        settings.Changed += OnSettingsChanged;
+        _next.Tick += (_, _) => { _next.Stop(); if (IsVisible) Update(); };
+        player.TrackChanged += OnTrackChanged;
+        player.StateChanged += OnStateChanged;
+        player.Seeked += OnSeeked;
+        lyrics.Changed += OnLyricsChanged;
+        PropertyChanged += (_, e) =>
+        {
+            if (e.Property != IsVisibleProperty) return;
+            if (IsVisible) Load(player.CurrentTrack);
+            else _next.Stop();
+        };
         Opened += (_, _) =>
         {
-            SetLocked(_settings.Current.DesktopLyricsLocked);
+            ApplyLocked(_settings.Current.DesktopLyricsLocked);
             Load(player.CurrentTrack);
+        };
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            _next.Stop();
+            settings.Changed -= OnSettingsChanged;
+            player.TrackChanged -= OnTrackChanged;
+            player.StateChanged -= OnStateChanged;
+            player.Seeked -= OnSeeked;
+            lyrics.Changed -= OnLyricsChanged;
         };
     }
 
@@ -105,9 +135,14 @@ public sealed class DesktopLyricsWindow : Window
     /// <summary>锁定：鼠标点击穿透到下面的窗口。</summary>
     public void SetLocked(bool locked)
     {
-        Locked = locked;
+        ApplyLocked(locked);
         _settings.Current.DesktopLyricsLocked = locked;
         _settings.Save("lyrics-window");
+    }
+
+    void ApplyLocked(bool locked)
+    {
+        Locked = locked;
         _toolbar.Opacity = 0;
         if (TryGetPlatformHandle()?.Handle is not { } hwnd) return;
         var style = Win32.GetWindowLongPtr(hwnd, Win32.GWL_EXSTYLE);
@@ -132,19 +167,25 @@ public sealed class DesktopLyricsWindow : Window
         _line2.FontSize = _settings.Current.DesktopLyricsFontSize * 0.7;
     }
 
-    void Load(Track? t)
+    async void Load(Track? t)
     {
+        var version = ++_loadVersion;
         _track = t;
         _found = null;
         _next.Stop();
         Show("", "");
-        if (t is null) return;
-        _ = Task.Run(() => _lyrics.Load(t)).ContinueWith(task =>
+        if (t is null || _closed || !IsVisible) return;
+        try
         {
-            if (_track != t) return;
-            _found = task.Result;
+            var found = await Task.Run(() => _lyrics.Load(t));
+            if (_closed || version != _loadVersion || _track != t || !IsVisible) return;
+            _found = found;
             Update();
-        }, TaskScheduler.FromCurrentSynchronizationContext());
+        }
+        catch (Exception e)
+        {
+            Infrastructure.Log.Warn("lyrics", "桌面歌词加载失败", e);
+        }
     }
 
     void Show(string first, string second)
@@ -185,9 +226,10 @@ public sealed class DesktopLyricsWindow : Window
 public sealed class OutlinedText : Control
 {
     public string Text { get => _text; set { _text = value; InvalidateMeasure(); InvalidateVisual(); } }
-    public IBrush Fill { get; set; } = Brushes.White;
+    public IBrush Fill { get => _fill; set { _fill = value; InvalidateVisual(); } }
     public double FontSize { get => _fontSize; set { _fontSize = value; InvalidateMeasure(); InvalidateVisual(); } }
     string _text = "";
+    IBrush _fill = Brushes.White;
     double _fontSize = 30;
 
     FormattedText Format() => new(_text, System.Globalization.CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,

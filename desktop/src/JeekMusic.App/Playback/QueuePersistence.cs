@@ -9,25 +9,41 @@ namespace JeekMusic.Playback;
 /// 断点续播（需求 P-7，设计 §7.6）：队列存 queue_item 表，当前位置、进度、循环、随机、来源存 kv 表。
 /// 队列变化时防抖 1 秒写入；播放中每 10 秒写一次进度；暂停、退出时也写。
 /// </summary>
-public sealed class QueuePersistence
+public sealed class QueuePersistence : IDisposable
 {
     readonly LibraryDb _db;
     readonly PlayerService _player;
     readonly DispatcherTimer _debounce;
     readonly DispatcherTimer _progress;
+    readonly Action _onQueueChanged;
+    readonly Action _onStateChanged;
+    bool _disposed;
 
     public QueuePersistence(LibraryDb db, PlayerService player)
     {
         _db = db;
         _player = player;
-        _debounce = UiTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, () => { _debounce!.Stop(); SaveQueue(); });
-        _progress = UiTimer(TimeSpan.FromSeconds(10), DispatcherPriority.Background, () => SavePosition());
-        player.Queue.Changed += () => { _debounce.Stop(); _debounce.Start(); };
-        player.StateChanged += () =>
+        _debounce = UiTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, () => { _debounce!.Stop(); if (!_disposed) SaveQueue(); });
+        _progress = UiTimer(TimeSpan.FromSeconds(10), DispatcherPriority.Background, () => { if (!_disposed) SavePosition(); });
+        _onQueueChanged = () => { if (_disposed) return; _debounce.Stop(); _debounce.Start(); };
+        _onStateChanged = () =>
         {
+            if (_disposed) return;
             if (player.IsPlaying) { if (!_progress.IsEnabled) _progress.Start(); }
             else { _progress.Stop(); SavePosition(); }
         };
+        player.Queue.Changed += _onQueueChanged;
+        player.StateChanged += _onStateChanged;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _player.Queue.Changed -= _onQueueChanged;
+        _player.StateChanged -= _onStateChanged;
+        _debounce.Stop();
+        _progress.Stop();
     }
 
     public void SaveQueue()

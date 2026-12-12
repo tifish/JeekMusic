@@ -72,20 +72,26 @@ public static partial class ArtistSplitter
         }
     }
 
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Regex?> RegexCache = new(StringComparer.Ordinal);
+
     private static Regex? BuildRegex(IReadOnlySet<string> separators)
     {
-        var symbols = separators.Where(s => !ArtistSplitConfig.WordSeparators.Contains(s)).ToList();
-        var words = separators.Where(s => ArtistSplitConfig.WordSeparators.Contains(s)).ToList();
-        var alternatives = new List<string>();
-        if (symbols.Count > 0) alternatives.Add($"\\s*(?:{string.Join("|", symbols.Select(Regex.Escape))})\\s*");
-        if (words.Count > 0)
+        var cacheKey = string.Join("\0", separators.OrderBy(s => s, StringComparer.Ordinal));
+        return RegexCache.GetOrAdd(cacheKey, _ =>
         {
-            var wordPattern = string.Join("|", words.Select(w =>
-                Regex.Escape(w.EndsWith('.') ? w[..^1] : w) + (w.EndsWith('.') ? "\\.?" : "")));
-            alternatives.Add($"\\s+(?:{wordPattern})\\s+");
-        }
-        if (alternatives.Count == 0) return null;
-        return new Regex(string.Join("|", alternatives), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            var symbols = separators.Where(s => !ArtistSplitConfig.WordSeparators.Contains(s)).ToList();
+            var words = separators.Where(s => ArtistSplitConfig.WordSeparators.Contains(s)).ToList();
+            var alternatives = new List<string>();
+            if (symbols.Count > 0) alternatives.Add($"\\s*(?:{string.Join("|", symbols.Select(Regex.Escape))})\\s*");
+            if (words.Count > 0)
+            {
+                var wordPattern = string.Join("|", words.Select(w =>
+                    Regex.Escape(w.EndsWith('.') ? w[..^1] : w) + (w.EndsWith('.') ? "\\.?" : "")));
+                alternatives.Add($"\\s+(?:{wordPattern})\\s+");
+            }
+            if (alternatives.Count == 0) return null;
+            return new Regex(string.Join("|", alternatives), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        });
     }
 
     [GeneratedRegex("\\s+")]

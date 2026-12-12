@@ -114,7 +114,7 @@ public sealed class LibrarySnapshot
             };
         }).ToList();
         // "未知艺术家"排在最后（同移动端）
-        artists.Sort((a, b) => a.IsUnknown != b.IsUnknown ? (a.IsUnknown ? 1 : -1) : string.CompareOrdinal(a.SortKey, b.SortKey) is var c && c != 0 ? c : NaturalOrderComparer.Instance.Compare(a.Name, b.Name));
+        artists.Sort((a, b) => a.IsUnknown != b.IsUnknown ? (a.IsUnknown ? 1 : -1) : NaturalOrderComparer.Instance.Compare(a.SortKey, b.SortKey) is var c && c != 0 ? c : NaturalOrderComparer.Instance.Compare(a.Name, b.Name));
         Artists = artists;
         ArtistByKey = artists.ToDictionary(a => a.NameKey);
 
@@ -140,7 +140,11 @@ public sealed class LibrarySnapshot
             }
             // 子文件夹按名称排序（中文按拼音，需求 F-4）
             foreach (var n in nodes.Values)
-                n.Children.Sort((a, b) => string.CompareOrdinal(SortKeys.SortKey(a.Name), SortKeys.SortKey(b.Name)) is var c && c != 0 ? c : NaturalOrderComparer.Instance.Compare(a.Name, b.Name));
+            {
+                if (n.Children.Count <= 1) continue;
+                var keys = n.Children.ToDictionary(c => c, c => SortKeys.SortKey(c.Name));
+                n.Children.Sort((a, b) => NaturalOrderComparer.Instance.Compare(keys[a], keys[b]) is var c && c != 0 ? c : NaturalOrderComparer.Instance.Compare(a.Name, b.Name));
+            }
             roots.Add(root);
         }
         Roots = roots;

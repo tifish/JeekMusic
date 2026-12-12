@@ -85,7 +85,7 @@ public sealed class LyricsService(LibraryService library)
     (FoundLyrics Found, LyricsOrigin Origin, string RawText)? InspectCore(Track t)
     {
         var folder = library.Snapshot.Folder(t.FolderId);
-        var offset = library.Db.LyricsOffsets().FirstOrDefault(o => o.TrackKey == t.TrackKey)?.OffsetMs ?? 0;
+        var offset = library.Db.GetLyricsOffset(t.TrackKey)?.OffsetMs ?? 0;
         FoundLyrics? Make(string text, string source, string? path)
         {
             var parsed = LrcParser.Parse(text);

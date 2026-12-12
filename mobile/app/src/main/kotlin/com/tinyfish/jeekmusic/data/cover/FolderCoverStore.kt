@@ -61,9 +61,9 @@ internal class FolderCoverStore @Inject constructor(
                     else -> it.remove(preference)
                 }
             }
-        } catch (e: java.io.IOException) {
+        } catch (t: Throwable) {
             thumbnail?.delete()
-            throw e
+            throw t
         }
         imageFile(previous)?.delete()
         Unit

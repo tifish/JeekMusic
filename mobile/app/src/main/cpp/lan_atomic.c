@@ -94,7 +94,12 @@ JNIEXPORT void JNICALL Java_com_tinyfish_jeekmusic_data_sync_LanAtomicFiles_setM
     if(futimens(fd,times)<0)fail(env,"timestamp_unavailable");
 }
 JNIEXPORT jobjectArray JNICALL Java_com_tinyfish_jeekmusic_data_sync_LanAtomicFiles_listPage(JNIEnv *env,jobject self,jint fd,jlong cookie) {
-    (void)self;DIR *dir=fdopendir(dup(fd));if(!dir) { fail(env,"directory_state_unknown");return NULL; }
+    (void)self;
+    int dup_fd=dup(fd);
+    if(dup_fd<0) { fail(env,"directory_state_unknown");return NULL; }
+    DIR *dir=fdopendir(dup_fd);
+    if(!dir) { close(dup_fd);fail(env,"directory_state_unknown");return NULL; }
+    if((*env)->EnsureLocalCapacity(env,208)<0) { closedir(dir);return NULL; }
     seekdir(dir,(long)cookie);
     jbyteArray values[200];int count=0;struct dirent *entry;int read_error=0;
     while(count<200) {
@@ -103,13 +108,18 @@ JNIEXPORT jobjectArray JNICALL Java_com_tinyfish_jeekmusic_data_sync_LanAtomicFi
         struct stat st;char type='U';
         if(fstatat(fd,entry->d_name,&st,AT_SYMLINK_NOFOLLOW)==0)type=S_ISDIR(st.st_mode)?'D':S_ISREG(st.st_mode)?'F':'U';
         size_t length=strlen(entry->d_name);jbyteArray bytes=(*env)->NewByteArray(env,(jsize)length+1);
-        if(!bytes) { closedir(dir);return NULL; }
+        if(!bytes) { for(int i=0;i<count;i++) (*env)->DeleteLocalRef(env,values[i]); closedir(dir);return NULL; }
         (*env)->SetByteArrayRegion(env,bytes,0,1,(const jbyte*)&type);(*env)->SetByteArrayRegion(env,bytes,1,(jsize)length,(const jbyte*)entry->d_name);values[count++]=bytes;
     }
     long next=telldir(dir);closedir(dir);
-    if(read_error || next<0) { fail(env,"directory_state_unknown");return NULL; }
-    jclass byte_array=(*env)->FindClass(env,"[B");jobjectArray result=(*env)->NewObjectArray(env,count+1,byte_array,NULL);if(!result)return NULL;
-    char cursor[64];int length=snprintf(cursor,sizeof(cursor),"%ld",next);jbyteArray first=(*env)->NewByteArray(env,length);if(!first)return NULL;
+    if(read_error || next<0) { for(int i=0;i<count;i++) (*env)->DeleteLocalRef(env,values[i]); fail(env,"directory_state_unknown");return NULL; }
+    jclass byte_array=(*env)->FindClass(env,"[B");
+    if(!byte_array) { for(int i=0;i<count;i++) (*env)->DeleteLocalRef(env,values[i]); return NULL; }
+    jobjectArray result=(*env)->NewObjectArray(env,count+1,byte_array,NULL);
+    (*env)->DeleteLocalRef(env,byte_array);
+    if(!result) { for(int i=0;i<count;i++) (*env)->DeleteLocalRef(env,values[i]); return NULL; }
+    char cursor[64];int length=snprintf(cursor,sizeof(cursor),"%ld",next);jbyteArray first=(*env)->NewByteArray(env,length);
+    if(!first) { for(int i=0;i<count;i++) (*env)->DeleteLocalRef(env,values[i]); (*env)->DeleteLocalRef(env,result); return NULL; }
     (*env)->SetByteArrayRegion(env,first,0,length,(const jbyte*)cursor);(*env)->SetObjectArrayElement(env,result,0,first);(*env)->DeleteLocalRef(env,first);
     for(int i=0;i<count;i++) { (*env)->SetObjectArrayElement(env,result,i+1,values[i]);(*env)->DeleteLocalRef(env,values[i]); }
     return result;

@@ -48,11 +48,17 @@ class EmbedDownloadedWorker(context: Context, params: WorkerParameters) : Corout
         val s = settings.current()
         if (!deps.coverStore().canEmbed()) return@withContext Result.success()
         inputData.getLongArray(KEY_TRACKS)?.let { ids ->
-            val tracks = ids.toList().mapNotNull { deps.trackDao().byId(it) }
-            if (s.coverSaveMode == CoverSaveMode.EMBED) deps.coverStore().embedDownloaded(tracks) { isStopped }
+            val idList = ids.toList()
+            val tracks = idList.chunked(500).flatMap { deps.trackDao().byIds(it) }
+            if (s.coverSaveMode == CoverSaveMode.EMBED) {
+                deps.coverStore().embedDownloaded(tracks) { isStopped }
+                if (isStopped) return@withContext Result.retry()
+            }
             if (s.lyricsSaveLocation == LyricsSaveLocation.EMBED) {
                 // 重新读一遍：写入封面后文件大小变了
-                deps.lyrics().embedDownloaded(ids.toList().mapNotNull { deps.trackDao().byId(it) }) { isStopped }
+                val refreshed = idList.chunked(500).flatMap { deps.trackDao().byIds(it) }
+                deps.lyrics().embedDownloaded(refreshed) { isStopped }
+                if (isStopped) return@withContext Result.retry()
             }
             return@withContext Result.success()
         }

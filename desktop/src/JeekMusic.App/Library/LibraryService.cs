@@ -1,6 +1,7 @@
 using System.Text;
 using Avalonia.Threading;
 using JeekMusic.Core.Library;
+using JeekMusic.Core.Text;
 using JeekMusic.Infrastructure;
 using JeekMusic.Platform;
 using JeekMusic.Playback;
@@ -65,14 +66,11 @@ public sealed class LibraryService : ITrackSource, IDisposable
     public ScanConfig CurrentConfig()
     {
         var s = _settings.Current;
-        Encoding? legacy = null;
-        if (!string.IsNullOrEmpty(s.LegacyCharset))
-            try { legacy = Encoding.GetEncoding(s.LegacyCharset); } catch (ArgumentException) { }
         return new ScanConfig(
             new ArtistSplitConfig(s.ArtistSeparators.ToHashSet(), s.ArtistExceptions),
             s.InferFromFileName,
             Enum.TryParse<FileNameFormat>(s.FileNameFormat, out var f) ? f : FileNameFormat.ARTIST_TITLE,
-            legacy);
+            Encodings.ByName(s.LegacyCharset));
     }
 
     // ── 启动 ──
@@ -96,20 +94,35 @@ public sealed class LibraryService : ITrackSource, IDisposable
         finally { _work.Release(); }
     });
 
+    long _snapshotReadGen;
+    long _snapshotAppliedGen;
+
     /// <summary>重新读数据库生成快照（扫描、同步、改规则之后）。</summary>
     public void RebuildSnapshot()
     {
-        var folders = Db.Folders();
-        var tracks = Db.AllTracks();
-        var tags = Db.AllTags().ToDictionary(kv => kv.Key, kv => new SongTags(
+        long gen;
+        List<LibraryFolder> folders;
+        List<Track> tracks;
+        Dictionary<string, Dictionary<string, (string value, string source)>> rawTags;
+        IReadOnlyDictionary<string, SingingLanguage> languages;
+        lock (Db.Gate)
+        {
+            gen = ++_snapshotReadGen;
+            folders = Db.Folders();
+            tracks = Db.AllTracks();
+            rawTags = Db.AllTags();
+            languages = Db.Languages(tracks);
+        }
+        var tags = rawTags.ToDictionary(kv => kv.Key, kv => new SongTags(
             kv.Value.GetValueOrDefault("MOOD").value, kv.Value.GetValueOrDefault("VOICE").value, kv.Value.GetValueOrDefault("GENRE").value,
             kv.Value.GetValueOrDefault("MOOD").source == "MANUAL", kv.Value.GetValueOrDefault("VOICE").source == "MANUAL",
             kv.Value.GetValueOrDefault("GENRE").source == "MANUAL",
             kv.Value.GetValueOrDefault("CALMNESS").value, kv.Value.GetValueOrDefault("CALMNESS").source == "MANUAL") { Origins=kv.Value.ToDictionary(d=>d.Key,d=>d.Value.source) });
-        var snapshot = new LibrarySnapshot(folders, tracks, tags, Db.Languages(tracks));
+        var snapshot = new LibrarySnapshot(folders, tracks, tags, languages);
         Dispatcher.UIThread.Post(() =>
         {
-            if (_cts.IsCancellationRequested) return;
+            if (_cts.IsCancellationRequested || gen < _snapshotAppliedGen) return;
+            _snapshotAppliedGen = gen;
             Snapshot = snapshot;
             SnapshotChanged?.Invoke();
             _memory.AfterLibraryWork(snapshot.Tracks.Count);

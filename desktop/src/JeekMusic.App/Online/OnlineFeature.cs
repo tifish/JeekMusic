@@ -178,7 +178,7 @@ public sealed partial class OnlineFeature : IFeature
                 if (existing.CacheChanged && !_stopped) _app.Lyrics.NotifyChanged(t);
                 return false;
             }
-            if (_app.Db.CachedLyrics(t.TrackKey) is { content: null, fetchedAt: var miss } && now - miss < retry) return false;
+            if (!ignoreMiss && _app.Db.CachedLyrics(t.TrackKey) is { content: null, fetchedAt: var miss } && now - miss < retry) return false;
             var found = await LyricsClient.BestAsync(t.Title, t.ArtistDisplay, t.Album, t.DurationMs / 1000, ct);
             ct.ThrowIfCancellationRequested();
             if (found?.Text is not { } text) { _app.Db.CacheLyrics(t.TrackKey, null, false, null); return false; }
@@ -310,6 +310,7 @@ public sealed partial class OnlineFeature : IFeature
         };
         if (target is not null)
         {
+            if (mode == LyricsSaveLocation.Sidecar) _app.Library.Watcher.Ignore(target);
             if (TryWriteLyrics(target, text))
             {
                 if (target != hidden) TryDeleteLyrics(hidden);

@@ -93,4 +93,7 @@ object DatabaseModule {
 
     @Provides
     fun fileMoveDao(db: JeekDatabase) = db.fileMoveDao()
+
+    @Provides
+    fun languageDao(db: JeekDatabase) = db.languageDao()
 }

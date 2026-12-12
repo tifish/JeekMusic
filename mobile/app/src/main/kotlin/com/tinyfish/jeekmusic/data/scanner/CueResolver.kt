@@ -54,7 +54,7 @@ class CueResolver @Inject constructor(private val tree: DocumentTree) {
         if (audio.durationMs < MIN_DURATION_MS) return null
 
         // 2. 外部 .cue
-        val children = directoryCache.getOrPut(audio.relativePath) { tree.list(folder, audio.relativePath) }
+        val children = directoryCache.getOrPut("${folder.id}:${audio.relativePath}") { tree.list(folder, audio.relativePath) }
         val cues = children.filter { !it.isDirectory && it.name.endsWith(".cue", ignoreCase = true) }
         if (cues.isEmpty()) return null
         val stem = audio.fileName.substringBeforeLast('.')

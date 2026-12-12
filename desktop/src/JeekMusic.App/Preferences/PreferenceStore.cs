@@ -65,6 +65,10 @@ public sealed class PreferenceStore : IDisposable
     {
         lock(gate) { using var c=Command("SELECT key,value FROM local WHERE key LIKE $p ORDER BY key LIMIT $n",("$p",prefix+"%"),("$n",limit)); using var r=c.ExecuteReader(); var values=new Dictionary<string,string>(); while(r.Read()) values[r.GetString(0)]=r.GetString(1); return values; }
     }
+    public int CountLocal(string prefix)
+    {
+        lock(gate) return Convert.ToInt32(Scalar("SELECT COUNT(*) FROM local WHERE key LIKE $p",("$p",prefix+"%")));
+    }
     public void RemoveLocal(string key) { lock(gate) Run("DELETE FROM local WHERE key=$k",("$k",key)); }
     public List<JsonObject> Read(string profile, string? kind = null, bool includeEvaluation = false)
     {
@@ -124,7 +128,7 @@ public sealed class PreferenceStore : IDisposable
                 foreach(var parent in ReadStrings(e["parents"]))
                 {
                     var parentJson=Scalar("SELECT json FROM events WHERE id=$id UNION ALL SELECT json FROM evaluation.events WHERE id=$id",("$id",parent)) as string;
-                    if(parentJson is null) { if(S(e["kind"])=="profile" && e["payload"]?["deleted"]?.GetValue<bool>()==true) continue; throw new InvalidDataException("Missing revision ancestor; send parent page first"); }
+                    if(parentJson is null) throw new InvalidDataException("Missing revision ancestor; send parent page first");
                     var p=JsonNode.Parse(parentJson)!;
                     if(S(p["profileId"])!=S(e["profileId"]) || S(p["entityId"])!=S(e["entityId"]) || S(p["kind"])!=S(e["kind"]) || p["revision"]!.GetValue<long>()>=e["revision"]!.GetValue<long>())
                         throw new InvalidDataException("Invalid revision ancestry");
@@ -138,7 +142,6 @@ public sealed class PreferenceStore : IDisposable
                 Run("INSERT INTO journal(id,sealed) VALUES($id,$s)",("$id",id),("$s",sealedRow?1:0)); added++;
 
             }
-            if(added>0) Run("DELETE FROM local WHERE key='validatedModel'");
             if(localValues!=null) foreach(var (key,value) in localValues) SetLocal(key,value);
             tx.Commit(); transaction=null; return added;
         }

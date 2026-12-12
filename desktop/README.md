@@ -4,7 +4,7 @@ Windows 本地音乐播放器，与 [Android 端](../mobile/)共用曲库规则�
 
 ## 下载与更新
 
-在最新桌面版发布的 Assets 中下载 `JeekMusic-desktop-*-win-x64.zip`。ZIP 的可执行文件和原生库均为 Windows x64。将整个文件夹解压到可写目录后运行 `JeekMusic.exe`，无需安装 .NET。[下载 Windows 桌面版](https://github.com/tifish/JeekMusic/releases?q=desktop-v1.0)
+在最新发布的 Assets 中下载 `JeekMusic-desktop-win-x64.zip`（或运行一键安装脚本 `install.cmd`）。ZIP 的可执行文件和原生库均为 Windows x64。将整个文件夹解压到可写目录后运行 `JeekMusic.exe`，无需安装 .NET。[下载 Windows 桌面版](https://github.com/tifish/JeekMusic/releases/tag/latest)
 
 桌面客户端默认每天检查 GitHub 上的更新。“设置 → 关于”可以手动检查或关闭自动检查。确认下载后，选择重新启动即可更新，曲库和设置继续使用原有数据目录。1.0.248 等旧版通过程序内更新后继续使用 `%LOCALAPPDATA%\JeekMusic`。
 
@@ -54,7 +54,7 @@ Both output modes control the current endpoint master volume; in shared mode thi
 | --- | --- |
 | `JeekMusic.exe` | 唯一启动入口，可从任意工作目录启动 |
 | `runtime/` | 应用程序集、必要的托管及原生依赖；不附带 .NET 运行时，不存 PDB、链接库、编译缓存或测试报告 |
-| `Models/` | YAMNet 模型及已有的附加模型 |
+| `Models/` | CLAP2-XXS 音频模型及已有的附加模型 |
 | `Preferences/Runtime/` | 随包分析脚本与组件描述 |
 | `licenses/`、`LICENSE.txt` | 第三方许可与项目许可证 |
 | `portable.json` | 绿色包布局标记，随包保留 |
@@ -117,7 +117,7 @@ pwsh desktop/tools/test-app.ps1 -Data "$env:TEMP/jeekmusic-smoke" -Seconds 15 -G
 
 ## MCP 接口
 
-开发版和正式发布包均内置相同的 MCP 接口，使用 `JeekMusic.exe --mcp` 通过标准 stdio 连接。支持播放控制、曲库搜索、队列、播放列表、智能标签修正、扫描、音频输出和日志诊断，共 43 个工具。连接配置、参数说明和调试示例见 [MCP 使用文档](docs/mcp.md)。
+开发版和正式发布包均内置相同的 MCP 接口，使用 `JeekMusic.exe --mcp` 通过标准 stdio 连接。支持播放控制、曲库搜索、队列、播放列表、智能标签修正、扫描、音频输出、多设备同步和日志诊断，共 59 个工具。连接配置、参数说明和调试示例见 [MCP 使用文档](docs/mcp.md)。
 
 仓库提供只依赖 Python 标准库的调试客户端：
 

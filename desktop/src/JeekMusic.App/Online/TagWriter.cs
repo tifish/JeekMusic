@@ -121,8 +121,7 @@ public static class TagWriter
                         if (!((ATL.AudioData.IMetaDataIO)audio).Write(stream, changes, new ATL.AudioData.IO.MetaDataIO.WriteTagParams())) throw new IOException("Native tag serializer failed");
                     }
                     var after = TagWriteFrames.Read(temporary);
-                    if (format == "ogg") { TagWriteFrames.CheckOgg(before, after, coverJpeg is not null, lyrics is not null); validated = after; }
-                    else if (format == "mp4") { validated = TagWriteFrames.RetainMp4NonTargets(before, after, coverJpeg, lyrics); File.WriteAllBytes(temporary, validated); }
+                    if (format == "mp4") { validated = TagWriteFrames.RetainMp4NonTargets(before, after, coverJpeg, lyrics); File.WriteAllBytes(temporary, validated); }
                     else if (format == "asf")
                     {
                         validated = TagWriteFrames.RetainAsfNonTargets(before, after, coverJpeg, lyrics); File.WriteAllBytes(temporary, validated);
@@ -189,7 +188,7 @@ public static class TagWriter
         if (b.AsSpan(0, 4).SequenceEqual("RIFF"u8) || b.AsSpan(0, 4).SequenceEqual("FORM"u8)) return "riff";
         if (b.AsSpan(0, 4).SequenceEqual("OggS"u8)) return "ogg";
         if (b.AsSpan(4, 4).SequenceEqual("ftyp"u8)) return "mp4";
-        if (new Guid(b.AsSpan(0, 16)) == Guid.Parse("75B22630-668E-11CF-A6D9-00AA0062CE6C")) return "asf";
+        if (b.Length >= 16 && new Guid(b.AsSpan(0, 16)) == Guid.Parse("75B22630-668E-11CF-A6D9-00AA0062CE6C")) return "asf";
         if (b.AsSpan(0, 4).SequenceEqual("MAC "u8) || b.AsSpan(0, 4).SequenceEqual("wvpk"u8) || b.AsSpan(0, 4).SequenceEqual("tBaK"u8) || b.AsSpan(0, 4).SequenceEqual("MPCK"u8) || b.AsSpan(0, 3).SequenceEqual("MP+"u8)) return "ape";
         var tag = TagWriteFrames.ParseId3(b, true);
         if (tag.End < b.Length - 1 && b[tag.End] == 255 && (b[tag.End + 1] & 0xe0) == 0xe0) return "mp3";

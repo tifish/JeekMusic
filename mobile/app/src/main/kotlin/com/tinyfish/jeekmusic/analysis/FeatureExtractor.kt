@@ -35,19 +35,23 @@ object FeatureExtractor {
     private const val HOP = 256
     private const val FPS = SAMPLE_RATE.toDouble() / HOP
 
+    private val sharedFft: Fft by lazy { Fft(FRAME) }
+    private val hannWindow: DoubleArray by lazy { DoubleArray(FRAME) { 0.5 - 0.5 * cos(2 * PI * it / (FRAME - 1)) } }
+
     fun extract(samples: FloatArray, sampleRate: Int = SAMPLE_RATE): AudioFeatures {
         require(sampleRate == SAMPLE_RATE) { "resample to $SAMPLE_RATE Hz first" }
         val frames = if (samples.size < FRAME) 0 else (samples.size - FRAME) / HOP + 1
         if (frames < 8) return AudioFeatures(null, 0.0, -70.0, 0.0, 0.0, 0.0, 0.0)
 
-        val fft = Fft(FRAME)
-        val window = DoubleArray(FRAME) { 0.5 - 0.5 * cos(2 * PI * it / (FRAME - 1)) }
+        val fft = sharedFft
+        val window = hannWindow
         val bins = FRAME / 2 + 1
         val binHz = SAMPLE_RATE.toDouble() / FRAME
         val lowBin = (150 / binHz).toInt()
 
         val flux = DoubleArray(frames)
         var previous = DoubleArray(bins)
+        var current = DoubleArray(bins)
         var centroidSum = 0.0
         var centroidFrames = 0
         var lowEnergy = 0.0
@@ -62,7 +66,6 @@ object FeatureExtractor {
                 im[i] = 0.0
             }
             fft.transform(re, im)
-            val current = DoubleArray(bins)
             var magSum = 0.0
             var weighted = 0.0
             var fluxSum = 0.0
@@ -84,7 +87,9 @@ object FeatureExtractor {
                 centroidSum += weighted / magSum
                 centroidFrames++
             }
+            val swap = previous
             previous = current
+            current = swap
         }
         flux[0] = 0.0
 

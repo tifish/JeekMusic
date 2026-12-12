@@ -24,6 +24,7 @@ public sealed class SingleInstance : IDisposable
     }
     readonly Mutex _mutex;
     readonly CancellationTokenSource _cts = new();
+    int _disposed;
 
     public bool IsFirst { get; }
 
@@ -79,8 +80,11 @@ public sealed class SingleInstance : IDisposable
 
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         _cts.Cancel();
-        if (IsFirst) _mutex.ReleaseMutex();
+        _cts.Dispose();
+        if (IsFirst)
+            try { _mutex.ReleaseMutex(); } catch (ApplicationException) { }
         _mutex.Dispose();
     }
 }

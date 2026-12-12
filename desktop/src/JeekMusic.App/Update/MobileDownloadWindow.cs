@@ -264,6 +264,8 @@ public sealed class MobileDownloadWindow : Window
     public string? ActiveUrl => _activeUrl;
     public bool QrVisible => _qrSection.IsVisible;
 
+    bool _closed;
+
     void OnExternalStateChanged() => Dispatcher.UIThread.Post(RefreshView);
 
     void InitializeView()
@@ -276,12 +278,14 @@ public sealed class MobileDownloadWindow : Window
 
     void RefreshView()
     {
+        if (_closed) return;
         var current = _app.Updates.CompanionApk.Current();
         var syncing = _app.Updates.CompanionApk.IsSyncing;
         UpdateVersionBadge(current);
 
         if (_app.LanSync.Port == 0)
         {
+            _links = null;
             _phase = "service_stopped";
             _qrSection.IsVisible = false;
             _serviceBlockedSection.IsVisible = true;
@@ -296,12 +300,9 @@ public sealed class MobileDownloadWindow : Window
             return;
         }
 
-        var links = _links ?? _app.LanSync.CreateDownloadLinks();
-        if (links.PreferredUrl is null)
-        {
+        if (_links is null || _links.PreferredUrl is null)
             _links = _app.LanSync.CreateDownloadLinks();
-            links = _links;
-        }
+        var links = _links;
 
         if (links.IsLoopbackOnly && links.ExternalUrl is null)
         {
@@ -550,6 +551,7 @@ public sealed class MobileDownloadWindow : Window
 
     void Cleanup()
     {
+        _closed = true;
         _app.LanSync.Changed -= OnExternalStateChanged;
         _app.Updates.CompanionApk.StateChanged -= OnExternalStateChanged;
         CancelSync();

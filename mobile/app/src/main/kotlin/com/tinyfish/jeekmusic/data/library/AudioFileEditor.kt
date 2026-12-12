@@ -6,6 +6,7 @@ import android.os.Environment
 import android.os.storage.StorageManager
 import android.system.Os
 import android.util.Log
+import com.tinyfish.jeekmusic.data.db.LanguageDao
 import com.tinyfish.jeekmusic.data.db.LibraryFolderEntity
 import com.tinyfish.jeekmusic.data.db.TagDao
 import com.tinyfish.jeekmusic.data.db.TrackDao
@@ -13,6 +14,7 @@ import com.tinyfish.jeekmusic.data.db.TrackEntity
 import com.tinyfish.jeekmusic.data.settings.SettingsRepository
 import com.tinyfish.jeekmusic.playback.PlaybackLog
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
@@ -32,16 +34,59 @@ import javax.inject.Singleton
  * 由调用方改存到隐藏目录。
  */
 @Singleton
-class AudioFileEditor @Inject constructor(
-    @param:ApplicationContext private val context: Context,
-    private val tree: DocumentTree,
-    private val trackDao: TrackDao,
-    private val tagDao: TagDao,
-    private val playingFiles: PlayingFiles,
-    private val settings: SettingsRepository,
-    private val log: PlaybackLog,
-    private val fileState: com.tinyfish.jeekmusic.data.sync.LanFileDatabase = com.tinyfish.jeekmusic.data.sync.LanFileDatabase(context),
-) {
+class AudioFileEditor {
+    private val context: Context
+    private val tree: DocumentTree
+    private val trackDao: TrackDao
+    private val tagDao: TagDao
+    private val playingFiles: PlayingFiles
+    private val settings: SettingsRepository
+    private val log: PlaybackLog
+    private val fileState: com.tinyfish.jeekmusic.data.sync.LanFileDatabase
+    private val languageDao: LanguageDao?
+
+    @Inject constructor(
+        @ApplicationContext context: Context,
+        tree: DocumentTree,
+        trackDao: TrackDao,
+        tagDao: TagDao,
+        playingFiles: PlayingFiles,
+        settings: SettingsRepository,
+        log: PlaybackLog,
+        fileState: com.tinyfish.jeekmusic.data.sync.LanFileDatabase,
+        languageDao: LanguageDao,
+    ) {
+        this.context = context
+        this.tree = tree
+        this.trackDao = trackDao
+        this.tagDao = tagDao
+        this.playingFiles = playingFiles
+        this.settings = settings
+        this.log = log
+        this.fileState = fileState
+        this.languageDao = languageDao
+    }
+
+    constructor(
+        context: Context,
+        tree: DocumentTree,
+        trackDao: TrackDao,
+        tagDao: TagDao,
+        playingFiles: PlayingFiles,
+        settings: SettingsRepository,
+        log: PlaybackLog,
+        fileState: com.tinyfish.jeekmusic.data.sync.LanFileDatabase = com.tinyfish.jeekmusic.data.sync.LanFileDatabase(context),
+    ) {
+        this.context = context
+        this.tree = tree
+        this.trackDao = trackDao
+        this.tagDao = tagDao
+        this.playingFiles = playingFiles
+        this.settings = settings
+        this.log = log
+        this.fileState = fileState
+        this.languageDao = null
+    }
     /** 正在修改的文件：批量获取封面、写入已下载的封面和歌词等可能同时改同一个文件，必须一个一个来。 */
     private val locks = ConcurrentHashMap<String, Mutex>()
 
@@ -112,6 +157,7 @@ class AudioFileEditor @Inject constructor(
                 changed
             } ?: false
         }.onFailure {
+            if (it is CancellationException) throw it
             Log.w(TAG, "edit refused: ${track.fileName}", it)
             log.add("edit refused: ${track.fileName}: ${it.message}")
         }.getOrDefault(false)
@@ -121,7 +167,11 @@ class AudioFileEditor @Inject constructor(
             runCatching {
                 trackDao.updateSize(track.fileKey, size)
                 for (old in setOf(from, track.size)) tagDao.renameSignature(track.fileKey, "${track.dateModified}:$old", "${track.dateModified}:$size")
-            }.onFailure { Log.w(TAG, "Committed tags; database size refresh failed", it) }
+                languageDao?.renameSignatureForFile(track.fileKey, size)
+            }.onFailure {
+                if (it is CancellationException) throw it
+                Log.w(TAG, "Committed tags; database size refresh failed", it)
+            }
         }
         return ok
     }

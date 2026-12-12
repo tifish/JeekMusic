@@ -14,6 +14,7 @@ public sealed class FolderWatcher : IDisposable
     readonly HashSet<long> _syncPending = new();
     readonly Lock _lock = new();
     readonly Timer _timer;
+    bool _disposed;
 
     /// <summary>音乐文件夹里这些目录（相对路径，"\" 结尾）有变化。</summary>
     public event Action<long, IReadOnlyCollection<string>>? DirsChanged;
@@ -104,7 +105,10 @@ public sealed class FolderWatcher : IDisposable
         }
     }
 
-    void Arm() => _timer.Change(2000, Timeout.Infinite);
+    void Arm()
+    {
+        if (!_disposed) _timer.Change(2000, Timeout.Infinite);
+    }
 
     void Fire()
     {
@@ -112,10 +116,17 @@ public sealed class FolderWatcher : IDisposable
         List<long> sync;
         lock (_lock)
         {
+            if (_disposed) return;
             dirs = _pending.Select(kv => (kv.Key, (IReadOnlyCollection<string>)kv.Value.ToList())).ToList();
             _pending.Clear();
             sync = _syncPending.ToList();
             _syncPending.Clear();
+            if (_ignored.Count > 0)
+            {
+                var now = Environment.TickCount64;
+                foreach (var k in _ignored.Where(kv => now >= kv.Value).Select(kv => kv.Key).ToList())
+                    _ignored.Remove(k);
+            }
         }
         foreach (var (id, set) in dirs) DirsChanged?.Invoke(id, set);
         foreach (var id in sync) SyncChanged?.Invoke(id);
@@ -124,7 +135,11 @@ public sealed class FolderWatcher : IDisposable
     /// <summary>接下来几秒内忽略这个路径的变化。</summary>
     public void Ignore(string fullPath, int milliseconds = 5000)
     {
-        lock (_lock) _ignored[fullPath] = Environment.TickCount64 + milliseconds;
+        lock (_lock)
+        {
+            if (_disposed) return;
+            _ignored[fullPath] = Environment.TickCount64 + milliseconds;
+        }
     }
 
     public void Unwatch(long folderId)
@@ -136,8 +151,19 @@ public sealed class FolderWatcher : IDisposable
 
     public void Dispose()
     {
-        FileSystemWatcher[] watchers;lock(_lock) { watchers=_watchers.Values.ToArray();_watchers.Clear();_failed.Clear(); }
-        foreach(var w in watchers)w.Dispose();
+        FileSystemWatcher[] watchers;
+        lock (_lock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            watchers = _watchers.Values.ToArray();
+            _watchers.Clear();
+            _failed.Clear();
+            _pending.Clear();
+            _syncPending.Clear();
+            _ignored.Clear();
+        }
+        foreach (var w in watchers) w.Dispose();
         _timer.Dispose();
     }
 }

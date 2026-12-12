@@ -108,14 +108,15 @@ internal static partial class TagWriteFrames
             replacement.Add(Frame("USLT", [(byte)(version == 4 ? 3 : 1), ..language, ..delimiter, ..Encoded(lyrics, version)], version));
         }
         var changes = fields?.ToDictionary(p => version == 3 && p.Key.Key == "year" ? "TYER" : p.Key.Id3, p => p.Value);
+        var editingYear = changes is not null && (changes.ContainsKey("TYER") || changes.ContainsKey("TDRC"));
         if (changes != null)
         {
             foreach (var (id, value) in changes)
             {
-                if (frames.Any(f => f.Id == id && f.Raw[9] != 0)) throw Unsafe("encoded ID3 text frame");
+                if (frames.Any(f => (f.Id == id || (editingYear && id is "TYER" or "TDRC" && f.Id is "TYER" or "TDRC")) && f.Raw[9] != 0)) throw Unsafe("encoded ID3 text frame");
                 if (value.Length == 0) continue;
                 var old = "";
-                if (id is "TRCK" or "TPOS" or "TYER" or "TDRC" && frames.FirstOrDefault(f => f.Id == id) is { } original)
+                if (id is "TRCK" or "TPOS" or "TYER" or "TDRC" && (frames.FirstOrDefault(f => f.Id == id) ?? (id is "TYER" or "TDRC" ? frames.FirstOrDefault(f => f.Id is "TYER" or "TDRC") : null)) is { } original)
                 {
                     var b = original.Body;
                     old = (b[0] switch
@@ -127,7 +128,7 @@ internal static partial class TagWriteFrames
                 replacement.Add(Frame(id, [(byte)(version == 4 ? 3 : 1), ..Encoded(WithSuffix(id, value, old), version)], version));
             }
         }
-        bool Target(Record f) => changes?.ContainsKey(f.Id) == true || (lyrics is not null && f.Id == "USLT") || (cover is not null && f.Id == "APIC" && PictureType(f) is 0 or 3);
+        bool Target(Record f) => changes?.ContainsKey(f.Id) == true || (editingYear && f.Id is "TYER" or "TDRC") || (lyrics is not null && f.Id == "USLT") || (cover is not null && f.Id == "APIC" && PictureType(f) is 0 or 3);
         if (frames.Any(f => Target(f) && (f.Raw[8] & (version == 4 ? 0x10 : 0x20)) != 0)) throw Unsafe("read-only ID3 target frame");
         using var output = new MemoryStream();
         // Preserve the order and complete raw bytes of every non-target frame, including unknown frames.

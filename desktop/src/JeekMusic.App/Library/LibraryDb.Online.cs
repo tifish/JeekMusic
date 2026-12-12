@@ -14,23 +14,16 @@ public sealed partial class LibraryDb
             Exec("UPDATE track_features SET signature = $s WHERE EXISTS (SELECT 1 FROM track t WHERE t.track_key = track_features.track_key " +
                  "AND t.folder_id = $f AND t.dir = $d AND t.file_name = $n COLLATE NOCASE AND track_features.signature = t.mtime || ':' || t.size)", null,
                 ("$s", $"{mtime}:{size}"), ("$f", folderId), ("$d", dir), ("$n", fileName));
+            Exec("UPDATE track_language SET signature = (SELECT $m || ':' || $s || ':' || COALESCE(t.start_ms, '') || ':' || COALESCE(t.end_ms, '') || ':' || t.duration_ms " +
+                 "FROM track t WHERE t.track_key = track_language.track_key) " +
+                 "WHERE EXISTS (SELECT 1 FROM track t WHERE t.track_key = track_language.track_key " +
+                 "AND t.folder_id = $f AND t.dir = $d AND t.file_name = $n COLLATE NOCASE " +
+                 "AND track_language.signature = t.mtime || ':' || t.size || ':' || COALESCE(t.start_ms, '') || ':' || COALESCE(t.end_ms, '') || ':' || t.duration_ms)", null,
+                ("$m", mtime), ("$s", size), ("$f", folderId), ("$d", dir), ("$n", fileName));
             Exec("UPDATE track SET has_cover = has_cover OR $c, has_lyrics = has_lyrics OR $l, size = $s, mtime = $m " +
                  "WHERE folder_id = $f AND dir = $d AND file_name = $n COLLATE NOCASE", null,
                 ("$c", cover ? 1 : 0), ("$l", lyrics ? 1 : 0), ("$s", size), ("$m", mtime), ("$f", folderId), ("$d", dir), ("$n", fileName));
         });
-    }
-
-    /// <summary>App 内缓存了歌词内容的歌（"已下载的歌词改为写入文件"用，需求 LY-14）。</summary>
-    public Dictionary<string, string> CachedLyricsWithContent()
-    {
-        lock (Gate)
-        {
-            using var cmd = Command("SELECT track_key, content FROM lyrics_cache WHERE content IS NOT NULL");
-            using var r = cmd.ExecuteReader();
-            var map = new Dictionary<string, string>();
-            while (r.Read()) map[r.GetString(0)] = r.GetString(1);
-            return map;
-        }
     }
 
     public void ClearLyricsCache()

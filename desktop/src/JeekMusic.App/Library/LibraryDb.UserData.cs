@@ -173,6 +173,19 @@ public sealed partial class LibraryDb
         }
     }
 
+    internal List<TagOverride> TagOverridesFor(string trackKey)
+    {
+        lock (Gate)
+        {
+            using var cmd = Command("SELECT dimension, value, updated_at FROM tag_override WHERE track_key = $k");
+            cmd.Parameters.AddWithValue("$k", trackKey);
+            using var r = cmd.ExecuteReader();
+            var list = new List<TagOverride>();
+            while (r.Read()) list.Add(new TagOverride(trackKey, r.GetString(0), r.Str(1), r.GetInt64(2)));
+            return list;
+        }
+    }
+
     /// <summary>手动修正一个维度；<paramref name="value"/> 为 null 表示改回自动（这一行保留，同步时告诉别的设备）。</summary>
     public void SetTagOverride(string trackKey, string dimension, string? value, long? updatedAt = null)
     {

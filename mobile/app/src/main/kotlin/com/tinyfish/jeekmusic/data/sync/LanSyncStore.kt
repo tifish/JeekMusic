@@ -187,6 +187,7 @@ class LanSyncStore @Inject constructor(@param:ApplicationContext context: Contex
         introducerName: String,
     ): List<String> {
         var revokedIds: List<String> = emptyList()
+        val removedPeerIds = mutableSetOf<String>()
         update(false) { state ->
             val mesh = ensureMeshObject(state)
             val merged = MeshTrust.mergeDirectory(
@@ -203,7 +204,24 @@ class LanSyncStore @Inject constructor(@param:ApplicationContext context: Contex
 
             val peersList = LanPeerSettings.rows(state).toMutableList()
             if (revokedIds.isNotEmpty()) {
+                for (peer in peersList) {
+                    if (peer.optString("remoteDeviceId") in revokedIds) {
+                        peer.optString("peerId").takeIf { it.isNotEmpty() }?.let(removedPeerIds::add)
+                    }
+                }
                 peersList.removeAll { it.optString("remoteDeviceId") in revokedIds }
+                if (removedPeerIds.isNotEmpty()) {
+                    val existingMappings = state.optJSONArray("mappings")
+                    if (existingMappings != null) {
+                        val kept = JSONArray()
+                        for (i in 0 until existingMappings.length()) {
+                            val m = existingMappings.getJSONObject(i)
+                            if (m.optString("peerId") !in removedPeerIds) kept.put(m)
+                        }
+                        state.put("mappings", kept)
+                    }
+                    if (state.optString("primaryPeerId") in removedPeerIds) state.put("primaryPeerId", "")
+                }
             }
             for (discovered in merged.discoveredConnectablePeers) {
                 val pin = discovered.optString("pin")
@@ -247,6 +265,9 @@ class LanSyncStore @Inject constructor(@param:ApplicationContext context: Contex
                 if (isNew) peersList.add(peer) else peersList[existingIdx] = peer
             }
             state.put("peers", JSONArray(peersList))
+        }
+        if (removedPeerIds.isNotEmpty()) {
+            _liveRoutes.update { it - removedPeerIds }
         }
         return revokedIds
     }
@@ -407,14 +428,17 @@ class LanSyncStore @Inject constructor(@param:ApplicationContext context: Contex
     }
     @Synchronized fun cues(fileKey: String): List<String> {
         val mappings = data.optJSONArray("mappings") ?: return emptyList()
+        val found = linkedSetOf<String>()
         for (i in 0 until mappings.length()) {
             val m = mappings.getJSONObject(i)
             if(!LanMappingTargets.isCurrent(m)) continue
             val prefix = m.getString("volume") + ":" + m.getString("relative")
             if (!fileKey.startsWith(prefix)) continue
-            return fileDatabase.cues(m.getString("key"),fileKey.removePrefix(prefix)).map { m.getString("relative")+LanProtocol.relative(it) }
+            for (cue in fileDatabase.cues(m.getString("key"), fileKey.removePrefix(prefix))) {
+                found += m.getString("relative") + LanProtocol.relative(cue)
+            }
         }
-        return emptyList()
+        return found.toList()
     }
     fun saveMapping(mapping: JSONObject) = update { state ->
         if (!mapping.has("peerId") && state.optString("primaryPeerId").isNotEmpty()) mapping.put("peerId", state.getString("primaryPeerId"))

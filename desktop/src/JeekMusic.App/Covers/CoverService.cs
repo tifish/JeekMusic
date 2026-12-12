@@ -94,13 +94,17 @@ public sealed partial class CoverService
 
     static void TryWrite(string path, byte[] bytes)
     {
+        var tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            var tmp = path + ".tmp";
             File.WriteAllBytes(tmp, bytes);
             File.Move(tmp, path, overwrite: true);
         }
-        catch (IOException e) { Log.Warn("cover", $"写缓存失败：{path}", e); }
+        catch (IOException e)
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch (IOException) { }
+            Log.Warn("cover", $"写缓存失败：{path}", e);
+        }
     }
 
     /// <summary>封面的 Bitmap（内存里缓存最近用过的）。</summary>
@@ -307,9 +311,17 @@ public sealed partial class CoverService
 
     static void WriteImage(string path, byte[] jpeg)
     {
-        var temp = path + ".tmp";
-        File.WriteAllBytes(temp, jpeg);
-        File.Move(temp, path, true);
+        var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllBytes(temp, jpeg);
+            File.Move(temp, path, true);
+        }
+        catch
+        {
+            try { if (File.Exists(temp)) File.Delete(temp); } catch (IOException) { }
+            throw;
+        }
     }
 
     bool WriteSidecar(LibraryFolder folder, Track t, byte[] jpeg)
@@ -355,8 +367,13 @@ public sealed partial class CoverService
 
     void DeleteSidecar(LibraryFolder folder, Track t)
     {
-        if (SidecarFile(folder, t) is not { } p) return;
-        try { _library.Watcher.Ignore(p); File.Delete(p); } catch (IOException) { }
+        var stem = Path.Combine(folder.Root + t.Dir, Path.GetFileNameWithoutExtension(t.FileName));
+        foreach (var ext in ImageExtensions)
+        {
+            var p = stem + ext;
+            if (!File.Exists(p)) continue;
+            try { _library.Watcher.Ignore(p); File.Delete(p); } catch (IOException) { }
+        }
     }
 
     /// <summary>写入后记下文件里有封面（以及歌词）、新的大小和修改时间：扫描不必重新读这个文件。</summary>

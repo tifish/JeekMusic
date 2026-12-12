@@ -26,7 +26,7 @@ jobs:
       run:
         shell: msys2 {0}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - uses: msys2/setup-msys2@v2
         with:
@@ -38,7 +38,8 @@ jobs:
             gcc:p meson:p ninja:p pkgconf:p nasm:p python:p
 
       # 依赖（FFmpeg、libplacebo、libass 等）编好的静态库按版本缓存，mpv 每次都重新编
-      - uses: actions/cache@v4
+      - id: deps
+        uses: actions/cache/restore@v6
         with:
           path: build-libmpv/prefix
           key: libmpv-deps-${{ hashFiles('desktop/tools/libmpv/versions.sh', 'desktop/tools/libmpv/build.sh') }}
@@ -47,13 +48,13 @@ jobs:
       - name: Build
         run: WORK="$PWD/build-libmpv" bash desktop/tools/libmpv/build.sh
 
-      - uses: actions/cache/save@v4
-        if: always()
+      - uses: actions/cache/save@v6
+        if: steps.deps.outputs.cache-hit != 'true'
         with:
           path: build-libmpv/prefix
           key: libmpv-deps-${{ hashFiles('desktop/tools/libmpv/versions.sh', 'desktop/tools/libmpv/build.sh') }}
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: libmpv-lgpl
           path: |
@@ -67,7 +68,7 @@ jobs:
           source desktop/tools/libmpv/versions.sh
           echo "tag=libmpv-lgpl-${MPV_REF#v}-$(date -u +%Y%m%d)-${{ github.run_number }}" >> "$GITHUB_OUTPUT"
 
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.tag.outputs.tag }}
           name: ${{ steps.tag.outputs.tag }}

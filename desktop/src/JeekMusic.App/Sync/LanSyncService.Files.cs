@@ -111,7 +111,6 @@ public sealed partial class LanSyncService
                     string rootId=op=="file_open"?RequireString(a,"rootId"):store.Root(scope,owner);
                     var root=RootPath(rootId);
                     EnsureRootMarker(rootId, root);
-                    using var collectionHandle=_app.GroupSync.PinCollectionRoot(rootId,root);
                     var mutationPath=op=="file_finish"?store.OperationPath(scope,RequireString(a,"operation")):op=="file_delete"?RequireString(a,"path"):op=="file_rename"?RequireString(a,"fromPath"):null;
                     void MutationGuard(Action action) {
                         var path=Path.Combine(root,(mutationPath??throw new InvalidOperationException()).Replace('/',Path.DirectorySeparatorChar));
@@ -131,7 +130,7 @@ public sealed partial class LanSyncService
                     {
                         case "file_open":result=store.Open(auth.Device,owner,rootId,RequireString(a,"mapping"),RequireStringArray(a,"selection"));break;
                         case "file_delta": {
-                            (string Device,string Root,DateTime Expires,IReadOnlyList<JeekMusic.Core.Sync.LanFiles.Entry> Files,IReadOnlyList<string> Selection) plan;
+                            (string Device,string Root,DateTime Expires,IReadOnlyList<JeekMusic.Core.Sync.LanFiles.Entry> Files,Dictionary<string,JeekMusic.Core.Sync.LanFiles.Entry> ByPath,IReadOnlyList<string> Selection) plan;
                             lock(_gate)if(!_plans.TryGetValue(RequireString(a,"plan"),out plan) || plan.Device!=auth.Device || plan.Root!=rootId || plan.Expires<DateTime.UtcNow)throw new UnauthorizedAccessException();
                             result=store.Delta(scope,a["cursor"]?.GetValue<string>()??"",plan.Files,plan.Selection,FileEditTimes.Snapshot(root),token);break;
                         }
@@ -176,7 +175,7 @@ public sealed partial class LanSyncService
                 catch(OperationCanceledException) { _fileStore?.RecordDeferred();return new JsonObject { ["deferred"]=true,["reason"]="cancelled_or_time_budget" }; }
                 catch(Exception e) when(e is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException or System.Text.Json.JsonException)
                 { _fileStore?.RecordDeferred();return new JsonObject { ["deferred"]=true,["reason"]=e is UnauthorizedAccessException?"authorization_changed":"file_busy_unavailable_or_invalid" }; }
-                finally { if(_fileStore!=null) { var diagnostics=_fileStore.Diagnostics();diagnostics["state"]="idle";diagnostics["lastAction"]=op;ConflictCount=_fileStore.PendingConflictCount;diagnostics["pendingConflicts"]=ConflictCount;_fileDiagnostics=diagnostics; }_fileWork.Release();if(op is "file_conflict" or "file_conflict_choose" or "file_conflict_clear" or "file_ack")Notify();if(op is "file_open" or "file_finish" or "file_delete" or "file_ack")ScheduleFileRefresh(); }
+                finally { if(_fileStore!=null) { var diagnostics=_fileStore.Diagnostics();diagnostics["state"]="idle";diagnostics["lastAction"]=op;ConflictCount=_fileStore.PendingConflictCount;diagnostics["pendingConflicts"]=ConflictCount;_fileDiagnostics=diagnostics; }_fileWork.Release();if(op is "file_conflict" or "file_conflict_choose" or "file_conflict_clear" or "file_ack")Notify();if(op is "file_open" or "file_finish" or "file_delete" or "file_ack" or "file_rename")ScheduleFileRefresh(); }
             }
             if(!independent) { handedOff=true;using var ownedLifetime=lifetime;lifetime=null;return await Work(); }
             lock(_gate)

@@ -110,11 +110,16 @@ internal object OggTags {
         require(checksum(raw).copyOfRange(22, 26).contentEquals(expected)) { "Invalid Ogg CRC" }
         return Page(raw, at + raw.size)
     }
+    private val crcTable = IntArray(256) { i ->
+        var r = i shl 24
+        repeat(8) { r = (r shl 1) xor (if (r < 0) 0x04c11db7 else 0) }
+        r
+    }
+
     private fun checksum(bytes: ByteArray): ByteArray {
         var crc = 0
         for (b in bytes) {
-            crc = crc xor ((b.toInt() and 255) shl 24)
-            repeat(8) { crc = (crc shl 1) xor (if (crc < 0) 0x04c11db7 else 0) }
+            crc = (crc shl 8) xor crcTable[((crc ushr 24) xor (b.toInt() and 255)) and 255]
         }
         le32(crc).copyInto(bytes, 22)
         return bytes

@@ -24,8 +24,7 @@ public static partial class LrcParser
 
         foreach (var raw in CueParser.Lines(text))
         {
-            var line = raw.Trim();
-            if (line.StartsWith('﻿')) line = line[1..];
+            var line = raw.TrimStart('\uFEFF').Trim();
             if (line.Length == 0)
             {
                 plain.Add("");

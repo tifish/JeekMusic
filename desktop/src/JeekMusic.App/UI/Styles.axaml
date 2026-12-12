@@ -16,7 +16,6 @@
                 <SolidColorBrush x:Key="SurfacePanelBrush" Color="#EDF4F1" />
                 <SolidColorBrush x:Key="NavSelectionBrush" Color="#CDE5DF" />
                 <SolidColorBrush x:Key="SurfaceCardBrush" Color="#FFFFFF" />
-                <SolidColorBrush x:Key="SurfaceCardHoverBrush" Color="#E3F0EC" />
                 <SolidColorBrush x:Key="SurfaceInputBrush" Color="#FFFFFF" />
                 <SolidColorBrush x:Key="SurfaceInputHoverBrush" Color="#FFFFFF" />
                 <SolidColorBrush x:Key="SurfaceBorderSubtleBrush" Color="#1920433D" />
@@ -25,7 +24,6 @@
                 <SolidColorBrush x:Key="RowHoverBrush" Color="#0D007561" />
                 <SolidColorBrush x:Key="ToastBackgroundBrush" Color="#EB1E2025" />
                 <SolidColorBrush x:Key="ToastForegroundBrush" Color="#FFFFFF" />
-                <SolidColorBrush x:Key="SliderTrackBrush" Color="#24000000" />
             </ResourceDictionary>
             <ResourceDictionary x:Key="Dark">
                 <SolidColorBrush x:Key="CanvasBrush" Color="#0D1718" />
@@ -39,7 +37,6 @@
                 <SolidColorBrush x:Key="SurfacePanelBrush" Color="#101C1C" />
                 <SolidColorBrush x:Key="NavSelectionBrush" Color="#1C3834" />
                 <SolidColorBrush x:Key="SurfaceCardBrush" Color="#182726" />
-                <SolidColorBrush x:Key="SurfaceCardHoverBrush" Color="#223632" />
                 <SolidColorBrush x:Key="SurfaceInputBrush" Color="#1D302F" />
                 <SolidColorBrush x:Key="SurfaceInputHoverBrush" Color="#263B39" />
                 <SolidColorBrush x:Key="SurfaceBorderSubtleBrush" Color="#1FFFFFFF" />
@@ -48,7 +45,6 @@
                 <SolidColorBrush x:Key="RowHoverBrush" Color="#0FFFFFFF" />
                 <SolidColorBrush x:Key="ToastBackgroundBrush" Color="#F02B303A" />
                 <SolidColorBrush x:Key="ToastForegroundBrush" Color="#F5F7FA" />
-                <SolidColorBrush x:Key="SliderTrackBrush" Color="#2EFFFFFF" />
             </ResourceDictionary>
         </ResourceDictionary.ThemeDictionaries>
         <SolidColorBrush x:Key="ArtistAccentBrush" Color="{DynamicResource SystemAccentColor}" />
@@ -475,7 +471,7 @@
     <Style Selector="DataGridCell">
         <Setter Property="FontSize" Value="13.5" />
     </Style>
-    <Style Selector="DataGridCell:current /template/ Rectangle#FocusVisual">
+    <Style Selector="DataGridCell:current /template/ Grid#FocusVisual > Rectangle#FocusVisualPrimary">
         <Setter Property="Stroke" Value="{DynamicResource ArtistAccentBrush}" />
         <Setter Property="StrokeThickness" Value="1" />
         <Setter Property="Opacity" Value="0.6" />
@@ -514,8 +510,8 @@
     <Style Selector="TreeView.collapsed TextBlock.navtitle">
         <Setter Property="IsVisible" Value="False" />
     </Style>
-    <Style Selector="TreeViewItem.droptarget">
-        <Setter Property="Background" Value="{DynamicResource SystemAccentColorDark2}" />
+    <Style Selector="TreeViewItem.droptarget /template/ Border#PART_LayoutRoot">
+        <Setter Property="Background" Value="{DynamicResource NavSelectionBrush}" />
     </Style>
     <Style Selector="TreeViewItem">
         <Setter Property="MinHeight" Value="40" />

@@ -13,6 +13,11 @@ public sealed partial class Shell
 
     // ── 迷你播放器 ──
 
+    void SyncMiniTopmost() => _mini?.SetTopmost(_app.Settings.Current.MiniPlayerTopmost);
+
+    bool IsPointOnAnyScreen(PixelPoint pos) =>
+        _main.Screens.All.Any(s => s.WorkingArea.Contains(pos + new PixelPoint(40, 40)));
+
     public void ShowMiniPlayer()
     {
         if (_mini is null)
@@ -21,7 +26,7 @@ public sealed partial class Shell
             _mini.RestoreRequested += ShowMainWindow;
             _mini.TopmostChanged += v => { _app.Settings.Current.MiniPlayerTopmost = v; _app.Settings.Save("mini"); };
             _mini.Closing += (_, e) => { if (!_main.ExitRequested) { e.Cancel = true; ShowMainWindow(); } };
-            if (_ui.MiniX is { } x && _ui.MiniY is { } y)
+            if (_ui.MiniX is { } x && _ui.MiniY is { } y && IsPointOnAnyScreen(new PixelPoint((int)x, (int)y)))
             {
                 _mini.WindowStartupLocation = WindowStartupLocation.Manual;
                 _mini.Position = new PixelPoint((int)x, (int)y);
@@ -55,14 +60,17 @@ public sealed partial class Shell
         {
             _desktopLyrics = new DesktopLyricsWindow(_app.Player, _app.Lyrics, _app.Settings);
             _desktopLyrics.VisibilityChanged += SetDesktopLyrics;
+            _desktopLyrics.Closing += (_, e) => { if (!_main.ExitRequested) { e.Cancel = true; SetDesktopLyrics(false); } };
+            _desktopLyrics.Closed += (_, _) => { _desktopLyrics = null; };
             var screen = _main.Screens.Primary?.WorkingArea ?? new PixelRect(0, 0, 1920, 1080);
             var scale = _main.Screens.Primary?.Scaling ?? 1;
             _desktopLyrics.Width = _ui.LyricsBarWidth ?? Math.Min(1000, screen.Width / scale * 0.6);
             _desktopLyrics.WindowStartupLocation = WindowStartupLocation.Manual;
-            _desktopLyrics.Position = _ui.LyricsX is { } x && _ui.LyricsY is { } y
+            _desktopLyrics.Position = _ui.LyricsX is { } x && _ui.LyricsY is { } y && IsPointOnAnyScreen(new PixelPoint((int)x, (int)y))
                 ? new PixelPoint((int)x, (int)y)
                 : new PixelPoint(screen.X + (int)((screen.Width - _desktopLyrics.Width * scale) / 2), screen.Y + screen.Height - (int)(140 * scale));
             _desktopLyrics.PositionChanged += (_, _) => { _ui.LyricsX = _desktopLyrics.Position.X; _ui.LyricsY = _desktopLyrics.Position.Y; };
+            _desktopLyrics.SizeChanged += (_, _) => { if (_desktopLyrics.Width > 0) _ui.LyricsBarWidth = _desktopLyrics.Width; };
         }
         _desktopLyrics.Show();
         RebuildTrayMenu();
@@ -122,7 +130,6 @@ public sealed partial class Shell
         _app.ExternalFiles?.Dispose();
         _mini?.Close();
         _desktopLyrics?.Close();
-        if (_desktopLyrics is not null) _ui.LyricsBarWidth = _desktopLyrics.Width;
     }
 
     partial void AfterStartup()

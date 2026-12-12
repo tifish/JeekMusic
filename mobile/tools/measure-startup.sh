@@ -35,7 +35,7 @@ measure() { # measure <标签>
     ttid+=("$(echo "$out" | tr -d '\r' | awk -F': ' '/TotalTime/ {print $2}')")
     sleep 2
     # 例：ActivityTaskManager: Fully drawn com.tinyfish.jeekmusic/.MainActivity: +612ms
-    ttfd+=("$(adb logcat -d -s ActivityTaskManager:I | tr -d '\r' | grep -oE "Fully drawn $pkg[^+]*\+[0-9ms]+" | tail -1 | sed -E 's/.*\+//; s/([0-9]+)s([0-9]+)ms/\1\2/; s/ms//')")
+    ttfd+=("$(adb logcat -d -s ActivityTaskManager:I | tr -d '\r' | grep -oE "Fully drawn $pkg[^+]*\+[0-9ms]+" | tail -1 | sed -E 's/.*\+//' | awk '{ s=0; ms=0; hit=0; if (match($0, /[0-9]+s/)) { s=substr($0, RSTART, RLENGTH-1)+0; hit=1 } if (match($0, /[0-9]+ms/)) { ms=substr($0, RSTART, RLENGTH-2)+0; hit=1 } if (hit) print s*1000 + ms }')")
   done
   printf "%-16s TTID 中位数 %4s ms（%s）\n" "$label" "$(printf '%s\n' "${ttid[@]}" | median)" "${ttid[*]}"
   printf "%-16s TTFD 中位数 %4s ms（%s）\n" "" "$(printf '%s\n' "${ttfd[@]}" | grep . | median)" "${ttfd[*]}"

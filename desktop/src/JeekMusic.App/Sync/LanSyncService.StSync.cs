@@ -223,7 +223,15 @@ public sealed partial class LanSyncService
                 throw new LanFileDeferred("path_ignored");
 
             var fromFull = LanFiles.Resolve(root, fromPath);
-            var toFull = Path.Combine(Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)), toPath.Replace('/', Path.DirectorySeparatorChar));
+            LanFiles.Relative(toPath, false);
+            var cleanRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+            var toFull = cleanRoot;
+            foreach (var part in toPath.Split('/', StringSplitOptions.RemoveEmptyEntries))
+            {
+                toFull = Path.Combine(toFull, part);
+                if (Path.Exists(toFull) && (File.GetAttributes(toFull) & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException("Links are not shared");
+            }
             if (!File.Exists(fromFull))
                 return new JsonObject { ["renamed"] = false, ["reason"] = "source_missing" };
             if (File.Exists(toFull) && !fromFull.Equals(toFull, StringComparison.OrdinalIgnoreCase))
@@ -248,6 +256,7 @@ public sealed partial class LanSyncService
 
             var moved = new FileInfo(toFull);
             var movedNs = checked((moved.LastWriteTimeUtc.Ticks - DateTime.UnixEpoch.Ticks) * 100);
+            FileEditTimes.Remove(fromFull);
             if (oldEditedAtMs > 0)
                 FileEditTimes.Set(toFull, oldEditedAtMs);
 

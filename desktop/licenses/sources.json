@@ -8,5 +8,6 @@
   "CLAP2.txt": "https://huggingface.co/laion/clap2-xxs-audioxl-s1B",
   "Unicode.txt": "https://www.unicode.org/license.txt",
   "Ude-MPL-1.1.txt": "https://raw.githubusercontent.com/yinyue200/ude/master/license/MPL-1.1.txt",
-  "Tmds.DBus.txt": "https://raw.githubusercontent.com/tmds/Tmds.DBus/rel/0.94.1/COPYING"
+  "Tmds.DBus.txt": "https://raw.githubusercontent.com/tmds/Tmds.DBus/rel/0.94.1/COPYING",
+  "whisper-model-LICENSE.txt": "https://github.com/openai/whisper"
 }

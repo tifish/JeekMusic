@@ -43,13 +43,13 @@
 - 按需文件指纹与原地重命名协议扩展（`file_fingerprint`、`file_rename`，原地重命名同步迁移 `FileEditTimes`），以及映射级同步方向（`send_receive` / `send_only` / `receive_only`）。
 - `lan_sync_status` 兼容增加只读 `stSync` 字段（`stfolderCompatible`、`stignoreCompatible`、`persistentWatchRevision`、`fileRenameSupported`、`lanDiscovery`）、`idleEvictions` 与 `recentEvents`（保留最近 20 条脱敏拒绝/错误/驱逐/恢复事件并同步节流写入 `[lan]` 日志；成功鉴权连接另按每设备/来源 60 秒节流输出 `[lan] connected` 脱敏日志），`budgets` 的 TLS 握手与鉴权超时为 15 秒（`handshakeSeconds=15`、`authenticationSeconds=15`）；`lan_sync_control` 增加 `action="probe_lan_discovery"` 触发一次局域网 UDP 探测并返回结果。开发版与正式 NativeAOT 使用同一工具与 Schema。
 
-## 曲库集合与 Windows 文件副本（P3）
+## 曲库集合与 Windows 文件副本（P3，部分已由上方对等网状同步更新）
 
-新增 `sync_collections`、`sync_control`、`sync_status`、`sync_conflicts`、`sync_backups`，完整工具集为 **50 个**。与设置页共用正式服务，详见[副本行为与恢复边界](../../docs/windows-replicas.md)。
+> 注：本节与下方 P2/P0/P1 小节记录各阶段演进背景；当前已升级为上方「对等网状同步」模型，`sync_groups` 与 `sync_collections(action="create")` 已移除，当前完整工具集为 **59 个**。
 
-- `sync_collections`：list 仅 action；create 必填 folderId/name，主 PC 才能创建；bind 必填 collectionId/folderId，新映射保持暂停；unbind 必填 mappingId，要求已暂停且事务已确认。拒绝无关字段。
+- `sync_collections`：当前接口见上方「对等网状同步」（支持 `list` / `roots` / `bind` / `unbind`）。
 - `sync_control`：必填 action/mappingId；start/resume 启用指定映射，sync 执行一轮，pause/cancel 中断该映射并保留检查点。不会默认控制全部连接。
-- `sync_status`：可选 mappingId；最多 8 个保留映射，返回作用域、阶段、游标、退避、未确认事务与冲突数，不输出凭证或原生目录身份。
+- `sync_status`：可选 mappingId；最多 16 个保留映射，返回作用域、阶段、游标、退避、未确认事务与冲突数，不输出凭证或原生目录身份。
 - `sync_conflicts`：必填 action/mappingId；list 可选 offset，最多 100 行；choose 必填 id/replicaId/version，version=null 表示该副本已删除。捕获的双方版本再次校验后才执行。
 - `sync_backups`：必填 action/mappingId；list 可选 offset；restore/purge 必填 receipt，禁止 offset。写操作要求暂停；恢复拒绝再次编辑的现文件，清理要求事务已确认。
 
@@ -217,7 +217,7 @@ Windows 客户端内置 MCP 服务，Debug、Release 和 Native AOT 发布包使
 
 发布包使用解压后的 `JeekMusic.exe` 路径；保留其旁边的 DLL、模型等完整文件。接口不需要 Python、Node.js、管理员权限或额外安装服务。
 
-日常入口为 `bin/JeekMusic.exe`，通过根目录 `build-and-run.cmd` 构建 Windows x64 自包含绿色包，无需系统 .NET。根目录保留入口，运行依赖在 `runtime/`，模型/组件/许可证在各自子目录；默认数据在 `bin/data/`，`JEEKMUSIC_DATA` 优先。普通 build/test 和 publish 不覆盖日常目录。整包复制时保留 `portable.json` 及全部子目录。旧 output 归档和数据迁移规则见 [开发说明](../README.md#开发与验证)。
+日常入口为 `bin/JeekMusic.exe`，通过根目录 `build-and-run.cmd` 构建依赖系统 .NET 10 x64 Runtime 的普通 IL 绿色目录（正式发布包另由 Native AOT 构建，无需系统 .NET）。根目录保留入口，运行依赖在 `runtime/`，模型/组件/许可证在各自子目录；默认数据在 `bin/data/`，`JEEKMUSIC_DATA` 优先。普通 build/test 和 publish 不覆盖日常目录。整包复制时保留 `portable.json` 及全部子目录。旧 output 归档和数据迁移规则见 [开发说明](../README.md#开发与验证)。
 
 只读 `get_diagnostics` 兼容增加 `runtimeDirectory`、`modelsDirectory`、`preferencesDirectory`、`portable` 和 `dataDirectorySource`（portable/environment/localAppData）。`appDirectory` 始终指向包根目录，`processPath` 指向启动入口；`dataDirectory` 和 `logsDirectory` 报告实际路径。输入仍为无参数严格对象，无新增工具或开发开关。开发和 NativeAOT 使用相同描述与 Schema。
 

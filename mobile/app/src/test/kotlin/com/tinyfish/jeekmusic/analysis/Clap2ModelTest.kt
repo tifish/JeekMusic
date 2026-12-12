@@ -1,10 +1,9 @@
 package com.tinyfish.jeekmusic.analysis
 
+import com.tinyfish.jeekmusic.SharedCases
 import com.tinyfish.jeekmusic.data.db.TrackFeaturesEntity
-import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
-import java.io.File
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -12,8 +11,7 @@ import kotlin.math.sin
 
 class Clap2ModelTest {
     @Test fun extractPatchesMatchesOpenClipGoldenFixtures() {
-        val dir = File(System.getProperty("jeek.testcases") ?: "../shared/testcases")
-        val root = JSONObject(File(dir, "clap2-mel.json").readText())
+        val root = SharedCases.load("clap2-mel.json")
         val cases = root.getJSONArray("cases")
         for (ci in 0 until cases.length()) {
             val c = cases.getJSONObject(ci)

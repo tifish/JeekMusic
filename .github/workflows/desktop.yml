@@ -18,7 +18,16 @@ on:
       - ".github/workflows/desktop.yml"
       - "build-and-run.cmd"
   pull_request:
-    paths: ["desktop/**", "shared/**", "JeekTools.NET", "build-and-run.cmd", ".github/workflows/desktop.yml"]
+    paths:
+      - "desktop/**"
+      - "!desktop/docs/**"
+      - "!desktop/**.md"
+      - "!desktop/spike/**"
+      - "!desktop/spike-audio/**"
+      - "shared/**"
+      - "JeekTools.NET"
+      - "build-and-run.cmd"
+      - ".github/workflows/desktop.yml"
   workflow_dispatch:
     inputs:
       cache_only:

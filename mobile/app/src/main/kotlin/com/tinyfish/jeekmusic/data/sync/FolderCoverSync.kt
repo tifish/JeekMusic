@@ -128,7 +128,8 @@ internal class FolderCoverSync(
                         prefs.remove(pref("preview:$name"))
                     } else {
                         val value = JSONObject(payload)
-                        val hash = save(Base64.getDecoder().decode(value.getString("image"))) ?: continue
+                        val decoded = runCatching { Base64.getDecoder().decode(value.getString("image")) }.getOrNull() ?: continue
+                        val hash = save(decoded) ?: continue
                         val track = value.getString("track")
                         prefs[pref(name)] = if (track.isEmpty()) "shared-image" else name + track
                         prefs[pref("preview:$name")] = hash
@@ -184,7 +185,7 @@ internal class FolderCoverSync(
                         else if (digestFormat.matches(hash) && (hash != current[preview] || !File(images, "mesh-$hash").isFile)) {
                             val encoded = data.optString(hash)
                             if (encoded.length !in 4..400000) continue
-                            val bytes = Base64.getDecoder().decode(encoded)
+                            val bytes = runCatching { Base64.getDecoder().decode(encoded) }.getOrNull() ?: continue
                             if (sha(bytes) == hash && save(bytes) != null) current[preview] = hash
                         }
                     }

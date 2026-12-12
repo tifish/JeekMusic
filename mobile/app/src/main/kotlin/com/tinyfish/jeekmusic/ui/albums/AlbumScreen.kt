@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -121,14 +122,16 @@ fun AlbumScreen(
         val list = tracks ?: return@Column
         val album = info ?: return@Column
         // 列表中的条目：页头、按钮、（碟号标题）、歌曲；记下每首歌所在的位置，供定位按钮使用
-        val rows = buildList<Any> {
-            var disc: Int? = null
-            list.forEachIndexed { i, track ->
-                if (album.multiDisc && track.discNo != disc) {
-                    disc = track.discNo
-                    add("disc:${track.discNo ?: 0}")
+        val rows = remember(list, album.multiDisc) {
+            buildList<Any> {
+                var disc: Int? = null
+                list.forEachIndexed { i, track ->
+                    if (album.multiDisc && track.discNo != disc) {
+                        disc = track.discNo
+                        add("disc:${track.discNo ?: 0}")
+                    }
+                    add(IndexedValue(i, track))
                 }
-                add(IndexedValue(i, track))
             }
         }
         val currentRow = rows.indexOfFirst { it is IndexedValue<*> && (it.value as TrackEntity).id == currentTrackId }

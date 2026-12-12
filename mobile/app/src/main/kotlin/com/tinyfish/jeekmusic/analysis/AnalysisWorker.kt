@@ -28,7 +28,7 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.guava.await
 import java.util.UUID
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -57,8 +58,7 @@ class AnalysisWorker(context: Context, params: WorkerParameters) : CoroutineWork
         fun settings(): SettingsRepository
     }
 
-    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
-        Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+    override suspend fun doWork(): Result = withContext(analysisDispatcher) {
         val deps = EntryPointAccessors.fromApplication(applicationContext, Dependencies::class.java)
         if (!inputData.getBoolean(KEY_IGNORE_CHARGING, false) && deps.settings().current().analysisMode == AnalysisMode.MANUAL)
             return@withContext Result.success()
@@ -106,6 +106,12 @@ class AnalysisWorker(context: Context, params: WorkerParameters) : CoroutineWork
         const val TAG_IGNORE_CHARGING = "ignore_charging"
         private const val MAX_TRACKS = 300
         private const val MAX_RUN_MS = 8 * 60_000L
+        private val analysisDispatcher = Executors.newSingleThreadExecutor { runnable ->
+            Thread({
+                Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+                runnable.run()
+            }, "jeek-analysis").apply { isDaemon = true }
+        }.asCoroutineDispatcher()
     }
 }
 

@@ -37,6 +37,24 @@ class PairedPcUpdateBackend @Inject constructor(
 
     override fun handles(info: UpdateInfo): Boolean = info.apkUrl.startsWith(SCHEME_PREFIX)
 
+    private fun meshAuthFor(peerId: String): LanProtocol.MeshAuth {
+        val identity = store.meshIdentity()
+        return object : LanProtocol.MeshAuth {
+            override val meshKey: String = identity.meshKey
+            override val localName: String = android.os.Build.MODEL
+            override fun onMeshAuthenticated(response: JSONObject) {
+                store.updatePeerAuth(
+                    peerId,
+                    response.optString("token"),
+                    response.optString("deviceId"),
+                    response.optString("name"),
+                    response.optJSONArray("lanEndpoints"),
+                    response.optJSONObject("externalEndpoint"),
+                )
+            }
+        }
+    }
+
     override suspend fun fetchLatest(): UpdateInfo? = withContext(Dispatchers.IO) {
         val peers = orderedPeers()
         if (peers.isEmpty()) return@withContext null
@@ -49,7 +67,7 @@ class PairedPcUpdateBackend @Inject constructor(
             currentCoroutineContext().ensureActive()
             val peerId = peer.optString("peerId")
             try {
-                LanProtocol(peer, networkPolicy, store.endpointObserver(peerId), enforceWifiOnly = false).use { client ->
+                LanProtocol(peer, networkPolicy, store.endpointObserver(peerId), meshAuthFor(peerId), enforceWifiOnly = false).use { client ->
                     val caps = client.call("capabilities")
                     anyReachable = true
                     if (caps.optInt("appUpdateProtocol") < 1) return@use
@@ -103,6 +121,7 @@ class PairedPcUpdateBackend @Inject constructor(
             peer,
             networkPolicy,
             store.endpointObserver(peerId),
+            meshAuthFor(peerId),
             enforceWifiOnly = shouldEnforceWifiOnlyForDownload(automatic),
         ).use { client ->
             destination.outputStream().use { output ->

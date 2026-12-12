@@ -68,7 +68,7 @@ public sealed partial class PreferenceTraining
     static bool VersionScopeValid(JsonObject artifact,bool active=false)=>S(artifact["scope"])=="whole_recording" && artifact["analyzerVersion"]?.GetValue<int>()==JeekMusic.Core.Analysis.AnalysisVersions.AnalyzerVersion && (artifact["publicRulesVersion"]?.GetValue<int>()==JeekMusic.Core.Analysis.AnalysisVersions.RulesVersion || active && artifact["publicRulesVersion"]?.GetValue<int>() is 9 or 10);
     public JsonObject DeploymentStatus()
     {
-        lock(deploymentGate) return new JsonObject { ["heads"]=new JsonArray(Dimensions.Select(d=>(JsonNode)new JsonObject { ["dimension"]=d,["enabled"]=activeHeads.ContainsKey(d),["version"]=activeHeads.TryGetValue(d,out var a)?S(a["version"]):null,["blocker"]=activeHeads.ContainsKey(d)?null:service.Store.Local("learning-blocker:"+d) }).ToArray()),["scope"]="exact_recording_whole_windows_cpu_results",["results"]=service.Store.LocalRows("personal-result:",100000).Count };
+        lock(deploymentGate) return new JsonObject { ["heads"]=new JsonArray(Dimensions.Select(d=>(JsonNode)new JsonObject { ["dimension"]=d,["enabled"]=activeHeads.ContainsKey(d),["version"]=activeHeads.TryGetValue(d,out var a)?S(a["version"]):null,["blocker"]=activeHeads.ContainsKey(d)?null:service.Store.Local("learning-blocker:"+d) }).ToArray()),["scope"]="exact_recording_whole_windows_cpu_results",["results"]=service.Store.CountLocal("personal-result:") };
     }
     internal void Activate(string dimension)
     {
@@ -100,6 +100,7 @@ public sealed partial class PreferenceTraining
     public JsonObject ResultsFor(Track track)
     {
         var result=new JsonObject();
+        lock(deploymentGate) if(activeHeads.Count==0) return result;
         if(track.IsCue || service.Store.Local("personal-result:"+track.TrackKey) is not { } raw) return result;
         try
         {

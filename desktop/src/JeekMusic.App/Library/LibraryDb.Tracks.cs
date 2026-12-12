@@ -64,18 +64,6 @@ public sealed partial class LibraryDb
         }
     }
 
-    /// <summary>某个文件夹某个目录里的歌（启动时先只读当前视图需要的，设计 §12）。</summary>
-    public List<Track> TracksInDir(long folderId, string dir)
-    {
-        lock (Gate)
-        {
-            using var cmd = Command($"SELECT {TrackColumns} FROM track WHERE folder_id = $f AND dir = $d");
-            cmd.Parameters.AddWithValue("$f", folderId);
-            cmd.Parameters.AddWithValue("$d", dir);
-            return ReadTracks(cmd);
-        }
-    }
-
     static List<Track> ReadTracks(SqliteCommand cmd)
     {
         using var r = cmd.ExecuteReader();
@@ -226,18 +214,33 @@ public sealed partial class LibraryDb
         var slash = oldRelativePath.LastIndexOf('\\');
         var oldDir = slash < 0 ? "" : oldRelativePath[..(slash + 1)];
         var oldName = oldRelativePath[(slash + 1)..];
-        using var cmd = Command("SELECT id, track_key FROM track WHERE folder_id = $f AND dir = $d AND file_name = $n COLLATE NOCASE", tx);
+        using var cmd = Command("SELECT id, track_key, mtime, size, start_ms, end_ms, duration_ms FROM track WHERE folder_id = $f AND dir = $d AND file_name = $n COLLATE NOCASE", tx);
         cmd.Parameters.AddWithValue("$f", oldFolderId);
         cmd.Parameters.AddWithValue("$d", oldDir);
         cmd.Parameters.AddWithValue("$n", oldName);
-        var rows = new List<(long id, string key)>();
-        using (var r = cmd.ExecuteReader()) while (r.Read()) rows.Add((r.GetInt64(0), r.GetString(1)));
-        foreach (var (id, oldKey) in rows)
+        var rows = new List<(long id, string key, long oldMtime, long size, long? startMs, long? endMs, long durationMs)>();
+        using (var r = cmd.ExecuteReader())
+            while (r.Read()) rows.Add((r.GetInt64(0), r.GetString(1), r.GetInt64(2), r.GetInt64(3),
+                r.IsDBNull(4) ? null : r.GetInt64(4), r.IsDBNull(5) ? null : r.GetInt64(5), r.GetInt64(6)));
+        foreach (var (id, oldKey, oldMtime, size, startMs, endMs, durationMs) in rows)
         {
             var newKey = newKeyOf(oldKey);
+            var oldSig = SingingLanguage.Signature(oldMtime, size, startMs, endMs, durationMs);
+            var newSig = SingingLanguage.Signature(mtime, size, startMs, endMs, durationMs);
+            var languages = new List<(string sig, string data, string source, long updatedAt)>();
+            using (var langCmd = Command("SELECT signature, data, source, updated_at FROM track_language WHERE track_key = $k", tx))
+            {
+                langCmd.Parameters.AddWithValue("$k", oldKey);
+                using var lr = langCmd.ExecuteReader();
+                while (lr.Read()) languages.Add((lr.GetString(0), lr.GetString(1), lr.GetString(2), lr.GetInt64(3)));
+            }
+            if (languages.Count > 0) Exec("DELETE FROM track_language WHERE track_key = $k", tx, ("$k", oldKey));
             Exec("UPDATE track SET folder_id = $f, dir = $d, file_name = $n, track_key = $k, mtime = $m, sort_file = $s WHERE id = $id", tx,
                 ("$f", newFolderId), ("$d", newDir), ("$n", newFileName), ("$k", newKey), ("$m", mtime), ("$s", newSortFile), ("$id", id));
             RekeyReferences(tx, oldKey, newKey);
+            foreach (var (sig, data, source, updatedAt) in languages)
+                Exec("INSERT OR REPLACE INTO track_language(track_key, signature, data, source, updated_at) VALUES($k, $sig, $d, $s, $at)", tx,
+                    ("$k", newKey), ("$sig", sig == oldSig ? newSig : sig), ("$d", data), ("$s", source), ("$at", updatedAt));
         }
     }
 

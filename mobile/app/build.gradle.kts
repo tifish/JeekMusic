@@ -31,7 +31,7 @@ android {
         versionCode = gitCommitCount
         versionName = "v$gitCommitCount"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        // 只打包 64 位 ARM（手机）和 x86_64（模拟器）：LiteRT 和 TagLib 的原生库每种架构几 MB，
+        // 只打包 64 位 ARM（手机）和 x86_64（模拟器）：ONNX Runtime 和 TagLib 的原生库每种架构几 MB，
         // Android 12+ 的手机几乎都是 64 位
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
@@ -77,7 +77,7 @@ android {
     }
 
     // 生成 localeConfig：Android 13+ 可以在系统设置里单独设置 JeekMusic 的语言
-    // 原生库（LiteRT、TagLib）压缩打包：安装包小很多（GitHub 下载和自动更新更快），代价是安装时解压一次
+    // 原生库（ONNX Runtime、TagLib）压缩打包：安装包小很多（GitHub 下载和自动更新更快），代价是安装时解压一次
     packaging {
         jniLibs { useLegacyPackaging = true }
     }
@@ -151,7 +151,7 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     // 读 shared/testcases 的 JSON（android.jar 里的 org.json 在单元测试中只是空壳）
     testImplementation(libs.org.json)
-    // 拼音、繁简的共用用例：JVM 上没有 android.icu，用同源的 ICU4J（版本同 Android 16 的 ICU）
+    // 拼音、繁简的共用用例：JVM 上没有 android.icu，用同源的 ICU4J
     testImplementation(libs.icu4j)
 
     androidTestImplementation(libs.androidx.test.ext.junit)

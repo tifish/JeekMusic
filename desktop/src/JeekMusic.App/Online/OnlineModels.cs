@@ -32,15 +32,6 @@ public static class Sources
         _ => OnlineSource.LRCLIB,
     };
 
-    public static AppSource ToApp(OnlineSource s) => s switch
-    {
-        OnlineSource.NETEASE => AppSource.Netease,
-        OnlineSource.QQ => AppSource.QQ,
-        OnlineSource.ITUNES => AppSource.ITunes,
-        OnlineSource.MUSICBRAINZ => AppSource.MusicBrainz,
-        _ => AppSource.LrcLib,
-    };
-
     public static string Name(OnlineSource s) => s switch
     {
         OnlineSource.NETEASE => L.T("网易云音乐"),

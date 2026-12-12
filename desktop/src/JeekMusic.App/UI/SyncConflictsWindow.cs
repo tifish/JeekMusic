@@ -15,7 +15,7 @@ internal sealed class SyncConflictsWindow : Window
     readonly Button previous=new() { Content=L.T("上一页") };
     readonly Button next=new() { Content=L.T("下一页") };
     int offset;bool busy;bool refreshPending;bool closed;
-    async void OnSyncChanged() => await Refresh();
+    void OnSyncChanged() => Dispatcher.UIThread.Post(() => _ = Refresh());
     public SyncConflictsWindow(AppServices app) {
         this.app=app;Title=L.T("同步冲突");Width=760;Height=620;MinWidth=480;MinHeight=400;
         var panel=new DockPanel { Margin=new Thickness(20) };
@@ -29,7 +29,7 @@ internal sealed class SyncConflictsWindow : Window
         previous.Click+=async (_,_)=> { offset=Math.Max(0,offset-100);await Refresh(); };
         next.Click+=async (_,_)=> { offset+=100;await Refresh(); };refresh.Click+=async (_,_)=>await Refresh();
         var timer=new DispatcherTimer { Interval=TimeSpan.FromSeconds(5) };timer.Tick+=async (_,_)=>await Refresh();
-        Opened+=async (_,_)=> { app.LanSync.Changed+=OnSyncChanged;await Refresh();timer.Start(); };
+        Opened+=async (_,_)=> { app.LanSync.Changed+=OnSyncChanged;await Refresh();if(!closed)timer.Start(); };
         Closed+=(_,_)=> { closed=true;app.LanSync.Changed-=OnSyncChanged;timer.Stop(); };
     }
     async Task Refresh() {

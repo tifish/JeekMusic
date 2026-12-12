@@ -14,6 +14,8 @@ object SharedCases {
     }
 
     fun load(name: String): JSONObject = JSONObject(File(dir, name).readText(Charsets.UTF_8))
+
+    fun loadArray(name: String): JSONArray = JSONArray(File(dir, name).readText(Charsets.UTF_8))
 }
 
 fun JSONObject.cases(key: String = "cases"): List<JSONObject> = getJSONArray(key).objects()

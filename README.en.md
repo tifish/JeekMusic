@@ -15,14 +15,14 @@ A clean, restrained **Windows & Android local music player**: organize your libr
 - **Zero DSP Interference & Wide Format Support**: Desktop playback is powered by a custom audio-only LGPL `libmpv` build with gapless playback, sample-accurate CUE sheet transitions, 100% fixed software volume (directly controlling the hardware endpoint master volume), and support for FLAC, WAV, AIFF, APE, WMA, TAK, WV, ALAC, Opus, and more. On Android, the app performs no resampling or audio effects, outputs 24-bit audio as floating-point PCM without truncation, and supports low-power audio offload when the screen is off.
 
 ### Offline AI Smart Tags, Vocal Language Detection & Personal Learning
-- **4-Dimension On-Device Audio Analysis**: Uses a local YAMNet model to classify **Workout / Non-Workout**, **Vocal / Instrumental**, **Classical / Non-Classical**, and **Calm / Non-Calm**, with combinable cross-dimension filters (e.g., *Calm + Instrumental* or *Workout + Chinese*) shared across all views.
+- **4-Dimension On-Device Audio Analysis**: Uses a local CLAP2-XXS model to classify **Workout / Non-Workout**, **Vocal / Instrumental**, **Classical / Non-Classical**, and **Calm / Non-Calm**, with combinable cross-dimension filters (e.g., *Calm + Instrumental* or *Workout + Chinese*) shared across all views.
 - **Local Singing Language Detection**: Uses a local Whisper tiny multilingual model to identify **Chinese / English / Mixed** vocals directly from audio rather than guessing from track titles, with manual overrides synced across paired devices.
 - **Personal Tag Learning**: Everyday manual corrections across the four dimensions serve as personal preference feedback. Windows can optionally train personal heads locally using CLAP and activate them automatically after independent validation. See [Personal Tag Learning](docs/personal-tag-learning.md) (in Chinese).
 - **100% Local & Resource-Conscious**: No audio, playlists, or labels are ever uploaded. Desktop analysis runs at low priority and pauses during fullscreen apps; Android analyzes only while charging by default. **Analysis results computed on PC sync straight to your phone** so your phone doesn't have to burn battery repeating the work.
 
 ### Unified Windows & Android Experience with Account-Free P2P Sync
 - **Identical Library Rules Across Platforms**: Windows and Android share the same parsing, artist splitting, Pinyin sorting, CUE splitting, and smart-tag rules — your library behaves identically on both desktop and phone.
-- **Native Peer-to-Peer Sync (No Cloud Account or Relay)**: Pair via QR code with TLS certificate pinning; supports on-demand LAN auto-discovery, optional external port-forwarding QR connections, multiple PCs/phones, and personal-data sync groups. See [Device Music Sync](docs/lan-sync.md) (in Chinese).
+- **Native Peer-to-Peer Mesh Sync (No Cloud Account or Relay)**: Inspired by Syncthing, devices connect in a decentralized mesh with no sync groups required. Pair with any single device in the network to automatically receive authorization and connection endpoints for all devices in the mesh, with per-device sync toggles. See [Mesh Sync](docs/mesh-sync.md) and [Device Music Sync](docs/lan-sync.md) (in Chinese).
 - **Files and Personal Data Move Together**:
   - Incremental two-way file sync with automatic recovery backups before overwrite or deletion. When only embedded covers or lyrics change, unchanged audio bytes are reused automatically instead of re-transferring entire lossless files. Supports Wi-Fi-only sync and Syncthing compatibility (`.stfolder` / `.stignore`).
   - Playlists, pinned artists, smart-tag results, manual corrections, and per-track lyric offsets merge automatically.
@@ -57,8 +57,8 @@ Android:
 
 | Directory | Contents | Status |
 |---|---|---|
-| [`desktop/`](desktop/) | Desktop client (Windows, Avalonia + .NET / Native AOT), including the [Desktop README](desktop/README.md) and [MCP Guide](desktop/docs/mcp.md) | 1.0 released — see [Releases](https://github.com/tifish/JeekMusic/releases?q=desktop-v1.0) |
-| [`mobile/`](mobile/) | Mobile client (Android, Kotlin + Jetpack Compose): standalone Gradle project with its own [Mobile README](mobile/README.md), docs (`mobile/docs/`), dev tools (`mobile/tools/`), and store metadata (`mobile/fastlane/`) | 1.0 released — see [Releases](https://github.com/tifish/JeekMusic/releases) |
+| [`desktop/`](desktop/) | Desktop client (Windows, Avalonia + .NET / Native AOT), including the [Desktop README](desktop/README.md) and [MCP Guide](desktop/docs/mcp.md) | Actively released — see [Releases](https://github.com/tifish/JeekMusic/releases/tag/latest) |
+| [`mobile/`](mobile/) | Mobile client (Android, Kotlin + Jetpack Compose): standalone Gradle project with its own [Mobile README](mobile/README.md), docs (`mobile/docs/`), dev tools (`mobile/tools/`), and store metadata (`mobile/fastlane/`) | Actively released — see [Releases](https://github.com/tifish/JeekMusic/releases/tag/latest) |
 | [`shared/`](shared/) | Shared Pinyin tables, sync contracts, and cross-platform test cases | Actively maintained |
 
 Windows and Android are built, tested, and released independently via GitHub Actions.

@@ -107,14 +107,16 @@ public sealed class Scanner(LibraryDb db)
         Progress?.Invoke(0, total);
 
         // 解析：工作线程读标签，结果交给这里写数据库
-        var results = new BlockingCollection<(string rel, TrackTags? tags, (Core.Library.CueSheet, Core.Library.CueFile)? cue)>(BatchSize * 2);
+        using var workerCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var workerToken = workerCts.Token;
+        using var results = new BlockingCollection<(string rel, TrackTags? tags, (Core.Library.CueSheet, Core.Library.CueFile)? cue)>(BatchSize * 2);
         var queue = new ConcurrentQueue<string>(toParse);
         var workers = Enumerable.Range(0, Math.Clamp(Environment.ProcessorCount / 2, 1, 6)).Select(_ => new Thread(() =>
         {
             SystemState.BeginBackgroundThread();
             try
             {
-                while (!ct.IsCancellationRequested && queue.TryDequeue(out var rel))
+                while (!workerToken.IsCancellationRequested && queue.TryDequeue(out var rel))
                 {
                     TrackTags? tags = null;
                     try { tags = TagReader.Read(root + rel); }
@@ -126,14 +128,14 @@ public sealed class Scanner(LibraryDb db)
                     var (mtime, size) = audio[rel];
                     var file = MakeFile(folder, rel, mtime, size);
                     var cue = CueLocator.Resolve(file, tags, dirFiles.GetValueOrDefault(file.Dir) ?? []);
-                    results.Add((rel, tags, cue), ct);
+                    results.Add((rel, tags, cue), workerToken);
                 }
             }
             catch (OperationCanceledException) { }
             finally { SystemState.EndBackgroundThread(); }
         }) { IsBackground = true, Name = "scan-worker" }).ToList();
         foreach (var w in workers) w.Start();
-        _ = Task.Run(() =>
+        var joiner = Task.Run(() =>
         {
             foreach (var w in workers) w.Join();
             results.CompleteAdding();
@@ -162,13 +164,21 @@ public sealed class Scanner(LibraryDb db)
             batch.Clear();
             Progress?.Invoke(done, total);
         }
-        foreach (var r in results.GetConsumingEnumerable())
+        try
         {
-            batch.Add(r);
-            if (batch.Count >= BatchSize) Flush();
+            foreach (var r in results.GetConsumingEnumerable(workerToken))
+            {
+                batch.Add(r);
+                if (batch.Count >= BatchSize) Flush();
+            }
+            ct.ThrowIfCancellationRequested();
+            Flush();
         }
-        ct.ThrowIfCancellationRequested();
-        Flush();
+        finally
+        {
+            workerCts.Cancel();
+            joiner.GetAwaiter().GetResult();
+        }
 
         lock (db.Gate)
         {

@@ -48,7 +48,10 @@ class OnlineLyricsClient @Inject constructor(
                         .take(2)
                         .firstNotNullOfOrNull { lyricsOf(it) }
                 }
-            }.onFailure { error = it }
+            }.onFailure {
+                if (it is kotlinx.coroutines.CancellationException) throw it
+                error = it
+            }
             if (found.isSuccess) anySucceeded = true
             found.getOrNull()?.let { return@withContext it }
         }
@@ -64,8 +67,11 @@ class OnlineLyricsClient @Inject constructor(
         val found = when (source) {
             OnlineSource.LRCLIB -> lrcLib.search(title, artist)
             else -> coroutineScope {
-                songs(source, title, artist).take(SEARCH_COUNT).map { song -> async { runCatching { lyricsOf(song) }.getOrNull() } }
-                    .awaitAll().filterNotNull()
+                songs(source, title, artist).take(SEARCH_COUNT).map { song ->
+                    async {
+                        runCatching { lyricsOf(song) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrNull()
+                    }
+                }.awaitAll().filterNotNull()
             }
         }
         found.map { it.copy(matched = matcher.titleMatches(title, it.trackName) && (artist.isNullOrBlank() || matcher.artistMatches(artist, it.artistName))) }

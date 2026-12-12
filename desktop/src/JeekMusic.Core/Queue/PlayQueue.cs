@@ -189,9 +189,8 @@ public sealed class PlayQueue
         if (_items.Count == 0) { Changed?.Invoke(); return; }
         // 没有来源时用队列里现有的歌（不含手动添加的）
         var list = _sourceList ?? _items.Where(e => !e.Manual).Select(e => e.TrackId).Distinct().ToList();
-        if (enabled) Apply(list, history: [], reshuffle: true);
-        else Apply(list, history: null);
-        Changed?.Invoke();
+        var notified = enabled ? Apply(list, history: [], reshuffle: true) : Apply(list, history: null);
+        if (!notified) Changed?.Invoke();
     }
 
     /// <summary>
@@ -200,7 +199,7 @@ public sealed class PlayQueue
     /// 保持原来的随机顺序，新的插到随机位置（<paramref name="reshuffle"/> 时全部重新打乱）；
     /// 为 null 时按列表顺序，当前歌曲放在它在列表里的位置。
     /// </summary>
-    void Apply(IReadOnlyList<long> list, List<long>? history, bool reshuffle = false)
+    bool Apply(IReadOnlyList<long> list, List<long>? history, bool reshuffle = false)
     {
         var c = CurrentIndex;
         var current = _items[c];
@@ -212,11 +211,24 @@ public sealed class PlayQueue
         {
             before = history.Where(id => inList.Contains(id) && id != current.TrackId).Distinct().ToList();
             var played = before.ToHashSet();
-            var kept = reshuffle ? new List<long>() : laterSource.Where(id => inList.Contains(id) && id != current.TrackId && !played.Contains(id)).Distinct().ToList();
-            var keptSet = kept.ToHashSet();
-            foreach (var id in list.Where(id => id != current.TrackId && !played.Contains(id) && !keptSet.Contains(id)).Distinct())
-                kept.Insert(_random.Next(kept.Count + 1), id);
-            after = kept;
+            if (reshuffle)
+            {
+                var shuffled = list.Where(id => id != current.TrackId && !played.Contains(id)).Distinct().ToList();
+                for (var i = shuffled.Count - 1; i > 0; i--)
+                {
+                    var j = _random.Next(i + 1);
+                    (shuffled[i], shuffled[j]) = (shuffled[j], shuffled[i]);
+                }
+                after = shuffled;
+            }
+            else
+            {
+                var kept = laterSource.Where(id => inList.Contains(id) && id != current.TrackId && !played.Contains(id)).Distinct().ToList();
+                var keptSet = kept.ToHashSet();
+                foreach (var id in list.Where(id => id != current.TrackId && !played.Contains(id) && !keptSet.Contains(id)).Distinct())
+                    kept.Insert(_random.Next(kept.Count + 1), id);
+                after = kept;
+            }
         }
         else
         {
@@ -247,8 +259,8 @@ public sealed class PlayQueue
             oldAfter.Select(e => e.TrackId).SequenceEqual(manual.Select(e => e.TrackId).Concat(after)))
         {
             var anchor = sourceAnchor ? CurrentIndex : -1;
-            if (SourceAnchorIndex != anchor) { SourceAnchorIndex = anchor; Changed?.Invoke(); }
-            return;
+            if (SourceAnchorIndex != anchor) { SourceAnchorIndex = anchor; Changed?.Invoke(); return true; }
+            return false;
         }
 
         _items.Clear();
@@ -259,6 +271,7 @@ public sealed class PlayQueue
         CurrentIndex = before.Count;
         SourceAnchorIndex = sourceAnchor ? CurrentIndex : -1;
         Changed?.Invoke();
+        return true;
     }
 
     static int IndexOf(IReadOnlyList<long> list, long id)

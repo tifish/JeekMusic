@@ -163,13 +163,13 @@ public static class Pinyin
         foreach (var rune in decomposed.EnumerateRunes())
         {
             if (t.Mn.Contains(rune.Value) && last >= 0 && t.LatinOrDigit.Contains(last)) continue;
-            stripped.Append(rune.ToString());
+            AppendRune(stripped, rune.Value);
             last = rune.Value;
         }
         foreach (var rune in stripped.ToString().Normalize(NormalizationForm.FormC).EnumerateRunes())
         {
             if (t.LatinAscii.TryGetValue(rune.Value, out var ascii)) result.Append(ascii);
-            else result.Append(rune.ToString());
+            else AppendRune(result, rune.Value);
         }
     }
 

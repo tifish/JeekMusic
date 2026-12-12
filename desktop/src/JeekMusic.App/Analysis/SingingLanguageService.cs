@@ -37,7 +37,14 @@ public sealed partial class SingingLanguageService : IDisposable
         prepareEngine=prepare; analyzeTrack=analyze;
         model=Path.Combine(modelDirectory??Path.Combine(AppPaths.DataDir,"models","singing-language"),"ggml-tiny.bin");
     }
-    public bool ModelReady => File.Exists(model) && new FileInfo(model).Length==ModelBytes;
+    public bool ModelReady
+    {
+        get
+        {
+            try { var info = new FileInfo(model); return info.Exists && info.Length == ModelBytes; }
+            catch (IOException) { return false; }
+        }
+    }
     public bool Busy { get { lock(gate) return state is "preparing" or "running" or "cancelling"; } }
     public string StatusText { get { lock(gate) return automationAttached && !Busy && !automaticSuppressed && automaticWaiting is not null && state!="failed"
         ? L.T(automaticWaiting) : state switch {

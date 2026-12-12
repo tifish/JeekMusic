@@ -1,6 +1,6 @@
 package com.tinyfish.jeekmusic.data.sync
 
-import org.json.JSONArray
+import com.tinyfish.jeekmusic.SharedCases
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
@@ -18,7 +18,7 @@ class LanAudioEnvelopeTest {
         assertFalse(LanAudioEnvelope("wav",44,1048576,"a".repeat(64)).matches(LanAudioEnvelope("flac",44,1048576,"a".repeat(64))))
     }
     @Test fun sharedLayoutsAndExactMediaDigestsAgreeAcrossTagRelocation() {
-        val cases=JSONArray(File(System.getProperty("jeek.testcases"),"audio-envelope.json").readText())
+        val cases = SharedCases.loadArray("audio-envelope.json")
         val directory=kotlin.io.path.createTempDirectory("audio-layout-").toFile()
         try {
             for(i in 0 until cases.length()) {

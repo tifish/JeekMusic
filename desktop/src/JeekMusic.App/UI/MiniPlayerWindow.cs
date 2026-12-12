@@ -14,13 +14,31 @@ public partial class MiniPlayerWindow : Window
 
     public MiniPlayerWindow() => InitializeComponent();
 
+    bool _syncingTopmost;
+
+    public void SetTopmost(bool topmost)
+    {
+        _syncingTopmost = true;
+        try
+        {
+            Topmost = topmost;
+            PinButton.IsChecked = topmost;
+        }
+        finally { _syncingTopmost = false; }
+    }
+
     public MiniPlayerWindow(PlayerViewModel vm, bool topmost) : this()
     {
         DataContext = vm;
         PlaybackShortcuts.Attach(this, vm.Service);
         Topmost = topmost;
         PinButton.IsChecked = topmost;
-        PinButton.IsCheckedChanged += (_, _) => { Topmost = PinButton.IsChecked == true; TopmostChanged?.Invoke(Topmost); };
+        PinButton.IsCheckedChanged += (_, _) =>
+        {
+            if (_syncingTopmost) return;
+            Topmost = PinButton.IsChecked == true;
+            TopmostChanged?.Invoke(Topmost);
+        };
         RestoreButton.Click += (_, _) => RestoreRequested?.Invoke();
         // 整个窗口都可以拖动
         PointerPressed += (_, e) =>

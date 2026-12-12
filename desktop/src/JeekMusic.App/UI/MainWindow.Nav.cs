@@ -72,7 +72,7 @@ public partial class MainWindow
         switch (node.Kind)
         {
             case NavKind.TemporaryFolder:
-                Add(L.T("在资源管理器中打开"), () => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(node.Dir) { UseShellExecute = true }));
+                Add(L.T("在资源管理器中打开"), () => TryOpenPath(node.Dir));
                 break;
             case NavKind.Folder:
                 var source = new QueueSource.Folder(node.FolderId, node.Dir, true);
@@ -124,7 +124,7 @@ public partial class MainWindow
         }
         if (node.IsTopLevel)
         {
-            menu.Items.Add(new Separator());
+            if (menu.Items.Count > 0) menu.Items.Add(new Separator());
             var order = _vm.NavOrder();
             var index = order.FindIndex(i => i.Type == node.Item!.Type && i.Ref == node.Item.Ref);
             Add(L.T("上移"), () => MoveNav(index, index - 1), index > 0);
@@ -148,7 +148,13 @@ public partial class MainWindow
     void OpenFolder(NavNode node)
     {
         if (_app.Library.Snapshot.Folder(node.FolderId) is not { Available: true } f) return;
-        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(f.Root + node.Dir) { UseShellExecute = true });
+        TryOpenPath(f.Root + node.Dir);
+    }
+
+    void TryOpenPath(string path)
+    {
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true }); }
+        catch (Exception e) { Infrastructure.Log.Warn("ui", $"打开目录失败：{path}", e); _vm.ShowToast(L.T("打开失败：") + e.Message); }
     }
 
     void MoveNav(int from, int to)

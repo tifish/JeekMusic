@@ -30,7 +30,7 @@ public sealed class AnalysisBatchJob : IDisposable
             {
                 try
                 {
-                    foreach (var id in trackIds)
+                    foreach (var id in ids)
                     {
                         token.ThrowIfCancellationRequested();
                         lock (gate) current = id;

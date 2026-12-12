@@ -73,7 +73,7 @@ elseif($Action -in @('Click','Right','Double','Invoke','Expand','Focus','Set','S
 elseif($Action -eq 'Key'){
  # Direct to the focused popup if present; preserve real shared keyboard state.
  $handle=$windows|Where-Object {$_ -ne $hwnd -and [System.Windows.Automation.AutomationElement]::FromHandle($_).FindFirst([System.Windows.Automation.TreeScope]::Subtree,[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::MenuItem))}|Select-Object -First 1
- if(-not $handle){$handle=$windows|Where-Object {$_ -ne $hwnd -and [System.Windows.Automation.AutomationElement]::FromHandle($_).Current.Name -in @("Settings","设置")}|Select-Object -First 1; if(-not $handle){$handle=$hwnd}}
+ if(-not $handle){$handle=$windows|Where-Object {$_ -ne $hwnd -and [System.Windows.Automation.AutomationElement]::FromHandle($_).Current.Name -in @("Settings",([string][char]0x8BBE + [char]0x7F6E))}|Select-Object -First 1; if(-not $handle){$handle=$hwnd}}
  $thread=[TagNative]::GetCurrentThreadId();$target=[TagNative]::GetWindowThreadProcessId($handle,[IntPtr]::Zero)
  [TagNative]::AttachThreadInput($thread,$target,$true)|Out-Null
  $saved=[byte[]]::new(256);[TagNative]::GetKeyboardState($saved)|Out-Null

@@ -65,7 +65,6 @@ internal sealed record ThemePalette(ThemeColor Id, string Label, Color Light, Co
         var player = dark ? canvas : field;
         resources["PlayerField"] = new GradientField(Mix(player, accent, dark ? .06 : .10), player,
             Mix(player, accent, dark ? .035 : .05), .5f, 1, .65f);
-        Put("SurfaceCardHoverBrush", Tint("#F6F6F7", "#222327", .085));
         Put("SurfaceInputBrush", dark ? Tint("#FFFFFF", "#222327", .07) : Colors.White);
         Put("SurfaceInputHoverBrush", dark ? Tint("#FFFFFF", "#2A2B30", .1) : Colors.White);
         Put("SurfaceBorderSubtleBrush", Alpha(dark ? Colors.White : Light, 30));

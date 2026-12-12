@@ -82,8 +82,13 @@ fun CoverSearchDialog(track: TrackEntity, viewModel: TrackMenuViewModel, onlineC
                         ranks[c] = (2 - c.score) * 10_000 + source.ordinal * 100 + i
                         pending++
                         launch {
-                            val thumb = viewModel.coverThumbnail(c)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }?.asImageBitmap()
-                            if (thumb != null) {
+                            val bytes = viewModel.coverThumbnail(c)
+                            val thumb = if (bytes != null) {
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                                }
+                            } else null
+                            if (thumb != null && results.none { it.first.thumbUrl == c.thumbUrl }) {
                                 val at = results.indexOfFirst { (ranks[it.first] ?: 0) > (ranks[c] ?: 0) }
                                 results.add(if (at < 0) results.size else at, c to thumb)
                             }

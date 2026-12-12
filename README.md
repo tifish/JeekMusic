@@ -15,7 +15,7 @@
 - **零 DSP 干扰与全格式无损**：Windows 端基于自编译音频版 LGPL `libmpv`，支持无缝播放与 CUE 整轨逐样本衔接，覆盖 FLAC、WAV、AIFF、APE、WMA、TAK、WV、ALAC、Opus 等格式，软件音量恒定 100%（直接控制硬件端点主音量）；Android 端应用内不做重采样与任何音效处理，24-bit 音源以浮点 PCM 输出不截断，熄屏支持低功耗音频 Offload。
 
 ### 本地 AI 智能标签、演唱语言与个人口味学习
-- **四维本地音频识别**：基于本地 YAMNet 模型自动识别 **运动 / 非运动**、**人声 / 纯音乐**、**古典 / 非古典**、**安静 / 非安静**，支持跨维度组合筛选（如“安静 + 纯音乐”或“运动 + 中文”），所有列表共享当前筛选条件。
+- **四维本地音频识别**：基于本地 CLAP2-XXS 模型自动识别 **运动 / 非运动**、**人声 / 纯音乐**、**古典 / 非古典**、**安静 / 非安静**，支持跨维度组合筛选（如“安静 + 纯音乐”或“运动 + 中文”），所有列表共享当前筛选条件。
 - **本地演唱语言识别**：通过本地 Whisper tiny 多语种模型听音频识别 **中文 / 英文 / 混合语种**，不依赖歌名文字猜测；支持手工纠正并在已配对设备间同步结果。
 - **越用越懂你的个人标签学习**：日常顺手修正四维标签即可反馈个人标准；Windows 端可按需在本地运行 CLAP 模型训练专属判断头并通过独立验证后自动生效，详见 [个人标签学习](docs/personal-tag-learning.md)。
 - **全程离线、静默节制**：不上传任何音频、歌单或标注；PC 端低优先级运行且全屏时自动暂停，手机端默认仅充电时分析；**PC 分析完的结果可直接同步给手机复用**，避免手机重复耗电计算。
@@ -57,8 +57,8 @@ Android 端：
 
 | 目录 | 内容 | 状态 |
 |---|---|---|
-| [`desktop/`](desktop/) | 桌面端（Windows，Avalonia + .NET / Native AOT），包含[桌面端说明](desktop/README.md)与 [MCP 文档](desktop/docs/mcp.md) | 1.0 已发布，见 [Releases](https://github.com/tifish/JeekMusic/releases?q=desktop-v1.0) |
-| [`mobile/`](mobile/) | 移动端（Android，Kotlin + Jetpack Compose）：独立的 Gradle 工程，包含[移动端说明](mobile/README.md)、文档（`mobile/docs/`）、开发脚本（`mobile/tools/`）和商店元数据（`mobile/fastlane/`） | 1.0 已发布，见 [Releases](https://github.com/tifish/JeekMusic/releases) |
+| [`desktop/`](desktop/) | 桌面端（Windows，Avalonia + .NET / Native AOT），包含[桌面端说明](desktop/README.md)与 [MCP 文档](desktop/docs/mcp.md) | 持续发布，见 [Releases](https://github.com/tifish/JeekMusic/releases/tag/latest) |
+| [`mobile/`](mobile/) | 移动端（Android，Kotlin + Jetpack Compose）：独立的 Gradle 工程，包含[移动端说明](mobile/README.md)、文档（`mobile/docs/`）、开发脚本（`mobile/tools/`）和商店元数据（`mobile/fastlane/`） | 持续发布，见 [Releases](https://github.com/tifish/JeekMusic/releases/tag/latest) |
 | [`shared/`](shared/) | 双端共用的拼音数据、同步契约与跨平台测试用例 | 持续维护 |
 
 Windows 和 Android 各自通过 GitHub Actions 构建、测试和发布。

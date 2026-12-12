@@ -22,7 +22,8 @@ public partial class MainWindow
         var stem = Path.GetFileNameWithoutExtension(t.FileName);
         var name = await Dialogs.Prompt(this, L.T("改名"), L.T("新的文件名（不含扩展名；同名的歌词、图片一起改）"), stem);
         if (name is null || name == stem) return;
-        var r = FileOps.Rename(t, name, PlayingId);
+        var playingId = PlayingId;
+        var r = await Task.Run(() => FileOps.Rename(t, name, playingId));
         _vm.ShowToast(r.Summary(L.T("改名")));
     }
 
@@ -37,7 +38,8 @@ public partial class MainWindow
             SuggestedStartLocation = start is null ? null : await StorageProvider.TryGetFolderFromPathAsync(start),
         });
         if (folders.FirstOrDefault()?.TryGetLocalPath() is not { } target) return;
-        var r = FileOps.Move(tracks, target, PlayingId);
+        var playingId = PlayingId;
+        var r = await Task.Run(() => FileOps.Move(tracks, target, playingId));
         _vm.ShowToast(r.Summary(L.T("移动")));
     }
 
@@ -47,7 +49,9 @@ public partial class MainWindow
         if (tracks.Count == 0) return;
         var what = tracks.Count == 1 ? $"「{tracks[0].Title}」" : L.F($"{tracks.Count} 首歌");
         if (!await Dialogs.Confirm(this, L.T("删除"), L.F($"把{what}移到回收站？同名的歌词、图片一起移过去，可以从回收站恢复。"), L.T("删除"), danger: true)) return;
-        var r = FileOps.Delete(tracks, PlayingId, TryGetPlatformHandle()?.Handle ?? 0);
+        var playingId = PlayingId;
+        var hwnd = TryGetPlatformHandle()?.Handle ?? 0;
+        var r = await Task.Run(() => FileOps.Delete(tracks, playingId, hwnd));
         _vm.ShowToast(r.Summary(L.T("删除")));
     }
 

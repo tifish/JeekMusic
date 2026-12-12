@@ -45,7 +45,7 @@ class SourceCheck @Inject constructor(
     /** 成功时返回耗时（毫秒），出错或超时（连接、读取各有超时）返回 null。 */
     private suspend fun time(block: suspend () -> Unit): Long? {
         val start = SystemClock.elapsedRealtime()
-        return if (runCatching { block() }.isSuccess) SystemClock.elapsedRealtime() - start else null
+        return if (runCatching { block() }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.isSuccess) SystemClock.elapsedRealtime() - start else null
     }
 
     private companion object {

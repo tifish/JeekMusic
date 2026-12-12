@@ -9,6 +9,7 @@ namespace JeekMusic.Preferences;
 
 public sealed partial class PreferenceService
 {
+    readonly Lock dailyTaskGate=new();
     readonly SemaphoreSlim dailyGate=new(1,1);
     readonly CancellationTokenSource dailyStop=new();
     Timer? dailyTimer;
@@ -25,8 +26,11 @@ public sealed partial class PreferenceService
     }
     void ScheduleDailyFeedback()
     {
-        if(dailyStop.IsCancellationRequested || dailyTask is { IsCompleted:false }) return;
-        dailyTask=Task.Run(async()=> { try { await CaptureDailyFeedback(); } catch(OperationCanceledException) { } catch(Exception e) { Log.Warn("preferences","日常标注待处理，日常标签已经保存",e); } });
+        lock(dailyTaskGate)
+        {
+            if(dailyStop.IsCancellationRequested || dailyTask is { IsCompleted:false }) return;
+            dailyTask=Task.Run(async()=> { try { await CaptureDailyFeedback(); } catch(OperationCanceledException) { } catch(Exception e) { Log.Warn("preferences","日常标注待处理，日常标签已经保存",e); } });
+        }
     }
     JsonObject DailyFeedbackStatus()
     {
@@ -121,6 +125,9 @@ public sealed partial class PreferenceService
     void DisposeDailyFeedback()
     {
         dailyTimer?.Dispose(); app.SmartTags.ResultsChanged-=ScheduleDailyFeedback; app.Library.SnapshotChanged-=ScheduleDailyFeedback;
-        dailyStop.Cancel(); try { dailyTask?.Wait(TimeSpan.FromSeconds(5)); } catch(AggregateException) { }
+        Task? pending;
+        lock(dailyTaskGate) { dailyStop.Cancel(); pending=dailyTask; }
+        try { pending?.Wait(TimeSpan.FromSeconds(5)); } catch(AggregateException) { }
+        dailyStop.Dispose(); dailyGate.Dispose();
     }
 }

@@ -164,6 +164,8 @@ class GroupSyncService @Inject constructor(
             _status.value = sync.groupStatus()
                 .put("lastSuccess", System.currentTimeMillis())
                 .put("lastError", "")
+        } catch (exception: kotlinx.coroutines.CancellationException) {
+            throw exception
         } catch (exception: Exception) {
             _status.value = sync.groupStatus().put(
                 "lastError",

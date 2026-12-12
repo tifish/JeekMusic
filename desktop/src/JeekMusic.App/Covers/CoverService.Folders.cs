@@ -60,12 +60,20 @@ public sealed partial class CoverService
         if (choice == "") return (null, null, null); // Explicit automatic choice.
         if (choice?.StartsWith("mesh:", StringComparison.Ordinal) == true)
         {
-            var wire = JsonNode.Parse(choice[5..])!;
-            var relative = wire["track"]!.GetValue<string>();
-            var image = wire["image"]!.GetValue<string>();
-            if (relative.Length == 0) return (ImagePrefix + image, null, null);
-            var selected = node.AllTracks().FirstOrDefault(t => RelativeSong(node, t) == relative);
-            return (selected?.TrackKey ?? "pending", selected, image);
+            try
+            {
+                var wire = JsonNode.Parse(choice[5..])!;
+                var relative = wire["track"]!.GetValue<string>();
+                var image = wire["image"]!.GetValue<string>();
+                if (relative.Length == 0) return (ImagePrefix + image, null, null);
+                var selected = node.AllTracks().FirstOrDefault(t => RelativeSong(node, t) == relative);
+                return (selected?.TrackKey ?? "pending", selected, image);
+            }
+            catch (Exception e) when (e is System.Text.Json.JsonException or InvalidOperationException or NullReferenceException)
+            {
+                Log.Warn("cover", "文件夹封面记录格式无效，回退自动选择", e);
+                return (null, null, null);
+            }
         }
         var track = choice is null || choice.StartsWith(ImagePrefix, StringComparison.Ordinal) ? null :
             _library.Snapshot.ByKey.GetValueOrDefault(choice);

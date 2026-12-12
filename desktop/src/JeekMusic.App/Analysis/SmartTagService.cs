@@ -42,7 +42,7 @@ public sealed class SmartTagService(LibraryService library)
         var publicAutomatic=new JsonObject(automatic.Select(kv=>new KeyValuePair<string,JsonNode?>(kv.Key.ToString(),JsonValue.Create(kv.Value?.ToString()))));
         var personal=PersonalResults?.Invoke(track)??new JsonObject();
         foreach(var (d,result) in personal) if(Enum.TryParse<TagDimension>(d,out var dimension) && !(title && dimension==TagDimension.GENRE) && Tags.Of(dimension,result?["value"]?.GetValue<string>()) is { } value) automatic[dimension]=value;
-        var overrides = Db.TagOverrides().Where(o => o.TrackKey == track.TrackKey).ToDictionary(o => o.Dimension);
+        var overrides = Db.TagOverridesFor(track.TrackKey).ToDictionary(o => o.Dimension);
         var final = new JsonObject();
         var auto = new JsonObject();
         var sources = new JsonObject();

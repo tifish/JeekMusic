@@ -83,7 +83,7 @@ public sealed class LyricsPanel : UserControl
         };
         _coverBox[!Border.BackgroundProperty] = new DynamicResourceExtension("SubtleBadgeBackgroundBrush");
         _coverBox[!Border.BorderBrushProperty] = new DynamicResourceExtension("SurfaceBorderSubtleBrush");
-        _subtitle.PointerPressed += (_, _) => { if (_track is not null) AlbumRequested?.Invoke(_track); };
+        _subtitle.PointerPressed += (_, e) => { if (_track is not null && e.GetCurrentPoint(_subtitle).Properties.IsLeftButtonPressed) AlbumRequested?.Invoke(_track); };
         _scroll = new ScrollViewer
         {
             HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
@@ -186,11 +186,11 @@ public sealed class LyricsPanel : UserControl
         toolbar[!Border.BorderBrushProperty] = new DynamicResourceExtension("SurfaceBorderSubtleBrush");
 
         var lyricsArea = new Panel { Children = { _scroll, _locator, _empty } };
-        var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,Auto,*,Auto"), Margin = new Thickness(14, 14, 14, 8) };
+        var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto"), Margin = new Thickness(14, 14, 14, 8) };
         Row(_coverBox, 0);
         Row(new StackPanel { Margin = new Thickness(0, 14, 0, 10), Spacing = 3, Children = { _title, _subtitle } }, 1);
-        Row(lyricsArea, 3);
-        Row(toolbar, 4);
+        Row(lyricsArea, 2);
+        Row(toolbar, 3);
         void Row(Control c, int row) { Grid.SetRow(c, row); grid.Children.Add(c); }
         var container = new Border { BorderThickness = new Thickness(1, 0, 0, 0), Child = grid };
         container[!Border.BackgroundProperty] = new DynamicResourceExtension("SurfacePanelBrush");

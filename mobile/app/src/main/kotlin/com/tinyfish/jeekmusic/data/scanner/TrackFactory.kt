@@ -106,6 +106,14 @@ class TrackFactory(private val config: ScanConfig) {
     /** 用库里已存的原始字段重新计算派生字段（修改分隔符、例外名单或文件名推断设置后）。 */
     fun rebuild(track: TrackEntity): BuiltTrack {
         val rawArtists = track.artistRaw?.split(MULTI_VALUE_SEPARATOR).orEmpty()
+        if (track.cueTrackNo != null) {
+            val artists = if (rawArtists.isNotEmpty()) ArtistSplitter.split(rawArtists, config.split) else emptyList()
+            val artistDisplay = artists.joinToString(" / ")
+            return BuiltTrack(
+                track.copy(artistDisplay = artistDisplay, artistInferred = false),
+                artists,
+            )
+        }
         val derived = derive(track.fileName, track.titleTag, rawArtists)
         return BuiltTrack(
             track.copy(title = derived.title, artistDisplay = derived.artistDisplay, artistInferred = derived.inferred),

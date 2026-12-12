@@ -105,10 +105,13 @@ public sealed class AppServices : IDisposable, IAsyncDisposable
             foreach (Action handler in handlers.GetInvocationList())
                 try { handler(); } catch (Exception e) { Log.Warn("app", "停止后台服务失败", e); }
         try { QueuePersistence.SaveQueue(); } catch (Exception e) { Log.Warn("app", "保存队列失败", e); }
+        QueuePersistence.Dispose();
         using (LifecycleTimings.Measure("shutdown.player")) Player.Dispose();
         Settings.WriteNow();
+        Settings.Dispose();
         using (LifecycleTimings.Measure("shutdown.library")) Library.Dispose();
         Db.Dispose();
+        Sync.FileEditTimes.Dispose();
         return lanStopped;
     }
 

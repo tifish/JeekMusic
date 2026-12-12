@@ -67,7 +67,10 @@ class CoverClient @Inject constructor(
         var anySucceeded = false
         for (source in enabledSources()) {
             val found = runCatching { candidates(source, title, artist, strict = true) }
-                .onFailure { error = it }
+                .onFailure {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
+                    error = it
+                }
                 .getOrNull() ?: continue
             anySucceeded = true
             val ordered = found.filter { matches(it, title, artist) }.sortedWith(

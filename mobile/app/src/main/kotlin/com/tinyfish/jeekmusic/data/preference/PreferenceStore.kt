@@ -13,30 +13,35 @@ class PreferenceStore(context: Context) : AutoCloseable {
     private val db = SQLiteDatabase.openOrCreateDatabase(File(context.noBackupFilesDir, "preferences.db"), null)
     val deviceId: String
     init {
-        db.rawQuery("PRAGMA journal_mode=DELETE",null).use { it.moveToFirst() }; db.execSQL("PRAGMA synchronous=FULL"); db.rawQuery("PRAGMA secure_delete=ON",null).use { it.moveToFirst() }
-        db.execSQL("ATTACH DATABASE ? AS evaluation", arrayOf(File(context.noBackupFilesDir, "preferences.db.evaluation").absolutePath))
-        db.rawQuery("PRAGMA evaluation.journal_mode=DELETE",null).use { it.moveToFirst() }; db.execSQL("PRAGMA evaluation.synchronous=FULL"); db.rawQuery("PRAGMA evaluation.secure_delete=ON",null).use { it.moveToFirst() }
-        require(db.version <= 3) { "Preference database requires a newer app" }
-        if (db.version == 0) transaction {
-            db.execSQL("CREATE TABLE events(id TEXT PRIMARY KEY,profile TEXT NOT NULL,entity TEXT NOT NULL,kind TEXT NOT NULL,json TEXT NOT NULL)")
-            db.execSQL("CREATE INDEX events_entity ON events(profile,entity)")
-            db.execSQL("CREATE TABLE evaluation.events(id TEXT PRIMARY KEY,profile TEXT NOT NULL,entity TEXT NOT NULL,kind TEXT NOT NULL,json TEXT NOT NULL)")
-            db.execSQL("CREATE TABLE journal(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,sealed INTEGER NOT NULL)")
-            db.execSQL("CREATE TABLE local(key TEXT PRIMARY KEY,value TEXT NOT NULL)")
-            db.execSQL("CREATE TABLE peers(id TEXT PRIMARY KEY,cursor INTEGER NOT NULL DEFAULT 0)")
-            db.version = 1; db.execSQL("PRAGMA evaluation.user_version=1")
+        try {
+            db.rawQuery("PRAGMA journal_mode=DELETE",null).use { it.moveToFirst() }; db.execSQL("PRAGMA synchronous=FULL"); db.rawQuery("PRAGMA secure_delete=ON",null).use { it.moveToFirst() }
+            db.execSQL("ATTACH DATABASE ? AS evaluation", arrayOf(File(context.noBackupFilesDir, "preferences.db.evaluation").absolutePath))
+            db.rawQuery("PRAGMA evaluation.journal_mode=DELETE",null).use { it.moveToFirst() }; db.execSQL("PRAGMA evaluation.synchronous=FULL"); db.rawQuery("PRAGMA evaluation.secure_delete=ON",null).use { it.moveToFirst() }
+            require(db.version <= 3) { "Preference database requires a newer app" }
+            if (db.version == 0) transaction {
+                db.execSQL("CREATE TABLE events(id TEXT PRIMARY KEY,profile TEXT NOT NULL,entity TEXT NOT NULL,kind TEXT NOT NULL,json TEXT NOT NULL)")
+                db.execSQL("CREATE INDEX events_entity ON events(profile,entity)")
+                db.execSQL("CREATE TABLE evaluation.events(id TEXT PRIMARY KEY,profile TEXT NOT NULL,entity TEXT NOT NULL,kind TEXT NOT NULL,json TEXT NOT NULL)")
+                db.execSQL("CREATE TABLE journal(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,sealed INTEGER NOT NULL)")
+                db.execSQL("CREATE TABLE local(key TEXT PRIMARY KEY,value TEXT NOT NULL)")
+                db.execSQL("CREATE TABLE peers(id TEXT PRIMARY KEY,cursor INTEGER NOT NULL DEFAULT 0)")
+                db.version = 1; db.execSQL("PRAGMA evaluation.user_version=1")
+            }
+            if(db.version<2) transaction {
+                db.execSQL("ALTER TABLE events ADD COLUMN dimension TEXT NOT NULL DEFAULT 'MOOD'")
+                db.execSQL("ALTER TABLE evaluation.events ADD COLUMN dimension TEXT NOT NULL DEFAULT 'MOOD'")
+                db.execSQL("CREATE INDEX events_head ON events(profile,kind,dimension)"); db.version=2; db.execSQL("PRAGMA evaluation.user_version=2")
+            }
+            if(db.version<3) transaction {
+                db.execSQL("CREATE TABLE reset_boundary(token TEXT PRIMARY KEY)")
+                for(sql in listOf("DELETE FROM events","DELETE FROM evaluation.events","DELETE FROM journal","DELETE FROM peers","DELETE FROM local WHERE key<>'deviceId'")) db.execSQL(sql)
+                db.version=3; db.execSQL("PRAGMA evaluation.user_version=3")
+            }
+            deviceId = local("deviceId") ?: UUID.randomUUID().toString().replace("-", "").also { setLocal("deviceId", it) }
+        } catch (t: Throwable) {
+            runCatching { db.close() }
+            throw t
         }
-        if(db.version<2) transaction {
-            db.execSQL("ALTER TABLE events ADD COLUMN dimension TEXT NOT NULL DEFAULT 'MOOD'")
-            db.execSQL("ALTER TABLE evaluation.events ADD COLUMN dimension TEXT NOT NULL DEFAULT 'MOOD'")
-            db.execSQL("CREATE INDEX events_head ON events(profile,kind,dimension)"); db.version=2; db.execSQL("PRAGMA evaluation.user_version=2")
-        }
-        if(db.version<3) transaction {
-            db.execSQL("CREATE TABLE reset_boundary(token TEXT PRIMARY KEY)")
-            for(sql in listOf("DELETE FROM events","DELETE FROM evaluation.events","DELETE FROM journal","DELETE FROM peers","DELETE FROM local WHERE key<>'deviceId'")) db.execSQL(sql)
-            db.version=3; db.execSQL("PRAGMA evaluation.user_version=3")
-        }
-        deviceId = local("deviceId") ?: UUID.randomUUID().toString().replace("-", "").also { setLocal("deviceId", it) }
     }
     private inline fun <T> transaction(block: () -> T): T {
         db.beginTransaction()

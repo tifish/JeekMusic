@@ -31,8 +31,30 @@ public static class Clap2Model
     public const double CalmThreshold = 0.030;
     public const double NearThresholdMargin = 0.015;
 
+    private static readonly Fft SharedFft = new(Nfft);
     private static readonly double[] Hann = BuildHann();
     private static readonly double[,] MelFb = BuildMelFilterbank();
+    private static readonly (int Start, int End)[] MelBounds = BuildMelBounds();
+
+    private static (int Start, int End)[] BuildMelBounds()
+    {
+        const int nFreqs = Nfft / 2 + 1;
+        var bounds = new (int, int)[NMels];
+        for (int m = 0; m < NMels; m++)
+        {
+            int start = nFreqs, end = -1;
+            for (int k = 0; k < nFreqs; k++)
+            {
+                if (MelFb[k, m] > 0.0)
+                {
+                    if (k < start) start = k;
+                    end = k;
+                }
+            }
+            bounds[m] = (start, end);
+        }
+        return bounds;
+    }
 
     public sealed record PatchInput(float[] Patches, long[] PatchCoord, bool[] PatchValid, int ValidPatches);
 
@@ -95,7 +117,6 @@ public static class Clap2Model
         const int bins = Nfft / 2 + 1;
         int frames = Math.Min(MaxTimeTokens * PatchTime, 1 + n / Hop);
         var mel = new float[frames * NMels];
-        var fft = new Fft(Nfft);
         var re = new double[Nfft];
         var im = new double[Nfft];
         var power = new double[bins];
@@ -109,7 +130,7 @@ public static class Clap2Model
                 re[i] = x[Reflect(center - pad + i, n)] * Hann[i];
                 im[i] = 0.0;
             }
-            fft.Transform(re, im);
+            SharedFft.Transform(re, im);
             for (int k = 0; k < bins; k++)
                 power[k] = re[k] * re[k] + im[k] * im[k];
 
@@ -117,11 +138,9 @@ public static class Clap2Model
             for (int m = 0; m < NMels; m++)
             {
                 double sum = 0.0;
-                for (int k = 0; k < bins; k++)
-                {
-                    double w = MelFb[k, m];
-                    if (w > 0.0) sum += power[k] * w;
-                }
+                var (startBin, endBin) = MelBounds[m];
+                for (int k = startBin; k <= endBin; k++)
+                    sum += power[k] * MelFb[k, m];
                 float db = (float)(10.0 * Math.Log10(Math.Max(sum, 1e-10)));
                 mel[rowOffset + m] = db;
                 if (db < floorVal) floorVal = db;

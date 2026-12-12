@@ -50,11 +50,12 @@ public partial class MainWindow
         _vm.PropertyChanged += OnLayoutViewModelChanged;
         PropertyChanged += (_, e) =>
         {
-            // Recompute constraints once when inherited typography or render scale changes;
+            // Recompute constraints once when inherited typography changes;
             // ordinary layout never requests content fitting or writes a snapshot.
-            if (e.Property == FontSizeProperty || e.Property == FontFamilyProperty || e.Property.Name == "RenderScaling")
+            if (e.Property == FontSizeProperty || e.Property == FontFamilyProperty)
                 RefreshLayoutBudget();
         };
+        ScalingChanged += (_, _) => RefreshLayoutBudget();
         MainArea.ColumnDefinitions[0].PropertyChanged += (_, e) =>
         {
             if (!_layoutUpdating && !_navCollapsed && e.Property == ColumnDefinition.WidthProperty)

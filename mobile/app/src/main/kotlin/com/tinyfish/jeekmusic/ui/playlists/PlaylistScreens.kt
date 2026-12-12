@@ -127,9 +127,13 @@ class PlaylistListViewModel @Inject constructor(
 
     fun import(uri: Uri) = viewModelScope.launch {
         val (name, text) = withContext(Dispatchers.IO) {
-            val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                ?.use { if (it.moveToFirst()) it.getString(0) else null }?.substringBeforeLast('.') ?: "m3u"
-            name to context.contentResolver.openInputStream(uri)?.use { CharsetDetector.decode(it.readBytes()) }
+            runCatching {
+                val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { if (it.moveToFirst()) it.getString(0) else null }?.substringBeforeLast('.') ?: "m3u"
+                name to context.contentResolver.openInputStream(uri)?.use { CharsetDetector.decode(it.readBytes()) }
+            }.onFailure {
+                if (it is kotlinx.coroutines.CancellationException) throw it
+            }.getOrDefault("m3u" to null)
         }
         if (text == null) return@launch
         val result = repository.importM3u(name, text)

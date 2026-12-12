@@ -264,12 +264,15 @@ class PlayerConnection @Inject constructor(
     }
 
     fun skipToQueueItem(index: Int) = withController {
+        if (index !in 0 until mediaItemCount) return@withController
         seekToDefaultPosition(index)
         if (playbackState == Player.STATE_IDLE) prepare()
         play()
     }
 
-    fun removeQueueItem(index: Int) = withController { removeMediaItem(index) }
+    fun removeQueueItem(index: Int) = withController {
+        if (index in 0 until mediaItemCount) removeMediaItem(index)
+    }
 
     /** 从队列里去掉这些歌（文件被删除后，需求 F-10）。 */
     fun removeTracks(trackIds: Set<Long>) = withController {
@@ -278,7 +281,9 @@ class PlayerConnection @Inject constructor(
         }
     }
 
-    fun moveQueueItem(from: Int, to: Int) = withController { moveMediaItem(from, to) }
+    fun moveQueueItem(from: Int, to: Int) = withController {
+        if (from in 0 until mediaItemCount && to in 0 until mediaItemCount && from != to) moveMediaItem(from, to)
+    }
 
     private fun <T> withController(block: MediaController.() -> T) {
         connect()

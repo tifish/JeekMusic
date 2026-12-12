@@ -84,7 +84,7 @@ public partial class MainWindow : Window
         ListMoreButton.Click += (_, _) => ShowListMenu();
         ArtistPinButton.Click += (_, _) => { if (_vm.CurrentArtistKey is { } key) TogglePin(key); };
         NowCover.PointerPressed += (_, e) => { if (e.GetCurrentPoint(NowCover).Properties.IsLeftButtonPressed) SetLyricsPanel(!LyricsHost.IsVisible); };
-        NowTitle.PointerPressed += (_, _) => LocatePlaying();
+        NowTitle.PointerPressed += (_, e) => { if (e.GetCurrentPoint(NowTitle).Properties.IsLeftButtonPressed) LocatePlaying(); };
         NowArtist.Click += (_, _) => { if (_app.Player.CurrentTrack is { } t) GoToArtist(t); };
 
         NowAlbum.Click += (_, _) => { if (_app.Player.CurrentTrack is { } track) GoToAlbum(track); };
@@ -201,26 +201,40 @@ public partial class MainWindow : Window
         }
     }
 
+    readonly Dictionary<SongRow, DataGridRow> _realizedRows = new();
+
     void OnLoadingRow(object? sender, DataGridRowEventArgs e)
     {
-        if (e.Row.DataContext is not SongRow row) return;
+        if (e.Row.Tag is SongRow prev)
+        {
+            prev.PropertyChanged -= OnRowChanged;
+            if (_realizedRows.TryGetValue(prev, out var existing) && ReferenceEquals(existing, e.Row))
+                _realizedRows.Remove(prev);
+        }
+        if (e.Row.DataContext is not SongRow row) { e.Row.Tag = null; return; }
         UpdateRowPlaybackState(e.Row, row);
         e.Row.Classes.Set("missing", !row.Available);
         row.PropertyChanged += OnRowChanged;
         e.Row.Tag = row;
+        _realizedRows[row] = e.Row;
     }
 
     void OnUnloadingRow(object? sender, DataGridRowEventArgs e)
     {
-        if (e.Row.Tag is SongRow row) row.PropertyChanged -= OnRowChanged;
+        if (e.Row.Tag is SongRow row)
+        {
+            row.PropertyChanged -= OnRowChanged;
+            if (_realizedRows.TryGetValue(row, out var existing) && ReferenceEquals(existing, e.Row))
+                _realizedRows.Remove(row);
+        }
         e.Row.Tag = null;
     }
 
     void OnRowChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (e.PropertyName is not (nameof(SongRow.IsPlaying) or nameof(SongRow.IsCurrent)) || sender is not SongRow row) return;
-        foreach (var r in Table.GetVisualDescendants().OfType<DataGridRow>())
-            if (r.DataContext == row) UpdateRowPlaybackState(r, row);
+        if (_realizedRows.TryGetValue(row, out var container) && ReferenceEquals(container.DataContext, row))
+            UpdateRowPlaybackState(container, row);
     }
 
     static void UpdateRowPlaybackState(DataGridRow container, SongRow row)
@@ -239,7 +253,7 @@ public partial class MainWindow : Window
     /// <summary>定位到正在播放（需求 G-5、P-10）。</summary>
     public void LocatePlaying()
     {
-        var id = _app.Player.CurrentTrack?.Id;
+        if (_app.Player.CurrentTrack?.Id is not { } id) return;
         var row = _vm.Rows.FirstOrDefault(r => r.Track?.Id == id);
         if (row is null)
         {

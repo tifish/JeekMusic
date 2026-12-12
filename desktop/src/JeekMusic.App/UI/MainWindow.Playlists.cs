@@ -35,27 +35,44 @@ public partial class MainWindow
     async Task ImportM3u()
     {
         var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions { Title = L.T("导入播放列表"), AllowMultiple = true, FileTypeFilter = [M3uType] });
+        if (files.Count == 0) return;
+        var paths = files.Select(f => f.TryGetLocalPath()).Where(p => p is not null).Cast<string>().ToList();
+        if (paths.Count == 0) return;
         var snapshot = _app.Library.Snapshot;
-        // 曲库里每首歌的路径（"/" 分隔、去掉盘符），用后缀匹配对上 m3u 里的路径（同移动端）
-        var refs = new Dictionary<string, string>();
-        foreach (var t in snapshot.Tracks.Where(t => !t.IsCue))
-            if (snapshot.PathOf(t) is { } path) refs.TryAdd(string.Join('/', path.Replace('\\', '/').Split('/').Where(s => s.Length > 0 && !s.EndsWith(':'))), t.TrackKey);
-        var matcher = new BackupRefs.Matcher(refs);
-        foreach (var f in files)
+        var matcher = await Task.Run(() =>
         {
-            if (f.TryGetLocalPath() is not { } path) continue;
-            var text = CharsetDetector.Decode(await File.ReadAllBytesAsync(path));
-            var entries = M3u.Parse(text);
-            var tracks = new List<Track>();
-            var missing = 0;
-            foreach (var segments in entries)
+            // 曲库里每首歌的路径（"/" 分隔、去掉盘符），用后缀匹配对上 m3u 里的路径（同移动端）
+            var refs = new Dictionary<string, string>();
+            foreach (var t in snapshot.Tracks.Where(t => !t.IsCue))
+                if (snapshot.PathOf(t) is { } path) refs.TryAdd(string.Join('/', path.Replace('\\', '/').Split('/').Where(s => s.Length > 0 && !s.EndsWith(':'))), t.TrackKey);
+            return new BackupRefs.Matcher(refs);
+        });
+        foreach (var path in paths)
+        {
+            try
             {
-                if (matcher.Match(string.Join('/', segments)) is { } key && snapshot.ByKey.TryGetValue(key, out var t)) tracks.Add(t);
-                else missing++;
+                var (tracks, missing) = await Task.Run(async () =>
+                {
+                    var text = CharsetDetector.Decode(await File.ReadAllBytesAsync(path));
+                    var entries = M3u.Parse(text);
+                    var found = new List<Track>();
+                    var notFound = 0;
+                    foreach (var segments in entries)
+                    {
+                        if (matcher.Match(string.Join('/', segments)) is { } key && snapshot.ByKey.TryGetValue(key, out var t)) found.Add(t);
+                        else notFound++;
+                    }
+                    return (found, notFound);
+                });
+                var id = _app.Playlists.Create(Path.GetFileNameWithoutExtension(path));
+                _app.Playlists.Add(id, tracks);
+                _vm.ShowToast(L.F($"已导入「{_app.Playlists.Get(id)?.Name}」：{tracks.Count} 首") + (missing > 0 ? L.F($"，{missing} 首在曲库里找不到") : ""));
             }
-            var id = _app.Playlists.Create(Path.GetFileNameWithoutExtension(path));
-            _app.Playlists.Add(id, tracks);
-            _vm.ShowToast(L.F($"已导入「{_app.Playlists.Get(id)?.Name}」：{tracks.Count} 首") + (missing > 0 ? L.F($"，{missing} 首在曲库里找不到") : ""));
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Infrastructure.Log.Warn("playlist", $"导入播放列表失败：{path}", e);
+                _vm.ShowToast(L.T("导入失败：") + e.Message);
+            }
         }
     }
 
@@ -76,7 +93,15 @@ public partial class MainWindow
             if (e.Track is not { IsCue: false } t || _app.Library.PathOf(t) is not { } p) { skipped++; continue; }
             entries.Add(new M3u.Entry(p, t.DurationMs / 1000, $"{Text.Artist(t)} - {t.Title}"));
         }
-        await File.WriteAllTextAsync(path, M3u.Format(entries), new UTF8Encoding(false));
-        _vm.ShowToast(L.F($"已导出 {entries.Count} 首") + (skipped > 0 ? L.F($"，跳过 {skipped} 首（CUE 整轨或不可用）") : ""));
+        try
+        {
+            await File.WriteAllTextAsync(path, M3u.Format(entries), new UTF8Encoding(false));
+            _vm.ShowToast(L.F($"已导出 {entries.Count} 首") + (skipped > 0 ? L.F($"，跳过 {skipped} 首（CUE 整轨或不可用）") : ""));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Infrastructure.Log.Warn("playlist", $"导出播放列表失败：{path}", e);
+            _vm.ShowToast(L.T("导出失败：") + e.Message);
+        }
     }
 }

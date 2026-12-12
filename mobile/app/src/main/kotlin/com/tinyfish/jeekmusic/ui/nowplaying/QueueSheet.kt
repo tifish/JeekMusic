@@ -133,7 +133,10 @@ fun QueueSheet(viewModel: PlayerViewModel, state: PlayerUiState, onDismiss: () -
                                     .clip(rowShape)
                                     .background(if (current) currentRowColor() else Color.Transparent)
                                     .combinedClickable(
-                                        onClick = { viewModel.skipTo(state.queue.indexOfFirst { it.uid == item.uid }) },
+                                        onClick = {
+                                            val pos = state.queue.indexOfFirst { it.uid == item.uid }
+                                            if (pos >= 0) viewModel.skipTo(pos)
+                                        },
                                         onLongClickLabel = stringResource(R.string.action_more),
                                         onLongClick = { openMenu(item.trackId) },
                                     )
@@ -171,7 +174,10 @@ fun QueueSheet(viewModel: PlayerViewModel, state: PlayerUiState, onDismiss: () -
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
-                                IconButton(onClick = { viewModel.remove(state.queue.indexOfFirst { it.uid == item.uid }) }) {
+                                IconButton(onClick = {
+                                    val pos = state.queue.indexOfFirst { it.uid == item.uid }
+                                    if (pos >= 0) viewModel.remove(pos)
+                                }) {
                                     Icon(painterResource(R.drawable.ic_close), contentDescription = stringResource(R.string.action_remove))
                                 }
                             }

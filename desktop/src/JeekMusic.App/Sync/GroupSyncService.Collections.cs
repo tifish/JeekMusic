@@ -13,8 +13,6 @@ public sealed partial class GroupSyncService
     readonly Lock peerRootsGate = new();
     readonly Dictionary<string, JsonArray> cachedPeerRoots = new(StringComparer.Ordinal);
 
-    internal Microsoft.Win32.SafeHandles.SafeFileHandle? PinCollectionRoot(string rootId, string path) => null;
-
     internal string CollectionIdForRoot(string rootId)
     {
         lock (app.Db.Gate)
@@ -23,9 +21,6 @@ public sealed partial class GroupSyncService
             return bindings.GetValueOrDefault(rootId, rootId);
         }
     }
-
-    internal string? CollectionForRoot(string rootId) => CollectionIdForRoot(rootId);
-    internal string? CollectionNameForRoot(string rootId) => null;
 
     internal void SaveCachedPeerRoots(string peerId, JsonArray roots)
     {

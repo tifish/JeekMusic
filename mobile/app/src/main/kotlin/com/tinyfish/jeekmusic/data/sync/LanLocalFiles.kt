@@ -75,7 +75,7 @@ internal class LanLocalFiles(private val absoluteRoot: String,private val mappin
             val target=File(volume,path.relativePath.trimEnd('/'))
             require(target.canonicalPath==target.absolutePath) { "Linked destination root rejected" }
             return LanLocalFiles(target.path,mapping,database,allowPin) {
-                if(!Environment.isExternalStorageManager() || context.contentResolver.persistedUriPermissions.none { it.isReadPermission && it.isWritePermission && it.uri==uri })throw LanLocalDeferred("saf_permission_missing")
+                if(!Environment.isExternalStorageManager() || context.contentResolver.persistedUriPermissions.none { it.isReadPermission && it.isWritePermission && it.uri.authority==uri.authority && runCatching { DocumentsContract.getTreeDocumentId(it.uri)==id }.getOrDefault(false) })throw LanLocalDeferred("saf_permission_missing")
             }
         }
     }
@@ -400,7 +400,9 @@ internal class LanLocalFiles(private val absoluteRoot: String,private val mappin
         vault(parent,row,true).use { recovery ->
             val old=LanAtomicFiles.statLeaf(recovery.fd,"original")
             if(old!=null) {
-                ParcelFileDescriptor.adoptFd(LanAtomicFiles.openLeaf(recovery.fd,"original",false,false)).use { original ->
+                val origFd=LanAtomicFiles.openLeaf(recovery.fd,"original",false,false)
+                if(origFd<0)throw LanLocalDeferred("recovery_original_changed")
+                ParcelFileDescriptor.adoptFd(origFd).use { original ->
                     if(identity(row,"backupIdentity")?.let { same(it,old) }!=true || stamp(original)!=row.optString("backupStamp",expected.orEmpty()))throw LanLocalDeferred("recovery_original_changed")
                 };return
             }
@@ -417,7 +419,9 @@ internal class LanLocalFiles(private val absoluteRoot: String,private val mappin
                     // A racing source is retained inside the vault, never overwritten or discarded.
                     LanAtomicFiles.statLeaf(recovery.fd,"original")?.let { moved ->
                         row.put("backupIdentity",JSONArray(moved.toList())).put("backupBytes",moved[2]);
-                        ParcelFileDescriptor.adoptFd(LanAtomicFiles.openLeaf(recovery.fd,"original",false,false)).use { row.put("backupStamp",stamp(it)) };save(row,"vault_old_moved")
+                        val movedFd=LanAtomicFiles.openLeaf(recovery.fd,"original",false,false)
+                        if(movedFd>=0) ParcelFileDescriptor.adoptFd(movedFd).use { row.put("backupStamp",stamp(it)) }
+                        save(row,"vault_old_moved")
                     };throw e
                 }
                 save(row,"vault_old_moved")
@@ -435,6 +439,7 @@ internal class LanLocalFiles(private val absoluteRoot: String,private val mappin
             if(known!=null)throw LanLocalDeferred("owned_partial_missing")
             LanAtomicFiles.openLeaf(parent,name,true,true)
         }
+        if(raw<0)throw LanLocalDeferred(if(existing!=null) "owned_partial_missing" else "target_appeared")
         ParcelFileDescriptor.adoptFd(raw).use { target ->
             val id=LanAtomicFiles.identity(target.fd)
             if(id[2]>part.length())throw LanLocalDeferred("owned_partial_changed")

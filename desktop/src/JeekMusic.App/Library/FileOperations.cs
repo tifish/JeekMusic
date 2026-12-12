@@ -33,13 +33,25 @@ public sealed class FileOperations(LibraryService library)
     /// <summary>隐藏目录里这首歌的歌词（.jeekmusic\lyrics\&lt;文件名&gt;.lrc，同移动端 LY-11）。</summary>
     static string HiddenLyrics(LibraryFolder folder, string fileName) => Path.Combine(folder.Root, ".jeekmusic", "lyrics", Path.GetFileNameWithoutExtension(fileName) + ".lrc");
 
+    static readonly HashSet<string> ReservedNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+    };
+
+    static bool IsInvalidStem(string stem) =>
+        stem.Length == 0 || stem.EndsWith('.') || stem.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || ReservedNames.Contains(stem);
+
     public FileOpResult Rename(Track track, string newStem, long? playingId)
     {
         if (track.IsCue || track.Id == playingId) return new(0, 1, null);
         var snapshot = library.Snapshot;
         if (snapshot.Folder(track.FolderId) is not { Available: true } folder) return new(0, 0, L.T("文件所在的盘不可用"));
         var oldPath = folder.Root + track.RelativePath;
-        var newName = newStem.Trim() + Path.GetExtension(track.FileName);
+        var trimmedStem = newStem.Trim();
+        if (IsInvalidStem(trimmedStem)) return new(0, 0, L.T("文件名里有不能用的字符"));
+        var newName = trimmedStem + Path.GetExtension(track.FileName);
         if (newName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) return new(0, 0, L.T("文件名里有不能用的字符"));
         var newPath = Path.Combine(Path.GetDirectoryName(oldPath)!, newName);
         if (string.Equals(oldPath, newPath, StringComparison.Ordinal)) return new(0, 0, null);
@@ -47,11 +59,17 @@ public sealed class FileOperations(LibraryService library)
         try
         {
             MoveKeepingTime(oldPath, newPath);
-            foreach (var side in Sidecars(oldPath).ToList())
-                MoveKeepingTime(side, Path.Combine(Path.GetDirectoryName(newPath)!, Path.GetFileNameWithoutExtension(newName) + Path.GetExtension(side)));
-            var hidden = HiddenLyrics(folder, track.FileName);
-            if (File.Exists(hidden)) MoveKeepingTime(hidden, HiddenLyrics(folder, newName));
-            UpdateDb(track, folder, folder, track.Dir, newName, newPath);
+            try
+            {
+                foreach (var side in Sidecars(oldPath).ToList())
+                    TryMoveSidecar(side, Path.Combine(Path.GetDirectoryName(newPath)!, Path.GetFileNameWithoutExtension(newName) + Path.GetExtension(side)));
+                var hidden = HiddenLyrics(folder, track.FileName);
+                if (File.Exists(hidden)) TryMoveSidecar(hidden, HiddenLyrics(folder, newName));
+            }
+            finally
+            {
+                UpdateDb(track, folder, folder, track.Dir, newName, newPath);
+            }
             return new(1, 0, null);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -83,18 +101,24 @@ public sealed class FileOperations(LibraryService library)
             try
             {
                 MoveKeepingTime(oldPath, newPath);
-                foreach (var side in Sidecars(oldPath).ToList()) MoveKeepingTime(side, targetDir + Path.GetFileName(side));
-                if (source.Id != target.Id)
+                try
                 {
-                    // 移到另一个音乐文件夹：隐藏目录里的歌词也搬过去
-                    var hidden = HiddenLyrics(source, t.FileName);
-                    if (File.Exists(hidden))
+                    foreach (var side in Sidecars(oldPath).ToList()) TryMoveSidecar(side, targetDir + Path.GetFileName(side));
+                    if (source.Id != target.Id)
                     {
-                        Directory.CreateDirectory(Path.GetDirectoryName(HiddenLyrics(target, t.FileName))!);
-                        MoveKeepingTime(hidden, HiddenLyrics(target, t.FileName));
+                        // 移到另一个音乐文件夹：隐藏目录里的歌词也搬过去
+                        var hidden = HiddenLyrics(source, t.FileName);
+                        if (File.Exists(hidden))
+                        {
+                            Directory.CreateDirectory(Path.GetDirectoryName(HiddenLyrics(target, t.FileName))!);
+                            TryMoveSidecar(hidden, HiddenLyrics(target, t.FileName));
+                        }
                     }
                 }
-                UpdateDb(t, source, target, relDir, t.FileName, newPath);
+                finally
+                {
+                    UpdateDb(t, source, target, relDir, t.FileName, newPath);
+                }
                 done++;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -133,6 +157,12 @@ public sealed class FileOperations(LibraryService library)
         }
         library.RebuildSnapshot();
         return new(deleted.Count, skipped, null);
+    }
+
+    void TryMoveSidecar(string from, string to)
+    {
+        try { MoveKeepingTime(from, to); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Warn("fileops", $"附带文件移动失败 {from} -> {to}", e); }
     }
 
     void MoveKeepingTime(string from, string to)

@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using Avalonia.Threading;
 using JeekMusic.Core.Sync;
+using JeekMusic.Infrastructure;
 using JeekTools.Sync;
 
 namespace JeekMusic.Sync;
@@ -19,10 +20,8 @@ public sealed partial class GroupSyncService
     readonly CancellationTokenSource lifetime = new();
     readonly SemaphoreSlim network = new(1, 1);
     readonly Lock frameGate = new();
-    CancellationTokenSource? runningNetwork;
     SyncFeature? feature;
     DispatcherTimer? timer;
-    JsonObject info = new();
     volatile bool active;
     string lastError = "";
     long lastSuccess;
@@ -31,7 +30,6 @@ public sealed partial class GroupSyncService
     long cacheWriteRetries;
 
     public bool Active => active;
-    public bool Coordinator => true; // Every peer is equal in the mesh.
     public string LocalDeviceId => feature?.DeviceId ?? "";
     public event Action? Changed;
 
@@ -64,7 +62,11 @@ public sealed partial class GroupSyncService
         feature.ApplyPendingGroupRules();
         EnsureMeshInitialized(pruneCaches: true);
         timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
-        timer.Tick += async (_, _) => await Synchronize(waitIfBusy: false);
+        timer.Tick += async (_, _) =>
+        {
+            try { await Synchronize(waitIfBusy: false); }
+            catch (Exception e) { Log.Warn("sync", "Mesh periodic sync failed", e); }
+        };
         timer.Start();
         if (peers.SyncEnabledPeerIds().Count > 0)
             _ = Task.Run(() => Synchronize(waitIfBusy: false));
@@ -74,7 +76,6 @@ public sealed partial class GroupSyncService
     {
         timer?.Stop();
         lifetime.Cancel();
-        runningNetwork?.Cancel();
     }
 
     void EnsureMeshInitialized(bool pruneCaches = false)
@@ -104,7 +105,6 @@ public sealed partial class GroupSyncService
         lock (app.Db.Gate)
         {
             active = mesh.Active;
-            info = active ? mesh.Info() : new JsonObject();
         }
     }
 
@@ -543,7 +543,6 @@ public sealed partial class GroupSyncService
         else if (!await network.WaitAsync(0, cancellation)) return Status();
 
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, cancellation);
-        runningNetwork = linked;
         try
         {
             await Task.Run(CaptureLocal, linked.Token);
@@ -560,7 +559,7 @@ public sealed partial class GroupSyncService
                     anySuccess = true;
                 }
                 catch (OperationCanceledException) { throw; }
-                catch (Exception e) when (e is IOException or ArgumentException or System.Net.Sockets.SocketException)
+                catch (Exception e) when (e is IOException or ArgumentException or System.Net.Sockets.SocketException or System.Text.Json.JsonException)
                 {
                     var code = e is LanPeerException pe ? pe.Code : e is GroupSyncException ge ? ge.Code : "connection_failed";
                     peers.UpdatePeerOutcome(peerId, code, null);
@@ -580,7 +579,6 @@ public sealed partial class GroupSyncService
         }
         finally
         {
-            runningNetwork = null;
             network.Release();
         }
         NotifyChanged();

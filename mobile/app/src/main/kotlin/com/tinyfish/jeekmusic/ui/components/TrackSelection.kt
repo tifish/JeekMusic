@@ -250,24 +250,26 @@ fun SelectionBar(
         ) {
             Icon(painterResource(R.drawable.ic_delete), contentDescription = stringResource(R.string.file_delete))
         }
-        IconButton(onClick = { captured = selection.selected(tracks()).toList(); menuOpen = true }) {
-            Icon(painterResource(R.drawable.ic_more_vert), contentDescription = stringResource(R.string.action_more))
-        }
-        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-            DropdownMenuItem(text = { Text(stringResource(R.string.menu_play_next)) }, enabled = captured.isNotEmpty(), onClick = { menuOpen = false; trackMenu.playNext(captured); selection.clear() })
-            DropdownMenuItem(text = { Text(stringResource(R.string.menu_add_to_queue)) }, enabled = captured.isNotEmpty(), onClick = { menuOpen = false; trackMenu.addToQueue(captured); selection.clear() })
-            DropdownMenuItem(text = { Text(stringResource(R.string.menu_add_to_playlist)) }, enabled = captured.isNotEmpty(), onClick = { menuOpen = false; batchDialog = "playlist" })
-            DropdownMenuItem(text = { Text(stringResource(R.string.menu_edit_tags)) }, enabled = captured.size in 1..1000, onClick = { menuOpen = false; batchDialog = "tags" })
-            DropdownMenuItem(text = { Text(stringResource(R.string.selection_all)) }, onClick = { menuOpen = false; selection.selectAll(tracks()) })
-            if (onRemoveFromPlaylist != null) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.selection_remove_from_playlist)) },
-                    onClick = {
-                        menuOpen = false
-                        onRemoveFromPlaylist(selection.selected(tracks()))
-                        selection.clear()
-                    },
-                )
+        androidx.compose.foundation.layout.Box {
+            IconButton(onClick = { captured = selection.selected(tracks()).toList(); menuOpen = true }) {
+                Icon(painterResource(R.drawable.ic_more_vert), contentDescription = stringResource(R.string.action_more))
+            }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(text = { Text(stringResource(R.string.menu_play_next)) }, enabled = captured.isNotEmpty(), onClick = { menuOpen = false; trackMenu.playNext(captured); selection.clear() })
+                DropdownMenuItem(text = { Text(stringResource(R.string.menu_add_to_queue)) }, enabled = captured.isNotEmpty(), onClick = { menuOpen = false; trackMenu.addToQueue(captured); selection.clear() })
+                DropdownMenuItem(text = { Text(stringResource(R.string.menu_add_to_playlist)) }, enabled = captured.isNotEmpty(), onClick = { menuOpen = false; batchDialog = "playlist" })
+                DropdownMenuItem(text = { Text(stringResource(R.string.menu_edit_tags)) }, enabled = captured.size in 1..1000, onClick = { menuOpen = false; batchDialog = "tags" })
+                DropdownMenuItem(text = { Text(stringResource(R.string.selection_all)) }, onClick = { menuOpen = false; selection.selectAll(tracks()) })
+                if (onRemoveFromPlaylist != null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.selection_remove_from_playlist)) },
+                        onClick = {
+                            menuOpen = false
+                            onRemoveFromPlaylist(selection.selected(tracks()))
+                            selection.clear()
+                        },
+                    )
+                }
             }
         }
     }

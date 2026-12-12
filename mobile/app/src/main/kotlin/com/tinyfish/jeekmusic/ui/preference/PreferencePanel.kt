@@ -35,12 +35,12 @@ class PreferenceViewModel @Inject constructor(val service: PreferenceService): V
     val busy=MutableStateFlow(false)
     init {
         viewModelScope.launch { service.revision.collect { refresh() } }
-        viewModelScope.launch { while(true) { try { withContext(Dispatchers.IO) { service.trainingStatus() }; refresh() } catch(_: Exception) { }; kotlinx.coroutines.delay(5000) } }
+        viewModelScope.launch { while(true) { try { withContext(Dispatchers.IO) { service.trainingStatus() }; refresh() } catch(e: kotlinx.coroutines.CancellationException) { throw e } catch(_: Exception) { }; kotlinx.coroutines.delay(5000) } }
     }
     suspend fun refresh()=withContext(Dispatchers.IO) { snapshot.value=service.status() }
     fun run(block: suspend () -> Unit) {
         if(busy.value) return
-        viewModelScope.launch { busy.value=true; try { withContext(Dispatchers.IO) { block() }; refresh(); error.value="" } catch(e: Exception) { error.value=if(e is com.tinyfish.jeekmusic.data.sync.LanRemoteException) e.code else e.message.orEmpty() } finally { busy.value=false } }
+        viewModelScope.launch { busy.value=true; try { withContext(Dispatchers.IO) { block() }; refresh(); error.value="" } catch(e: kotlinx.coroutines.CancellationException) { throw e } catch(e: Exception) { error.value=if(e is com.tinyfish.jeekmusic.data.sync.LanRemoteException) e.code else e.message.orEmpty() } finally { busy.value=false } }
     }
 }
 

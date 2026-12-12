@@ -7,11 +7,12 @@ namespace JeekMusic.Settings;
 /// settings.json 的读写（设计 §14）。<see cref="Current"/> 是唯一的一份设置对象，界面直接改它的属性，
 /// 然后调用 <see cref="Save"/>（防抖 1 秒写入）并通过 <see cref="Changed"/> 通知其他部分。只在 UI 线程上修改。
 /// </summary>
-public sealed class SettingsStore
+public sealed class SettingsStore : IDisposable
 {
     readonly string _path;
     readonly Timer _timer;
     readonly object _lock = new();
+    bool _disposed;
 
     public AppSettings Current { get; }
 
@@ -33,7 +34,7 @@ public sealed class SettingsStore
             {
                 var loaded = JsonSerializer.Deserialize(File.ReadAllBytes(path), SettingsJsonContext.Default.AppSettings) ?? new AppSettings();
                 // Unqualified QUIET in historical filters always meant the old MOOD negative.
-                loaded.TagFilter = JeekMusic.Library.ListBuilder.NormalizeFilter(loaded.TagFilter.Select(t => t switch { "QUIET" => "NON_SPORT", "POP" => "NON_CLASSICAL", _ => t }));
+                loaded.TagFilter = JeekMusic.Library.ListBuilder.NormalizeFilter((loaded.TagFilter ?? []).Select(t => t switch { "QUIET" => "NON_SPORT", "POP" => "NON_CLASSICAL", _ => t }));
                 if (!Enum.IsDefined(loaded.ThemeColor)) loaded.ThemeColor = ThemeColor.Pine;
                 return loaded;
             }
@@ -57,7 +58,10 @@ public sealed class SettingsStore
     public void Save(string category = "general")
     {
         if (category == "rules") Current.RulesUpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        _timer.Change(1000, Timeout.Infinite);
+        lock (_lock)
+        {
+            if (!_disposed) _timer.Change(1000, Timeout.Infinite);
+        }
         Changed?.Invoke(category);
     }
 
@@ -66,6 +70,7 @@ public sealed class SettingsStore
     {
         lock (_lock)
         {
+            if (!_disposed) _timer.Change(Timeout.Infinite, Timeout.Infinite);
             try
             {
                 var tmp = _path + ".tmp";
@@ -76,6 +81,16 @@ public sealed class SettingsStore
             {
                 Log.Warn("settings", "settings.json 写入失败", e);
             }
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (_lock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _timer.Dispose();
         }
     }
 }

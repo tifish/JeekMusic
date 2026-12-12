@@ -54,10 +54,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.tinyfish.jeekmusic.R
 import com.tinyfish.jeekmusic.data.db.ArtistEntity
-import com.tinyfish.jeekmusic.data.db.SearchDao
 import com.tinyfish.jeekmusic.data.db.TrackEntity
-import com.tinyfish.jeekmusic.data.scanner.MediaStoreSource
 import com.tinyfish.jeekmusic.playback.PlayerConnection
+import com.tinyfish.jeekmusic.ui.artists.artistName
 import com.tinyfish.jeekmusic.ui.components.CenteredMessage
 import com.tinyfish.jeekmusic.ui.components.SectionHeader
 import com.tinyfish.jeekmusic.ui.components.TrackRow
@@ -80,7 +79,6 @@ data class SearchResults(val query: String, val artists: List<ArtistEntity>, val
 @OptIn(FlowPreview::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class SearchViewModel @Inject constructor(
-    private val dao: SearchDao,
     private val player: PlayerConnection,
     private val sources: QueueSourceRepository,
     private val search: com.tinyfish.jeekmusic.data.filter.LibrarySearch,
@@ -192,6 +190,7 @@ fun SearchScreen(onBack: () -> Unit, onSourceChanged: (String, String) -> Unit =
             if (data.artists.isNotEmpty()) {
                 item { SectionHeader(stringResource(R.string.search_artists)) }
                 items(data.artists, key = { "a:" + it.nameKey }) { artist ->
+                    val displayName = artistName(artist)
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -206,7 +205,7 @@ fun SearchScreen(onBack: () -> Unit, onSourceChanged: (String, String) -> Unit =
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                artist.name.take(1).uppercase(),
+                                displayName.take(1).uppercase(),
                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
@@ -214,7 +213,7 @@ fun SearchScreen(onBack: () -> Unit, onSourceChanged: (String, String) -> Unit =
                         }
                         Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(artist.name, style = MaterialTheme.typography.bodyLarge)
+                            Text(displayName, style = MaterialTheme.typography.bodyLarge)
                             Text(songCount(artist.trackCount), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }

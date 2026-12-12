@@ -625,16 +625,22 @@ class SyncService @Inject constructor(
                         if (newest >= GroupSyncContract.MAX_INTEGER) throw GroupSyncException("clock_exhausted")
                         maxOf(System.currentTimeMillis(), newest + 1)
                     } else System.currentTimeMillis()
-                    for (mutation in cacheMutations) {
-                        val cache = GroupUserData.materialize(listOf(mutation), stamp)
+                    if (cacheMutations.isNotEmpty()) {
+                        val cache = GroupUserData.materialize(cacheMutations, stamp)
                         LanguageExchange(db).accept(cache.optJSONObject("vocal_languages"), ::match)
                         val entries = cache.optJSONArray("analysis_cache")
-                        if (entries != null) repeat(entries.length()) { index ->
-                            val entry = entries.getJSONObject(index)
-                            val track = match(entry.getString("reference"))?.let { key -> byKey[key] }
-                            if (track != null && entry.getLong("start_ms") == (track.startMs ?: 0L)) {
-                                val items = JSONObject().put(entry.getString("reference"), entry)
-                                shareFeatures(emptyList(), tracks, roots, ::match, JSONObject().put("format", 2).put("analyzer_version", entry.getInt("analyzer_version")).put("items", items), notify = false)
+                        if (entries != null) {
+                            val byVersion = mutableMapOf<Int, JSONObject>()
+                            repeat(entries.length()) { index ->
+                                val entry = entries.getJSONObject(index)
+                                val track = match(entry.getString("reference"))?.let { key -> byKey[key] }
+                                if (track != null && entry.getLong("start_ms") == (track.startMs ?: 0L)) {
+                                    val version = entry.getInt("analyzer_version")
+                                    byVersion.getOrPut(version) { JSONObject() }.put(entry.getString("reference"), entry)
+                                }
+                            }
+                            for ((version, items) in byVersion) {
+                                shareFeatures(emptyList(), tracks, roots, ::match, JSONObject().put("format", 2).put("analyzer_version", version).put("items", items), notify = false)
                             }
                         }
                     }
@@ -686,12 +692,27 @@ class SyncService @Inject constructor(
             val item = history.optJSONObject(index)?.optJSONObject("playlist") ?: return@withLock
             val p = SyncFormat.stateFromJson(JSONObject().put("playlists", JSONArray().put(item))).playlists.values.single()
             val restored = p.copy(updatedAt = System.currentTimeMillis())
-            previous = previous.copy(playlists = previous.playlists + (p.uid to restored))
+            val nextPrevious = previous.copy(playlists = previous.playlists + (p.uid to restored))
             val roots = db.folderDao().all().map { BackupRefs.Root(it.volumeName, it.relativePath) }
-            val matcher = BackupRefs.Matcher(db.trackDao().all().associate { reference(it.trackKey, roots).lowercase() to it.trackKey })
-            db.withTransaction {
-                apply(MergeResult(previous, emptyList(), emptyList())) { matcher.match(it.lowercase()) }
-                saveJournal()
+            val tracks = db.trackDao().all()
+            val references = tracks.associate { track ->
+                val ref = reference(track.trackKey, roots)
+                track.trackKey to if (BackupRefs.isManagedReference(ref)) canonicalMeshReference(ref) else "device:${device.id}/local:${track.trackKey}"
+            }
+            val canonicalIndex = references.entries.groupBy { it.value }.filterValues { it.size == 1 }.mapValues { it.value.single().key }
+            val matcher = BackupRefs.Matcher(tracks.associate { reference(it.trackKey, roots).lowercase() to it.trackKey })
+            fun matchRestored(value: String) = canonicalIndex[value] ?: canonicalIndex[canonicalMeshReference(value)] ?: matcher.match(value.lowercase())
+            var committed = false
+            try {
+                db.withTransaction {
+                    apply(MergeResult(nextPrevious, emptyList(), emptyList()), ::matchRestored)
+                    previous = nextPrevious
+                    saveJournal()
+                }
+                committed = true
+            } catch (exception: Exception) {
+                if (!committed) loaded = false
+                throw exception
             }
         }
         syncNow()

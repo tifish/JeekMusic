@@ -24,6 +24,7 @@ class QqMusic @Inject constructor() {
         for (attempt in SEARCH_ENDPOINTS.indices) {
             val index = (workingEndpoint + attempt) % SEARCH_ENDPOINTS.size
             val result = runCatching { limit.run { Http.text("${SEARCH_ENDPOINTS[index]}?$params", HEADERS) } }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
             if (result.isSuccess) {
                 workingEndpoint = index
                 body = result.getOrNull()

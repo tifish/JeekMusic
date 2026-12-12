@@ -68,5 +68,11 @@ internal static class FileEditTimes
             var file=new FileInfo(path);store.Value.Set(path,file.Length,checked((file.LastWriteTimeUtc.Ticks-DateTime.UnixEpoch.Ticks)*100),editedAtMs);problem=null;
         } catch(Exception e) when(e is SqliteException or IOException or UnauthorizedAccessException) { problem="last_edit_time_unavailable";Log.Warn("sync","Last file edit time could not be saved",e); }
     }
+    internal static void Remove(string path) {
+        if(!enabled)return;
+        try { store.Value.Set(path,0,0,0); problem=null; }
+        catch(Exception e) when(e is SqliteException or IOException or UnauthorizedAccessException) { problem="last_edit_time_unavailable";Log.Warn("sync","Last file edit time could not be removed",e); }
+    }
+    internal static void Dispose() { if(store.IsValueCreated) store.Value.Dispose(); }
     internal static JsonObject Diagnostics()=>new() { ["policy"]="mtime_then_size_then_last_edit",["history"]=false,["unit"]="unix_milliseconds",["problem"]=problem };
 }

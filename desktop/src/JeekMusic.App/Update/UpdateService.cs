@@ -39,9 +39,6 @@ public sealed class UpdateService
 
     readonly SettingsStore _settings;
     readonly AppUpdateClient _client;
-    public CompanionDownloadResolver MobileDownload { get; } = new(
-        AndroidDownloadSources,
-        userAgent: "JeekMusic-Desktop/" + UserAgentVersion);
     public CompanionPackageSync CompanionApk { get; internal set; }
 
     public UpdateService(SettingsStore settings)

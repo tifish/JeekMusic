@@ -97,7 +97,8 @@ public partial class MainWindow
     void ShowInExplorer(Track t)
     {
         if (_app.Library.PathOf(t) is not { } path) { _vm.ShowToast(L.T("文件所在的盘不可用")); return; }
-        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = false });
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = false }); }
+        catch (Exception e) { Infrastructure.Log.Warn("ui", $"在资源管理器中显示失败：{path}", e); _vm.ShowToast(L.T("打开失败：") + e.Message); }
     }
 
     /// <summary>列表标题栏的"更多"菜单（同移动端 U-12）。</summary>

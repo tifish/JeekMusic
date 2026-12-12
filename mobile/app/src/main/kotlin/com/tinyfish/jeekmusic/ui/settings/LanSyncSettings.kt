@@ -261,28 +261,28 @@ fun LanSyncSettings(lan: LanSyncService) {
                 SwitchRow(title = stringResource(R.string.lan_enable), summary = stringResource(R.string.lan_pause_keep),
                     checked = current && m.optBoolean("enabled", true), enabled = current,
                     modifier = Modifier.testTag("lan_mapping_enabled_${m.getString("rootId")}"),
-                    onChange = { lan.setEnabled(m.getString("rootId"), it, m.getString("peerId")) })
+                    onChange = { runCatching { lan.setEnabled(m.getString("rootId"), it, m.getString("peerId")) }.onFailure { e -> error = e.message ?: e.javaClass.simpleName } })
                 if (current) {
                     val direction = m.optString("direction", FileReconciliation.DIRECTION_SEND_RECEIVE)
                     FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
                             selected = direction == FileReconciliation.DIRECTION_SEND_RECEIVE,
                             enabled = !status.running,
-                            onClick = { lan.setDirection(m.getString("rootId"), FileReconciliation.DIRECTION_SEND_RECEIVE, m.getString("peerId")) },
+                            onClick = { runCatching { lan.setDirection(m.getString("rootId"), FileReconciliation.DIRECTION_SEND_RECEIVE, m.getString("peerId")) }.onFailure { e -> error = e.message ?: e.javaClass.simpleName } },
                             label = { Text(stringResource(R.string.sync_direction_send_receive)) },
                             modifier = Modifier.testTag("lan_dir_send_receive_${m.getString("rootId")}"),
                         )
                         FilterChip(
                             selected = direction == FileReconciliation.DIRECTION_SEND_ONLY,
                             enabled = !status.running,
-                            onClick = { lan.setDirection(m.getString("rootId"), FileReconciliation.DIRECTION_SEND_ONLY, m.getString("peerId")) },
+                            onClick = { runCatching { lan.setDirection(m.getString("rootId"), FileReconciliation.DIRECTION_SEND_ONLY, m.getString("peerId")) }.onFailure { e -> error = e.message ?: e.javaClass.simpleName } },
                             label = { Text(stringResource(R.string.sync_direction_send_only)) },
                             modifier = Modifier.testTag("lan_dir_send_only_${m.getString("rootId")}"),
                         )
                         FilterChip(
                             selected = direction == FileReconciliation.DIRECTION_RECEIVE_ONLY,
                             enabled = !status.running,
-                            onClick = { lan.setDirection(m.getString("rootId"), FileReconciliation.DIRECTION_RECEIVE_ONLY, m.getString("peerId")) },
+                            onClick = { runCatching { lan.setDirection(m.getString("rootId"), FileReconciliation.DIRECTION_RECEIVE_ONLY, m.getString("peerId")) }.onFailure { e -> error = e.message ?: e.javaClass.simpleName } },
                             label = { Text(stringResource(R.string.sync_direction_receive_only)) },
                             modifier = Modifier.testTag("lan_dir_receive_only_${m.getString("rootId")}"),
                         )
@@ -402,10 +402,10 @@ fun LanSyncSettings(lan: LanSyncService) {
         dismissButton = { TextButton(enabled = !busy, onClick = { choosingRoots = false }) { Text(stringResource(R.string.cancel)) } })
     editing?.let { root -> LanMappingDialog(lan, root, onDismiss = { editing = null }, onError = { error = it }) }
     forget?.let { m -> AlertDialog(onDismissRequest = { forget = null }, title = { Text(stringResource(R.string.lan_forget)) }, text = { Text(stringResource(R.string.lan_forget_confirm)) },
-        confirmButton = { TextButton(onClick = { lan.forget(m.getString("rootId"),m.getString("peerId")); forget = null }) { Text(stringResource(R.string.confirm)) } },
+        confirmButton = { TextButton(onClick = { runCatching { lan.forget(m.getString("rootId"), m.getString("peerId")) }.onFailure { e -> error = e.message ?: e.javaClass.simpleName }; forget = null }) { Text(stringResource(R.string.confirm)) } },
         dismissButton = { TextButton(onClick = { forget = null }) { Text(stringResource(R.string.cancel)) } }) }
     forgetPeer?.let { peer -> AlertDialog(onDismissRequest={ forgetPeer=null },title={ Text(stringResource(R.string.sync_peer_forget)) },
-        text={ Text(stringResource(R.string.sync_peer_forget_help)) },confirmButton={ TextButton(onClick={ lan.forgetPeer(peer.getString("peerId"));forgetPeer=null }) { Text(stringResource(R.string.confirm)) } },
+        text={ Text(stringResource(R.string.sync_peer_forget_help)) },confirmButton={ TextButton(onClick={ runCatching { lan.forgetPeer(peer.getString("peerId")) }.onFailure { e -> error = e.message ?: e.javaClass.simpleName }; forgetPeer=null }) { Text(stringResource(R.string.confirm)) } },
         dismissButton={ TextButton(onClick={ forgetPeer=null }) { Text(stringResource(R.string.cancel)) } }) }
     if (managingExcludedWifis) {
         LanExcludedWifiDialog(

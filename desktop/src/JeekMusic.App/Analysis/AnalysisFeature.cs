@@ -80,10 +80,11 @@ public sealed class AnalysisFeature : IFeature, IDisposable
                     foreach (var t in pending)
                     {
                         if (_stop.IsCancellationRequested || !Allowed) break;
+                        if (_app.Library.PathOf(t) is not { } path) continue;
                         SetStatus(L.F($"正在分析 {++done}/{pending.Count}：{t.Title}"));
                         try
                         {
-                            var data = TrackAnalyzer.Analyze(_app.Library.PathOf(t)!, t, _stop.Token,
+                            var data = TrackAnalyzer.Analyze(path, t, _stop.Token,
                                 (pcm, ct) => (model ??= new AudioTagger()).AnalyzeWindows(pcm, ct)).GetAwaiter().GetResult();
                             if (_app.Library.ByKey(t.TrackKey) is not { } current || Signature(current) != Signature(t)) continue;
                             _stop.Token.ThrowIfCancellationRequested();

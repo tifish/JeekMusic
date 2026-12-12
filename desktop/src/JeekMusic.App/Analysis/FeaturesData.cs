@@ -33,6 +33,7 @@ public sealed record FeaturesData(
         f?.Bpm, f?.BpmConfidence ?? 0, f?.Loudness ?? -70, f?.LoudnessRange ?? 0, f?.OnsetRate ?? 0, f?.CentroidHz ?? 0, f?.LowRatio ?? 0,
         m?.Vocal, m?.Classical, m?.Calm, m?.Energy, m?.Orchestra);
 
+    [JsonIgnore]
     public bool Complete => ToFeatures(AnalysisVersions.AnalyzerVersion).ModelScores() is not null &&
         global::JeekMusic.Core.Analysis.AnalysisEvidence.Parse(AnalysisEvidence)?.Complete == true;
 
@@ -65,9 +66,6 @@ public sealed record FeaturesData(
         !row.Failed && row.AnalyzerVersion == AnalysisVersions.AnalyzerVersion && Parse(row.Data) is { CurrentComplete: true } data
             ? data.ToFeatures(row.AnalyzerVersion) : null;
 }
-
-/// <summary>导出给同步用的一首歌的分析结果（需求 SY-8）：带文件大小和时长作为校验。</summary>
-public sealed record SharedFeatures(string TrackKey, int AnalyzerVersion, bool Failed, string? Data, long Size, long DurationMs);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.SnakeCaseLower, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(FeaturesData))]

@@ -131,6 +131,11 @@ internal static class TagWriteCommit
                 try { Rename(original, path); File.Delete(journal); }
                 catch (IOException e) { Log.Warn("tagwriter", "Commit aborted; never overwrite external path; original retained at " + reserved, e); }
             }
+            else
+            {
+                try { File.Delete(journal); }
+                catch (IOException) { }
+            }
         }
     }
 

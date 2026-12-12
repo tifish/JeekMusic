@@ -50,7 +50,7 @@ public sealed partial class LanSyncService : IDisposable
     readonly Dictionary<string, (DateTime LastLog, int Suppressed)> _logThrottle = new(StringComparer.Ordinal);
     readonly HashSet<string> _rejectedKeys = new(StringComparer.Ordinal);
     static string Stamp() => Guid.NewGuid().ToString("N");
-    readonly Dictionary<string, (string Device, string Root, DateTime Expires, IReadOnlyList<LanFiles.Entry> Files,IReadOnlyList<string> Selection)> _plans = new();
+    readonly Dictionary<string, (string Device, string Root, DateTime Expires, IReadOnlyList<LanFiles.Entry> Files, Dictionary<string, LanFiles.Entry> ByPath, IReadOnlyList<string> Selection)> _plans = new();
     readonly string _configPath = Path.Combine(AppPaths.DataDir, "lan-sync.json");
     readonly string _inbox = Path.Combine(AppPaths.DataDir, "lan-inbox");
     X509Certificate2? _certificate;
@@ -519,7 +519,6 @@ public sealed partial class LanSyncService : IDisposable
         }
         // Filesystem/driver waits never retain the service gate used by UI authorization.
         if(!Directory.Exists(folder.Root))throw new IOException("Root offline; no deletions inferred");
-        using var collectionHandle=_app.GroupSync.PinCollectionRoot(id,folder.Root);
         return LanFiles.Resolve(folder.Root,"",true);
     }
     void ReconcileRoots() => ReconcileRoots(Port != 0);
@@ -1232,7 +1231,9 @@ public sealed partial class LanSyncService : IDisposable
                         if(!cached && watch==WatchRevision(rootId))_manifestCache.Store(folder,rootId,root,selected,watch,_app.Library.Watcher.IsWatching(folder),Environment.TickCount64,entries,cacheVersion);
                         foreach (var key in _plans.Where(p => p.Value.Device == device || p.Value.Expires < DateTime.UtcNow).Select(p => p.Key).ToArray()) _plans.Remove(key);
                         if (_plans.Count >= 16 || _plans.Values.Sum(p => p.Files.Count) + entries.Count > 200_000 || _plans.Values.Sum(p => ManifestMemory(p.Files)) + ManifestMemory(entries) > 128L * 1024 * 1024) throw Busy();
-                        var id = Stamp(); _plans[id] = (device, rootId, DateTime.UtcNow.AddHours(2), entries,selected);
+                        var id = Stamp(); var byPath = new Dictionary<string, LanFiles.Entry>(entries.Count, StringComparer.Ordinal);
+                        foreach (var e in entries) byPath[e.Path] = e;
+                        _plans[id] = (device, rootId, DateTime.UtcNow.AddHours(2), entries, byPath, selected);
                         return new JsonObject { ["plan"] = id, ["total"] = entries.Count, ["bytes"] = entries.Sum(e => e.Size), ["verification"] = "size+mtime-exact",["cacheHit"]=cached,["incremental"]=incremental,["refreshedPaths"]=refreshed,["libraryMetadataReused"]=shared,["scanMs"]=cached&&!incremental?0:elapsed.ElapsedMilliseconds };
                     }
                 }
@@ -1251,7 +1252,7 @@ public sealed partial class LanSyncService : IDisposable
             }
         }
 
-        (string Device, string Root, DateTime Expires, IReadOnlyList<LanFiles.Entry> Files,IReadOnlyList<string> Selection) plan;
+        (string Device, string Root, DateTime Expires, IReadOnlyList<LanFiles.Entry> Files, Dictionary<string, LanFiles.Entry> ByPath, IReadOnlyList<string> Selection) plan;
         lock (_gate)
             if (!_plans.TryGetValue(a["plan"]?.GetValue<string>() ?? "", out plan) || plan.Device != device || plan.Root != rootId || plan.Expires < DateTime.UtcNow) throw new UnauthorizedAccessException();
         if (op == "manifest")
@@ -1264,7 +1265,7 @@ public sealed partial class LanSyncService : IDisposable
         if (op == "read")
         {
             var relative = a["path"]?.GetValue<string>() ?? "";
-            var entry = plan.Files.FirstOrDefault(e => e.Path == relative) ?? throw new UnauthorizedAccessException();
+            if (!plan.ByPath.TryGetValue(relative, out var entry)) throw new UnauthorizedAccessException();
             var offset = a["offset"]?.GetValue<long>() ?? throw new ArgumentException("Missing offset");
             if (offset < 0 || offset > entry.Size) throw new ArgumentException("Invalid offset");
             if (!await _work.WaitAsync(WorkAdmissionWait, cancel)) throw Busy();
@@ -1286,7 +1287,7 @@ public sealed partial class LanSyncService : IDisposable
         {
             if(a["fileProtocol"]?.GetValue<int>()!=3)return Error("upgrade_required");
             var path=a["path"]?.GetValue<string>()??"";
-            var entry=plan.Files.FirstOrDefault(e=>e.Path==path)??throw new UnauthorizedAccessException();
+            if (!plan.ByPath.TryGetValue(path, out var entry)) throw new UnauthorizedAccessException();
             if(entry.Size>8L*1024*1024*1024)throw new IOException("Verification file byte budget exceeded");
             var expected=FileMetadata.Version(entry.Size,entry.ModifiedNs);
             if(a["expectedVersion"]?.GetValue<string>()!=expected)throw new IOException("Source changed");
@@ -1358,7 +1359,7 @@ public sealed partial class LanSyncService : IDisposable
     }
     sealed class FrameBuffer(int maximum, CancellationToken cancel) : MemoryStream
     {
-        public override void Write(ReadOnlySpan<byte> bytes) { var copy = bytes.ToArray(); Write(copy, 0, copy.Length); }
+        public override void Write(ReadOnlySpan<byte> bytes) { cancel.ThrowIfCancellationRequested(); if (Length + bytes.Length > maximum) throw new IOException("Response budget exceeded; upgrade or split data"); base.Write(bytes); }
         public override void Write(byte[] bytes, int offset, int count) { cancel.ThrowIfCancellationRequested(); if (Length + count > maximum) throw new IOException("Response budget exceeded; upgrade or split data"); base.Write(bytes, offset, count); }
     }
     sealed class FrameTooLargeException : IOException { }
@@ -1386,7 +1387,13 @@ public sealed partial class LanSyncService : IDisposable
             if (_config["firewallManaged"]?.GetValue<bool>() == true)
                 await _firewall.Set(_config["bindAddress"]!.GetValue<string>(), 0).ConfigureAwait(false);
         }
-        finally { await _firewall.CloseAsync().ConfigureAwait(false); }
+        finally
+        {
+            await _firewall.CloseAsync().ConfigureAwait(false);
+            await _fileWork.WaitAsync().ConfigureAwait(false);
+            try { _fileStore?.Dispose(); _fileStore = null; }
+            finally { _fileWork.Release(); }
+        }
     }
     public void Dispose() => StopForExit().GetAwaiter().GetResult();
 }

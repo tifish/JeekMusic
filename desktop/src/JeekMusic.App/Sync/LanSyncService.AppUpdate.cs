@@ -564,11 +564,15 @@ public sealed partial class LanSyncService
                 }
                 else if (long.TryParse(startText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedStart) && parsedStart >= 0 && parsedStart < totalLength)
                 {
-                    start = parsedStart;
+                    var candidateEnd = totalLength - 1;
                     if (endText.Length > 0 && long.TryParse(endText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedEnd))
-                        end = Math.Min(totalLength - 1, parsedEnd);
-                    if (end >= start)
+                        candidateEnd = Math.Min(totalLength - 1, parsedEnd);
+                    if (candidateEnd >= parsedStart)
+                    {
+                        start = parsedStart;
+                        end = candidateEnd;
                         partial = true;
+                    }
                 }
             }
         }

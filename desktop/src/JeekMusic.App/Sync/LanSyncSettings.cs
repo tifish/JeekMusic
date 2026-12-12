@@ -26,8 +26,10 @@ internal static class LanSyncSettings
         CheckBox? enabledSwitch = null;
         Button? inviteButton = null;
         bool refreshing = false;
+        var detached = false;
         void Refresh()
         {
+            if (detached) return;
             var status = service.Diagnostics();
             activity.Text = L.T("已传输") + " " + status["bytesServed"] + " bytes · " + status["lastOperation"] + " · " + status["devices"]!.AsArray().Count + " " + L.T("已配对设备");
             problem.Text = service.Problem;
@@ -55,9 +57,10 @@ internal static class LanSyncSettings
             try { if (enabledSwitch is not null) enabledSwitch.IsChecked = service.Port != 0 || service.Starting; }
             finally { refreshing = false; }
         }
-        service.Changed += Refresh;
-        c.App.Library.SnapshotChanged += Refresh;
-        panel.DetachedFromVisualTree += (_, _) => { service.Changed -= Refresh; c.App.Library.SnapshotChanged -= Refresh; };
+        void OnRefreshEvent() => Dispatcher.UIThread.Post(Refresh);
+        service.Changed += OnRefreshEvent;
+        c.App.Library.SnapshotChanged += OnRefreshEvent;
+        panel.DetachedFromVisualTree += (_, _) => { detached = true; service.Changed -= OnRefreshEvent; c.App.Library.SnapshotChanged -= OnRefreshEvent; };
         enabledSwitch = Toggle(L.T("启用局域网服务"), service.Port != 0 || service.Starting, async enabled =>
         {
             if (refreshing) return;
@@ -130,7 +133,7 @@ internal static class LanSyncSettings
         var invitation = new TextBox { IsReadOnly = true, TextWrapping = Avalonia.Media.TextWrapping.Wrap, PlaceholderText = L.T("一次性配对邀请"), MinHeight = 65 };
         var qr = new Image { Width = 300, Height = 300, IsVisible = false };
         var lifetime = Note("");
-        bool detached = false, generating = false;
+        bool generating = false;
         string? current = null;
         Bitmap? bitmap = null;
         void ClearInvitation()
@@ -168,11 +171,12 @@ internal static class LanSyncSettings
         });
         inviteButton = generate; generate.IsEnabled = service.Port != 0;
         panel.Children.Add(generate); panel.Children.Add(qr); panel.Children.Add(lifetime); panel.Children.Add(invitation);
+        void OnCheckInvitationEvent() => Dispatcher.UIThread.Post(() => { if (!detached) CheckInvitation(); });
         var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         timer.Tick += (_, _) => CheckInvitation();
-        service.Changed += CheckInvitation;
+        service.Changed += OnCheckInvitationEvent;
         panel.AttachedToVisualTree += (_, _) => { detached = false; timer.Start(); };
-        panel.DetachedFromVisualTree += (_, _) => { detached = true; timer.Stop(); service.Changed -= CheckInvitation; ClearInvitation(); };
+        panel.DetachedFromVisualTree += (_, _) => { detached = true; timer.Stop(); service.Changed -= OnCheckInvitationEvent; ClearInvitation(); };
         foreach (var device in diagnostics["devices"]!.AsArray())
         {
             var id = device!["id"]!.GetValue<string>();

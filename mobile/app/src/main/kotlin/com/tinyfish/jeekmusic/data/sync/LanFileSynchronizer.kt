@@ -120,7 +120,7 @@ internal class LanFileSynchronizer(private val context: Context,private val db: 
             } } finally {
                 // Orderly cancellation/network errors must retain the last complete block,
                 // including files interrupted before the periodic 8 MiB / 2 s checkpoint.
-                if(LanFileMetrics.stamp(part)==partialStamp) { output.fd.sync();savePartial() }
+                runCatching { if(LanFileMetrics.stamp(part)==partialStamp) { output.fd.sync();savePartial() } }
             }
         }
         LanFileMetrics.setModified(part,remote.getLong("modifiedNs"));savePartial()

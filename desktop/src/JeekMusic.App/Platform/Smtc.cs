@@ -13,6 +13,7 @@ public sealed class Smtc
 {
     readonly SystemMediaTransportControls _controls;
     string? _coverPath;
+    long _generation;
 
     public event Action<string>? ButtonPressed;
 
@@ -33,19 +34,23 @@ public sealed class Smtc
 
     public async void Show(string title, string artist, string album, string? coverPath)
     {
+        var generation = Interlocked.Increment(ref _generation);
         try
         {
+            RandomAccessStreamReference? thumbnail = null;
+            var updateThumbnail = coverPath != _coverPath;
+            if (updateThumbnail && coverPath is not null)
+                thumbnail = RandomAccessStreamReference.CreateFromFile(await StorageFile.GetFileFromPathAsync(coverPath));
+            if (Volatile.Read(ref _generation) != generation) return;
             var updater = _controls.DisplayUpdater;
             updater.Type = MediaPlaybackType.Music;
             updater.MusicProperties.Title = title;
             updater.MusicProperties.Artist = artist;
             updater.MusicProperties.AlbumTitle = album;
-            if (coverPath != _coverPath)
+            if (updateThumbnail)
             {
                 _coverPath = coverPath;
-                updater.Thumbnail = coverPath is null
-                    ? null
-                    : RandomAccessStreamReference.CreateFromFile(await StorageFile.GetFileFromPathAsync(coverPath));
+                updater.Thumbnail = thumbnail;
             }
             updater.Update();
         }
@@ -57,6 +62,7 @@ public sealed class Smtc
 
     public void Clear()
     {
+        Interlocked.Increment(ref _generation);
         _controls.DisplayUpdater.ClearAll();
         _controls.DisplayUpdater.Update();
         _controls.PlaybackStatus = MediaPlaybackStatus.Closed;

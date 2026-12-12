@@ -55,6 +55,7 @@ internal sealed record FileTag(string Key, string Label, string Id3, string Vorb
             throw new InvalidOperationException(L.T("播放器正在使用此文件，请切换歌曲后重试。"));
         await Task.Run(() =>
         {
+            app.Library.Watcher.Ignore(path);
             if (!TagWriter.Write(path, null, null, null, fields))
                 throw new IOException(L.T("无法写入，请检查文件格式和写入权限。"));
             var info = new FileInfo(path);
@@ -87,10 +88,11 @@ internal static partial class TagWriteFrames
         if (changes is null) return;
         foreach (var (key, text) in changes)
         {
-            var original = fields.FirstOrDefault(f => Key(f) == key);
+            var original = fields.FirstOrDefault(f => Key(f) == key) ?? (key == "DATE" ? fields.FirstOrDefault(f => Key(f) == "YEAR") : null);
+            var origKey = original is not null ? Key(original) : key;
             var old = original is not null && key is "DATE" or "TRACKNUMBER" or "DISCNUMBER"
-                ? Utf8.GetString(original.AsSpan(key.Length + 1)) : "";
-            fields.RemoveAll(f => Key(f) == key);
+                ? Utf8.GetString(original.AsSpan(origKey.Length + 1)) : "";
+            fields.RemoveAll(f => Key(f) == key || (key == "DATE" && Key(f) == "YEAR"));
             if (text.Length != 0) fields.Add(Utf8.GetBytes(key + "=" + WithSuffix(key, text, old)));
         }
     }

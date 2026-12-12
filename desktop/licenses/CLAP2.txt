@@ -3,17 +3,6 @@ Source: https://huggingface.co/laion/clap2-xxs-audioxl-s1B (revision 2557ac6ae34
 License: Apache-2.0
 Shipped QInt8 audio-tower ONNX SHA256: b2340173775b9031c9295549ed1496b39e5b2d557f22f406e5297230c3cdc044
 
-Copyright 2022 Google LLC. All rights reserved.
-
-All files in the following folders:
-/community
-/official
-/orbit
-/research
-/tensorflow_models
-
-Are licensed as follows:
-
                                  Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
@@ -202,7 +191,7 @@ Are licensed as follows:
       same "printed page" as the copyright notice for easier
       identification within third-party archives.
 
-   Copyright 2016, The Authors.
+   Copyright [yyyy] [name of copyright owner]
 
    Licensed under the Apache License, Version 2.0 (the "License");
    you may not use this file except in compliance with the License.

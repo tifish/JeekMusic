@@ -40,9 +40,11 @@ fun SyncSettings(sync: SyncService) {
             onClick = { expanded = !expanded }, modifier = Modifier.testTag("sync_advanced"))
         if (expanded) {
             var legacy by remember { mutableStateOf(sync.directoryEnabled) }
+            val legacyAllowed = !sync.groupActive
             SettingItem(stringResource(R.string.sync_device_name), summary = name, onClick = { editing = true }, modifier = Modifier.testTag("sync_device_name"))
-            SwitchRow(stringResource(R.string.preference_directory_adapter), legacy,
-                { legacy = it; sync.setDirectoryEnabled(it) }, summary = stringResource(R.string.sync_legacy_help),
+            SwitchRow(stringResource(R.string.preference_directory_adapter), legacyAllowed && legacy,
+                { if (legacyAllowed) { legacy = it; sync.setDirectoryEnabled(it) } }, enabled = legacyAllowed,
+                summary = stringResource(R.string.sync_legacy_help),
                 modifier = Modifier.testTag("sync_legacy_directory"))
         }
     }

@@ -19,6 +19,8 @@ internal object NativeComments {
         var lyrics: String? = null
         var lyricKey: ByteArray? = null
         var lyricCount = 0
+        val fields = edit.fields.entries.associateBy { it.key.vorbis }
+        val originals = mutableMapOf<String, String>()
         repeat(count) {
             val entry = field()
             val equal = entry.indexOf('='.code.toByte())
@@ -28,6 +30,10 @@ internal object NativeComments {
             val key = String(keyBytes, Charsets.US_ASCII).uppercase()
             val value = entry.copyOfRange(equal + 1, entry.size)
             val targeted = when {
+                key in fields -> {
+                    if (fields.getValue(key).key.limit != null) originals[key] = decode(value)
+                    true
+                }
                 edit.lyrics != null && (key in setOf("LYRICS", "UNSYNCEDLYRICS", "USLT") || key.startsWith("LYRICS:")) -> {
                     require(key in setOf("LYRICS", "UNSYNCEDLYRICS", "USLT")) { "Described lyric slot" }
                     lyricCount++
@@ -52,6 +58,10 @@ internal object NativeComments {
         if (edit.lyrics != null) protected += "lyric-key:${hash(lyricKey ?: ascii("LYRICS"))}"
         edit.lyrics?.let { entries += (lyricKey ?: ascii("LYRICS")) + ascii("=") + utf8(it) }
         if (pictures) edit.cover?.let { entries += ascii("METADATA_BLOCK_PICTURE=") + Base64.getEncoder().encode(NativePicture.create(it)) }
+        for ((key, entry) in fields) {
+            val value = entry.key.withSuffix(entry.value, originals[key].orEmpty())
+            if (value.isNotEmpty()) entries += ascii(key + "=") + utf8(value)
+        }
         val output = join(listOf(le32(vendor.size), vendor, le32(entries.size)) + entries.flatMap { listOf(le32(it.size), it) } + tail)
         return Result(output, protected, cover, lyrics, coverCount)
     }

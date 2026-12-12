@@ -54,22 +54,30 @@ internal static partial class TagWriteFrames
         using var image = SKBitmap.Decode(jpeg) ?? throw Unsafe("invalid cover image");
         return [..Size(3), ..Size(10), .."image/jpeg"u8, ..Size(0), ..Size(image.Width), ..Size(image.Height), ..Size(24), ..Size(0), ..Size(jpeg.Length), ..jpeg];
     }
-    internal static byte[] EditFlac(byte[] source, byte[]? cover, string? lyrics)
+    internal static byte[] EditFlac(byte[] source, byte[]? cover, string? lyrics, Dictionary<string, string>? changes = null)
     {
         var blocks = FlacBlocks(source, out var end); var result = new List<Block>(); var wrote = false;
         foreach (var block in blocks)
         {
             if (cover is not null && block.Type == 6 && Number(block.Body, 0) is 0 or 3) continue;
-            if (lyrics is not null && block.Type == 4)
+            if ((lyrics is not null || changes != null) && block.Type == 4)
             {
                 var c = ParseComments(block.Body);
-                if (c.Suffix.Length != 0 || c.Fields.Count(x => Key(x) == "LYRICS") > 1) throw Unsafe("ambiguous FLAC lyrics/comment suffix");
-                var fields = c.Fields.Where(x => Key(x) != "LYRICS").ToList(); fields.Add([.."LYRICS="u8, ..Utf8.GetBytes(lyrics)]);
+                if (c.Suffix.Length != 0 || lyrics != null && c.Fields.Count(x => Key(x) == "LYRICS") > 1) throw Unsafe("ambiguous FLAC lyrics/comment suffix");
+                var fields = c.Fields.Where(x => lyrics == null || Key(x) != "LYRICS").ToList();
+                UpdateComments(fields, changes);
+                if (lyrics != null) fields.Add([.."LYRICS="u8, ..Utf8.GetBytes(lyrics)]);
                 result.Add(new(4, EncodeComments(c with { Fields = fields }))); wrote = true;
             }
             else result.Add(block);
         }
-        if (lyrics is not null && !wrote) result.Add(new(4, EncodeComments(new("JeekMusic"u8.ToArray(), [[.."LYRICS="u8, ..Utf8.GetBytes(lyrics)]], []))));
+        if (!wrote && (lyrics != null || changes != null))
+        {
+            var fields = new List<byte[]>();
+            UpdateComments(fields, changes);
+            if (lyrics != null) fields.Add([.."LYRICS="u8, ..Utf8.GetBytes(lyrics)]);
+            result.Add(new(4, EncodeComments(new("JeekMusic"u8.ToArray(), fields, []))));
+        }
         if (cover is not null) result.Add(new(6, Picture(cover)));
         using var output = new MemoryStream(); output.Write("fLaC"u8);
         for (var i = 0; i < result.Count; i++)

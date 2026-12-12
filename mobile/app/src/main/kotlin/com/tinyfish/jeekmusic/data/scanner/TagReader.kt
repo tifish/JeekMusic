@@ -3,6 +3,7 @@ package com.tinyfish.jeekmusic.data.scanner
 import android.content.Context
 import android.net.Uri
 import com.kyant.taglib.TagLib
+import com.tinyfish.jeekmusic.data.tags.FileTag
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.nio.charset.Charset
 import javax.inject.Inject
@@ -56,6 +57,25 @@ class TagReader @Inject constructor(
             )
         }
     }.getOrNull()
+
+    /** Verify the edited copy through the same JNI reader as a subsequent library scan. */
+    internal fun verifyFields(file: java.io.File, fields: Map<FileTag, String>) {
+        val tags = checkNotNull(read(Uri.fromFile(file))) { "Cannot read edited tags" }
+        for ((field, expected) in fields) {
+            val actual = when (field) {
+                FileTag.TITLE -> tags.title
+                FileTag.ARTIST -> tags.artists.joinToString(" / ")
+                FileTag.ALBUM -> tags.album
+                FileTag.ALBUM_ARTIST -> tags.albumArtist
+                FileTag.GENRE -> tags.genre
+                FileTag.YEAR -> tags.year?.toString()
+                FileTag.TRACK -> tags.trackNo?.takeIf { it > 0 }?.toString()
+                FileTag.DISC -> tags.discNo?.takeIf { it > 0 }?.toString()
+            }
+            val normalized = if (field.limit != null) expected.toIntOrNull()?.toString().orEmpty() else expected
+            require(actual.orEmpty() == normalized) { "Readback failed for $field" }
+        }
+    }
 
     private fun parseNumber(value: String?): Int? = value?.substringBefore('/')?.trim()?.toIntOrNull()
 

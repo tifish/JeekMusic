@@ -116,7 +116,7 @@ public sealed class McpSessionTests
         await Ready(session, version);
         var response = await session.HandleAsync("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""");
         var tools = response!["result"]!["tools"]!.AsArray();
-        Assert.Equal(57, tools.Count);
+        Assert.Equal(58, tools.Count);
         Assert.Contains(tools, tool => tool!["name"]!.GetValue<string>() == "get_appearance");
         Assert.Contains(tools, tool => tool!["name"]!.GetValue<string>() == "set_appearance");
         Assert.Contains(tools, tool => tool!["name"]!.GetValue<string>() == "sync_mesh");
@@ -193,6 +193,11 @@ public sealed class McpSessionTests
     [InlineData("search_tracks", "{\"limit\":1.5}")]
     [InlineData("search_tracks", "{\"sort\":\"bad\"}")]
     [InlineData("search_tracks", "{\"reverse\":\"true\"}")]
+    [InlineData("edit_file_tags", "{\"trackId\":1}")]
+    [InlineData("edit_file_tags", "{\"trackId\":-1,\"title\":\"test\"}")]
+    [InlineData("edit_file_tags", "{\"trackId\":1,\"year\":99}")]
+    [InlineData("edit_file_tags", "{\"trackId\":1,\"trackNo\":65536}")]
+    [InlineData("edit_file_tags", "{\"trackId\":1,\"genre\":null}")]
     [InlineData("get_track", "{}")]
     [InlineData("get_track", "{\"trackId\":null}")]
     [InlineData("set_smart_tags", "{\"trackIds\":[],\"mood\":\"SPORT\"}")]

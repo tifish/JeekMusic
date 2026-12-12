@@ -28,8 +28,8 @@ internal object FlacTags {
         for (block in blocks) {
             when {
                 block.type == 6 && edit.cover != null && NativePicture.type(block.data) in listOf(0, 3) -> { cover = NativePicture.image(block.data); coverCount++ }
-                block.type == 4 && edit.lyrics != null -> {
-                    val comments = NativeComments.edit(block.data, TagEdit(lyrics = edit.lyrics), false)
+                block.type == 4 && (edit.lyrics != null || edit.fields.isNotEmpty()) -> {
+                    val comments = NativeComments.edit(block.data, edit, false)
                     output += Block(4, comments.bytes)
                     protected += comments.protected.map { "comment:$it" }
                     lyrics = comments.lyrics
@@ -37,8 +37,8 @@ internal object FlacTags {
                 else -> { output += block; protected += "${block.type}:${hash(block.data)}" }
             }
         }
-        if (edit.lyrics != null && blocks.none { it.type == 4 }) {
-            val comments = NativeComments.edit(NativeComments.empty(), TagEdit(lyrics = edit.lyrics), false)
+        if ((edit.lyrics != null || edit.fields.isNotEmpty()) && blocks.none { it.type == 4 }) {
+            val comments = NativeComments.edit(NativeComments.empty(), edit, false)
             output += Block(4, comments.bytes)
             protected += comments.protected.map { "comment:$it" }
         }

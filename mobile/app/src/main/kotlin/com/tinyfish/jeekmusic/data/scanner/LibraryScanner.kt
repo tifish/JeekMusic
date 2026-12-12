@@ -118,6 +118,25 @@ class LibraryScanner @Inject constructor(
         }
     }
 
+    /** Re-read the committed file even when its size and timestamp did not change. */
+    suspend fun refreshEditedTags(id: Long, fileKey: String, uri: android.net.Uri) = mutex.withLock {
+        val config = settings.current().scan
+        val tags = checkNotNull(tagReader.read(uri, config.legacyCharset))
+        db.withTransaction {
+            val track = checkNotNull(trackDao.byId(id))
+            check(track.trackKey == fileKey && track.cueTrackNo == null)
+            val audio = MediaStoreAudio(
+                track.mediaStoreId, track.volumeName, track.relativePath, track.fileName, track.dateModified,
+                track.size, track.durationMs, track.mimeType, track.bitrate?.times(1000), track.modifiedNanos,
+            )
+            val built = TrackFactory(config).build(audio, track.folderId, tags, id)
+            trackDao.update(listOf(built.entity))
+            writeArtistLinks(listOf(id to built.artists))
+            artistDao.deleteOrphans()
+            artistDao.updateTrackCounts()
+        }
+    }
+
     suspend fun refreshFiles(fileKeys: Set<String>): ScanResult = scan(full = true, recheckCue = true, onlyFiles = fileKeys)
 
     suspend fun scan(full: Boolean, recheckCue: Boolean = false, onlyFiles: Set<String>? = null): ScanResult = mutex.withLock {

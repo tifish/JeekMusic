@@ -82,6 +82,14 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import com.tinyfish.jeekmusic.data.library.AudioFileEditor
+import com.tinyfish.jeekmusic.data.library.DocumentTree
+import com.tinyfish.jeekmusic.data.library.childDocumentId
+import com.tinyfish.jeekmusic.data.scanner.LibraryScanner
+import com.tinyfish.jeekmusic.data.tags.FileTag
+import com.tinyfish.jeekmusic.data.tags.TagEdit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 /**
@@ -105,6 +113,9 @@ class TrackMenuViewModel @Inject constructor(
     private val coverClient: CoverClient,
     private val coverStore: CoverStore,
     private val lyrics: LyricsRepository,
+    private val editor: AudioFileEditor,
+    private val tree: DocumentTree,
+    private val scanner: LibraryScanner,
     val languageAnalysis: com.tinyfish.jeekmusic.analysis.LanguageAnalysisService,
     val languages: com.tinyfish.jeekmusic.data.filter.LanguageRepository,
 ) : ViewModel(), LyricsSearchHost {
@@ -147,6 +158,23 @@ class TrackMenuViewModel @Inject constructor(
                 null -> UiMessage(R.string.cover_save_failed)
             },
         )
+    }
+
+    suspend fun saveFileTags(track: TrackEntity, fields: Map<FileTag, String>): Int? = withContext(Dispatchers.IO) {
+        val folder = folderOf(track) ?: return@withContext R.string.file_tags_failed
+        val current = trackDao.byId(track.id)
+        if (current?.trackKey != track.trackKey || current.cueTrackNo != null) return@withContext R.string.file_tags_failed
+        if (editor.isBusy(track)) return@withContext R.string.file_tags_busy
+        if (!editor.edit(folder, current, TagEdit(fields = fields))) return@withContext R.string.file_tags_failed
+        try {
+            val document = childDocumentId(DocumentTree.directoryDocumentId(folder, current.relativePath), current.fileName)
+            scanner.refreshEditedTags(current.id, current.fileKey, tree.documentUri(folder, document))
+            messages.post(UiMessage(R.string.file_tags_saved))
+        } catch (e: Exception) {
+            android.util.Log.w("FileTags", "Refresh failed", e)
+            messages.post(UiMessage(R.string.file_tags_refresh_failed))
+        }
+        null
     }
 
     suspend fun tagInfo(track: TrackEntity): TagInfo = tags.info(track.trackKey)
@@ -221,6 +249,7 @@ class TrackMenuViewModel @Inject constructor(
 private sealed interface MenuDialog {
     data object Playlist : MenuDialog
     data class Artists(val artists: List<ArtistEntity>) : MenuDialog
+    data object FileTags : MenuDialog
     data object Info : MenuDialog
     data object Tags : MenuDialog
     data object Cover : MenuDialog
@@ -307,6 +336,11 @@ fun TrackMenuHost(
                 MenuItem(R.drawable.ic_image, R.string.menu_search_cover) { dialogTrack = current; dialog = MenuDialog.Cover; viewModel.dismiss() }
                 MenuItem(R.drawable.ic_lyrics, R.string.menu_search_lyrics) { dialogTrack = current; dialog = MenuDialog.Lyrics; viewModel.dismiss() }
                 MenuItem(R.drawable.ic_bolt, R.string.menu_edit_tags) { dialogTrack = current; dialog = MenuDialog.Tags; viewModel.dismiss() }
+                if (current.cueTrackNo == null && FileTag.supports(current.fileName)) {
+                    MenuItem(R.drawable.ic_edit, R.string.file_tags_edit) {
+                        dialogTrack = current; dialog = MenuDialog.FileTags; viewModel.dismiss()
+                    }
+                }
                 MenuItem(R.drawable.ic_info, R.string.menu_song_info) { dialogTrack = current; dialog = MenuDialog.Info; viewModel.dismiss() }
                 // CUE 整轨里的歌共用一个文件，不能单独做文件操作（需求 F-10）
                 if (current.cueTrackNo == null) {
@@ -338,6 +372,7 @@ fun TrackMenuHost(
             confirmButton = {},
             dismissButton = { TextButton(onClick = { dialog = null }) { Text(stringResource(R.string.cancel)) } },
         )
+        MenuDialog.FileTags -> if (target != null) FileTagsDialog(target, viewModel) { dialog = null }
         MenuDialog.Info -> if (target != null) SongInfoDialog(target, viewModel) { dialog = null }
         MenuDialog.Tags -> if (target != null) TagEditDialog(target, viewModel) { dialog = null }
         MenuDialog.Cover -> if (target != null) CoverSearchDialog(target, viewModel, onlineCovers) { dialog = null }

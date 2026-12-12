@@ -2,7 +2,7 @@
 
 ## 对等网状同步与自动传递授权
 
-同步架构已升级为参考 Syncthing 的**去中心化对等网状同步**（详见[对等网状同步设计](../../docs/mesh-sync.md)）：默认直接采用对等网状模式，移除“同步组 / 主 PC / 协调者”及全局对等同步开关，所有参与同步的机器默认共享同一套数据；接入网络中任意一台设备即自动获得全网所有设备的授权与连接能力，同时每台设备可独立开启或关闭与指定对端的同步开关。移除已退役的 `sync_groups` 兼容包装后，含外观读写在内的完整工具集为 **57 个**（开发版与正式 NativeAOT 一致）。
+同步架构已升级为参考 Syncthing 的**去中心化对等网状同步**（详见[对等网状同步设计](../../docs/mesh-sync.md)）：默认直接采用对等网状模式，移除“同步组 / 主 PC / 协调者”及全局对等同步开关，所有参与同步的机器默认共享同一套数据；接入网络中任意一台设备即自动获得全网所有设备的授权与连接能力，同时每台设备可独立开启或关闭与指定对端的同步开关。移除已退役的 `sync_groups` 兼容包装后，含外观读写在内的完整工具集为 **58 个**（开发版与正式 NativeAOT 一致）。
 
 ## 外观和主题色
 
@@ -285,6 +285,7 @@ Windows 客户端内置 MCP 服务，Debug、Release 和 Native AOT 发布包使
 | `fetch_resources` | `action`：`start` / `status` / `cancel`。start 必须给 `kind`（`covers` / `lyrics`）及 `scope`（`current_list` / `track_ids`）；track_ids 另需 1–1000 项 `trackIds`，current_list 拒绝该字段。status/cancel 只接受 action。详见下节；会按既有保存设置获取缺失资源，可能嵌入音频 |
 | `get_status` | 无参数。当前歌曲、播放/暂停、秒数、音量、随机/循环、队列位置、曲库数量、扫描状态和快照版本 |
 | `search_tracks` | `query` 可省略或留空浏览全库；沿用 UI 搜索和排序服务，可按 `folderId`、`artistKey`、`albumKey` 同时筛选；默认使用已保存排序，无偏好时文件修改时间倒序。可选 `sort`（`FileName` / `Modified` / `Title` / `Artist` / `Album` / `Duration` / `Format`）、`reverse` 仅覆盖本次查询，不保存设置；先排序再分页。结果包含 `artistKeys`、`albumKey` 和下述修改时间字段 |
+| `edit_file_tags` | 修改一首曲库歌曲的内嵌标签，保留文件修改时间并刷新曲库。必填 `trackId`，另传至少一个字段。格式及清空规则见下文。 |
 | `get_track` | `trackId`。详细元数据、音频文件路径、稳定键、已提交的智能标签和缓存修改时间，包括 CUE 分轨；原 `tags` 保持兼容，新增 `tagSources`（各维度 `AUTO` / `MANUAL`，无结果为 null） |
 | `explain_analysis` | 必需 `trackId`，可选 `includeReviews`。只读 automatic/final/sources、标题强制古典来源、分析/规则版本、完整性/待重排、片段位置/有效窗/得分/错误、阈值距离（非概率）、追加原因/预算。可返回最多最近 100 条本地审核快照；不启动音频分析或改变状态 |
 | `set_smart_tags` | `trackIds`（1–1000 项）和至少一个 `mood` / `voice` / `genre` / `calmness`，可选 `reason`（<=500 字）。事务内追加纠正前后审核记录，不自动当独立真值。运动为 `SPORT` / `NON_SPORT`，人声为 `VOCAL` / `INSTRUMENTAL`，曲风为 `CLASSICAL` / `NON_CLASSICAL`，独立平静程度为 `CALM`（安静） / `NON_CALM`（非安静）；每类也可用 `AUTO` 恢复自动。省略的维度及其同步时间戳保持不变。支持曲库中的离线歌曲，不要求文件在线；先验证全部歌曲和输入，再一次事务写入覆盖及重算结果，失败全部回滚。等待提交和同步通知后返回去重歌曲的 `count`、`items`（包含 `tags` 和 `tagSources`），不播放、分析音频或修改文件元数据 |
@@ -859,3 +860,15 @@ Android 语言结果显示与后台交换：新版本后台同步在文件检查
 - `analyzerVersion` 为当前分析版本。启动时清理旧分析记录、已迁移的旧同步组副本和快照。过期分析不再写回。诊断旧设备的同步失败时，仍可检查 `lan_sync_status.recentEvents` 中的操作和错误码。
 
 每位艺术家的选择独立合并，冲突沿用同步网络的混合逻辑时钟。选择使用音乐集合标识和相对路径（含 CUE 分轨号），各设备的曲库 ID 和本地路径不会随选择传送。尚未映射的本机歌曲在建立映射后参与同步。接收设备暂时没有歌曲时保留选择，待映射和扫描完成后生效。恢复自动选择会同步清除手动指定，各端按可用封面自行选择。旧版设备跳过封面记录，升级后补收。
+
+## 编辑文件标签
+
+Windows 右键单首歌曲或 Android 歌曲更多菜单中的“编辑文件标签”会直接写入本地音频文件。Windows MCP 工具 `edit_file_tags` 与界面共用保存流程。下例会清空流派并更新指定的其他字段。
+
+```json
+{"trackId":123,"title":"海岸线","artist":"安然","albumArtist":"安然","year":2025,"discNo":1,"trackNo":7,"genre":""}
+```
+
+- `title`、`artist`、`album`、`albumArtist`、`genre` 为单行文本，最多 4096 个字符。空字符串清空。`year` 为 1000–9999，`trackNo`、`discNo` 为 1–65535，传 `null` 清空。省略字段保留原值。`genre` 指音乐文件流派，智能标签仍由 `set_smart_tags` 管理。
+- 返回刷新后的歌曲对象。`get_track` 新增 `titleTag`、`artistTag`（不含文件名推断）、`albumArtist`、`fileTagsSupported`（仅表示曲库身份和扩展名符合条件）。清空后展示名称可能回退到文件名。
+- 两端支持 MP3、FLAC、Ogg Vorbis、Opus 和 M4A，Android 还支持曲库中的 MP4 音频。临时歌曲、CUE 分轨、播放器占用、无写权限或无法安全保留原有内容时不写入。Windows 沿用 256 MiB 上限，可从 `get_diagnostics.tagWriting` 查看最近写入结果。Android 需要本地曲库文件夹写权限和“所有文件访问权限”。修改后仍按原文件时间排序，局域网同步使用现有的最后编辑时间。

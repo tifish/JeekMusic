@@ -148,6 +148,18 @@
     <string name="sort_title">Title</string>
     <string name="sort_artist">Artist</string>
     <string name="sort_label">by %s</string>
+    <string name="file_tags_edit">Edit file tags</string>
+    <string name="file_tags_title">Title</string>
+    <string name="file_tags_artist">Artist</string>
+    <string name="file_tags_album_artist">Album artist</string>
+    <string name="file_tags_disc">Disc number</string>
+    <string name="file_tags_permission">Allow all files access in system settings to write tags and preserve the modified time.</string>
+    <string name="file_tags_invalid">Use 1000–9999 for year, 1–65535 for track or disc, and up to 4096 characters for text.</string>
+    <string name="file_tags_saving">Saving…</string>
+    <string name="file_tags_saved">File tags saved</string>
+    <string name="file_tags_refresh_failed">Tags saved. Rescan the library to refresh.</string>
+    <string name="file_tags_busy">The player is using this file. Switch tracks and try again.</string>
+    <string name="file_tags_failed">Could not write tags. Check the file format and folder write access.</string>
     <string name="menu_edit_tags">Edit smart tags</string>
     <string name="tag_auto">Auto (%s)</string>
     <string name="tag_none">None</string>
@@ -372,7 +384,7 @@
     <string name="lyrics_saved_after_playing">Lyrics saved; they will be written into the music file after this song finishes</string>
     <string name="lyrics_saved_embed">Lyrics saved into the music file</string>
     <string name="all_files_title">Allow access to all files?</string>
-    <string name="all_files_message">To keep the file’s modified time unchanged when writing into music files, Jeek Music needs “All files access”. Android doesn’t let apps change the modified time of other apps’ files without it. It is only used to restore the modified time after writing covers and lyrics.\n\nWithout it, music files are not changed and covers and lyrics are saved to the hidden folder instead.</string>
+    <string name="all_files_message">To keep the file’s modified time unchanged when writing into music files, Jeek Music needs “All files access”. Android doesn’t let apps change the modified time of other apps’ files without it. It is only used to restore the modified time after writing file tags, covers and lyrics.\n\nWithout it, music files are not changed and covers and lyrics are saved to the hidden folder instead.</string>
     <string name="all_files_grant">Allow</string>
     <string name="all_files_missing">“All files access” not allowed: saving to the hidden folder for now. Tap to allow</string>
     <string name="online_sources">Sources (tried from top to bottom)</string>

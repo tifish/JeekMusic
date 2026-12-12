@@ -9,7 +9,16 @@ import java.nio.charset.CodingErrorAction
 import java.security.MessageDigest
 
 /** Null means leave the entire field alone. The text is never normalized or truncated. */
-data class TagEdit(val cover: ByteArray? = null, val lyrics: String? = null)
+data class TagEdit(
+    val cover: ByteArray? = null,
+    val lyrics: String? = null,
+    val fields: Map<FileTag, String> = emptyMap(),
+) {
+    val empty get() = cover == null && lyrics == null && fields.isEmpty()
+    init {
+        fields.forEach { (field, value) -> require(field.valid(value)); utf8(value) }
+    }
+}
 
 /**
  * Bounded metadata parsing and lossless target edits. This deliberately does not use TagLib's
@@ -18,7 +27,7 @@ data class TagEdit(val cover: ByteArray? = null, val lyrics: String? = null)
  */
 internal object SafeTagWriter {
     fun write(file: File, edit: TagEdit, extension: String = file.extension) {
-        if (edit.cover == null && edit.lyrics == null) return
+        if (edit.empty) return
         edit.lyrics?.let { utf8(it); require('\u0000' !in it) { "NUL in lyrics" } }
         val before = parse(file, edit, extension)
         val temporary = File.createTempFile(".jeek-tags-", ".tmp", file.parentFile)
@@ -49,6 +58,13 @@ internal object SafeTagWriter {
         val before = parse(original, edit, extension)
         val after = parse(candidate, edit, extension)
         require(before.protected == after.protected) { "Non-target metadata/audio changed" }
+        if (edit.fields.isNotEmpty()) {
+            RandomAccessFile(candidate, "r").use { file ->
+                require(file.bytes(before.start, before.replacement.size.toLong()).contentEquals(before.replacement)) {
+                    "File tag validation failed"
+                }
+            }
+        }
         edit.cover?.let { require(after.coverCount == 1 && after.cover?.contentEquals(it) == true) { "Cover validation failed" } }
         edit.lyrics?.let { require(after.lyrics == it) { "Lyrics validation failed" } }
     }

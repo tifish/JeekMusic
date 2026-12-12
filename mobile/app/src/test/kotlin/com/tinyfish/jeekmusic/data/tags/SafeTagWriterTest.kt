@@ -10,6 +10,39 @@ class SafeTagWriterTest {
     private val lyric = File(assets, "lyrics-after.lrc").readText()
     private val cover = File(assets, "front.jpg").readBytes()
 
+    @Test fun fileTagsPreserveUntouchedFieldsAndClearOnlySelectedValues() {
+        for (name in listOf("id3v23.mp3", "id3v24.mp3", "untagged.mp3", "native.flac", "native.ogg", "native.opus", "native.m4a", "untagged.m4a")) {
+            withFile(name) { file ->
+                val fields = FileTag.entries.associateWith {
+                    when (it) {
+                        FileTag.TRACK -> "7"
+                        FileTag.DISC -> "2"
+                        FileTag.YEAR -> "2025"
+                        else -> "新歌🎵 " + it.name
+                    }
+                }
+                SafeTagWriter.write(file, TagEdit(fields = fields))
+                val charset = if (name == "id3v23.mp3") Charsets.UTF_16LE else Charsets.UTF_8
+                fun contains(field: FileTag) = String(file.readBytes(), Charsets.ISO_8859_1)
+                    .contains(String(fields.getValue(field).toByteArray(charset), Charsets.ISO_8859_1))
+                assertTrue(name, contains(FileTag.TITLE))
+                assertTrue(name, contains(FileTag.ALBUM_ARTIST))
+                SafeTagWriter.write(file, TagEdit(fields = mapOf(FileTag.ALBUM_ARTIST to "")))
+                assertTrue(name, contains(FileTag.TITLE))
+                assertFalse(name, contains(FileTag.ALBUM_ARTIST))
+            }
+        }
+    }
+
+    @Test fun rejectInvalidFileTags() {
+        assertFalse(FileTag.TITLE.valid("bad\u0000field"))
+        assertFalse(FileTag.YEAR.valid("99"))
+        assertFalse(FileTag.TRACK.valid("0"))
+        assertFalse(FileTag.DISC.valid("65536"))
+        assertEquals("7/11", FileTag.TRACK.withSuffix("7", "3/11"))
+        assertEquals("2025-06-13", FileTag.YEAR.withSuffix("2025", "2022-06-13"))
+    }
+
     @Test fun sharedNativeCorpus() {
         for (name in listOf("id3v23.mp3", "id3v24.mp3", "untagged.mp3", "native.flac", "native.ogg", "native.opus", "native.m4a", "untagged.m4a") +
             listOf("private-v23.mp3", "private-v24.mp3", "private.flac", "private.ogg", "private.opus", "faststart-padded.m4a", "large.ogg", "large.opus").map { "../boundaries/$it" }) {

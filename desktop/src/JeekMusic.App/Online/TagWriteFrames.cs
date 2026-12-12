@@ -4,7 +4,7 @@ using System.Text;
 namespace JeekMusic.Online;
 
 /// <summary>Bounded envelope editing, not an audio/tag model. Unknown records are opaque bytes.
-/// Only APIC/USLT are encoded here; no ID3 version migration or text-tag normalization.</summary>
+/// Only selected frames are encoded here; no ID3 version migration or text-tag normalization.</summary>
 internal static partial class TagWriteFrames
 {
     internal const int MaxFileBytes = 256 * 1024 * 1024;
@@ -71,7 +71,7 @@ internal static partial class TagWriteFrames
         if (end < 1 || end + 1 >= f.Body.Length) throw Unsafe("invalid APIC MIME");
         return f.Body[end + 1];
     }
-    internal static byte[] EditId3(byte[] source, byte[]? cover, string? lyrics)
+    internal static byte[] EditId3(byte[] source, byte[]? cover, string? lyrics, Dictionary<FileTag, string>? fields = null)
     {
         var tag = ParseId3(source, true);
         // Reject a stacked leading tag, rather than emit competing versions. Audio bytes are opaque.
@@ -107,7 +107,27 @@ internal static partial class TagWriteFrames
             byte[] delimiter = version == 4 ? [0] : [0xff, 0xfe, 0, 0];
             replacement.Add(Frame("USLT", [(byte)(version == 4 ? 3 : 1), ..language, ..delimiter, ..Encoded(lyrics, version)], version));
         }
-        bool Target(Record f) => (lyrics is not null && f.Id == "USLT") || (cover is not null && f.Id == "APIC" && PictureType(f) is 0 or 3);
+        var changes = fields?.ToDictionary(p => version == 3 && p.Key.Key == "year" ? "TYER" : p.Key.Id3, p => p.Value);
+        if (changes != null)
+        {
+            foreach (var (id, value) in changes)
+            {
+                if (frames.Any(f => f.Id == id && f.Raw[9] != 0)) throw Unsafe("encoded ID3 text frame");
+                if (value.Length == 0) continue;
+                var old = "";
+                if (id is "TRCK" or "TPOS" or "TYER" or "TDRC" && frames.FirstOrDefault(f => f.Id == id) is { } original)
+                {
+                    var b = original.Body;
+                    old = (b[0] switch
+                    {
+                        0 => Encoding.Latin1, 1 when b.Length >= 3 && b[1] == 254 => Encoding.BigEndianUnicode,
+                        1 => Utf16, 2 => Encoding.BigEndianUnicode, 3 => Utf8, _ => throw Unsafe("invalid ID3 encoding")
+                    }).GetString(b.AsSpan(1)).Trim('\ufeff', '\0');
+                }
+                replacement.Add(Frame(id, [(byte)(version == 4 ? 3 : 1), ..Encoded(WithSuffix(id, value, old), version)], version));
+            }
+        }
+        bool Target(Record f) => changes?.ContainsKey(f.Id) == true || (lyrics is not null && f.Id == "USLT") || (cover is not null && f.Id == "APIC" && PictureType(f) is 0 or 3);
         if (frames.Any(f => Target(f) && (f.Raw[8] & (version == 4 ? 0x10 : 0x20)) != 0)) throw Unsafe("read-only ID3 target frame");
         using var output = new MemoryStream();
         // Preserve the order and complete raw bytes of every non-target frame, including unknown frames.

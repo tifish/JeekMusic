@@ -871,7 +871,7 @@ data class SourceCheckState(val results: List<SourceCheck.Result>?)
 
 /** 是否有"所有文件访问权限"；从系统设置返回时重新检查。 */
 @Composable
-private fun rememberAllFilesAccess(): Boolean {
+internal fun rememberAllFilesAccess(): Boolean {
     var granted by remember { mutableStateOf(Environment.isExternalStorageManager()) }
     LifecycleResumeEffect(Unit) {
         granted = Environment.isExternalStorageManager()
@@ -880,7 +880,7 @@ private fun rememberAllFilesAccess(): Boolean {
     return granted
 }
 
-private fun openAllFilesSettings(context: Context) {
+internal fun openAllFilesSettings(context: Context) {
     val intent = Intent(SystemSettings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, "package:${context.packageName}".toUri())
     runCatching { context.startActivity(intent) }
         .onFailure { runCatching { context.startActivity(Intent(SystemSettings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) } }

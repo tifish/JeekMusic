@@ -32,9 +32,9 @@ public static class TagWriter
     public static bool Write(string path, byte[]? coverJpeg, string? lyrics)
         => Write(path, coverJpeg, lyrics, null);
 
-    internal static bool Write(string path, byte[]? coverJpeg, string? lyrics, TagWriteCommit.Operations? commitOperations)
+    internal static bool Write(string path, byte[]? coverJpeg, string? lyrics, TagWriteCommit.Operations? commitOperations, Dictionary<FileTag, string>? fields = null)
     {
-        if (coverJpeg is null && lyrics is null) return true;
+        if (coverJpeg is null && lyrics is null && fields is null) return true;
         TagReader.Configure();
         lock (TagWriteCommit.Gate)
         {
@@ -75,13 +75,18 @@ public static class TagWriter
                 if (!SHA256.HashData(before).AsSpan().SequenceEqual(sourceHash)) throw new IOException("Source changed during staging");
                 var format = Detect(before); _lastFormat = format;
                 var id3v1 = format is "mp3" or "ape" ? ReadId3v1(temporary) : null;
+                if (fields != null && format is not ("mp3" or "flac" or "ogg" or "mp4"))
+                    throw TagWriteFrames.Unsafe("unsupported file tag format");
+                var comments = fields?.ToDictionary(p => p.Key.Vorbis, p => p.Value);
                 byte[]? edited = format switch
                 {
-                    "mp3" => TagWriteFrames.EditId3(before, coverJpeg, lyrics),
+                    "mp3" => TagWriteFrames.EditId3(before, coverJpeg, lyrics, fields),
                     "riff" => TagWriteFrames.EditRiff(before, coverJpeg, lyrics),
-                    "flac" => TagWriteFrames.EditFlac(before, coverJpeg, lyrics),
+                    "flac" => TagWriteFrames.EditFlac(before, coverJpeg, lyrics, comments),
                     "ape" => TagWriteFrames.EditApe(before, coverJpeg, lyrics),
-                    "ogg" => TagWriteFrames.EditOgg(before, coverJpeg, lyrics),
+                    "ogg" => TagWriteFrames.EditOgg(before, coverJpeg, lyrics, comments),
+                    "mp4" when fields != null => TagWriteFrames.RetainMp4NonTargets(before, before, null, null,
+                        fields.ToDictionary(p => p.Key.Mp4, p => p.Value)),
                     _ => null
                 };
                 byte[] validated;
@@ -123,6 +128,21 @@ public static class TagWriter
                         validated = TagWriteFrames.RetainAsfNonTargets(before, after, coverJpeg, lyrics); File.WriteAllBytes(temporary, validated);
                     }
                     else throw new NotSupportedException("Unsupported native envelope");
+                }
+                if (fields != null)
+                {
+                    var tags = TagReader.Read(temporary);
+                    foreach (var (field, expected) in fields)
+                    {
+                        var actual = field.Key switch
+                        {
+                            "title" => tags.Title, "artist" => string.Join(" / ", tags.Artists),
+                            "album" => tags.Album, "albumArtist" => tags.AlbumArtist, "genre" => tags.Genre,
+                            "year" => tags.Year?.ToString(), "trackNo" => tags.TrackNo?.ToString(), "discNo" => tags.DiscNo?.ToString(),
+                            _ => throw new InvalidOperationException()
+                        };
+                        if ((actual ?? "") != expected) throw TagWriteFrames.Unsafe("readback failed for " + field.Key);
+                    }
                 }
                 original.Refresh();
                 if (original.Length != size || original.LastWriteTimeUtc != mtime) throw new IOException("文件在写入期间已变化");

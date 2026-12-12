@@ -49,6 +49,48 @@ public sealed class TagWriterPolicyTests
         }
         finally { Directory.Delete(dir, true); }
     }
+    [Theory]
+    [InlineData("id3v23.mp3")]
+    [InlineData("id3v24.mp3")]
+    [InlineData("untagged.mp3")]
+    [InlineData("native.flac")]
+    [InlineData("native.ogg")]
+    [InlineData("native.opus")]
+    [InlineData("native.m4a")]
+    [InlineData("faststart.m4a")]
+    [InlineData("untagged.m4a")]
+    public void FileTagsRoundTripAndPreserveAudioAndResources(string name)
+    {
+        var dir = Directory.CreateTempSubdirectory("jeek-file-tags-");
+        var path = Path.Combine(dir.FullName, name);
+        File.Copy(Fixture(name), path);
+        try
+        {
+            var time = File.GetLastWriteTimeUtc(path);
+            var before = File.ReadAllBytes(path);
+            var cover = TagReader.ReadCover(path);
+            var lyrics = TagReader.ReadLyrics(path);
+            var fields = FileTag.All.ToDictionary(f => f, f => f.Key switch
+            {
+                "year" => "2025", "trackNo" => "12", "discNo" => "2", _ => "新歌🎵 " + f.Key
+            });
+            Assert.True(TagWriter.Write(path, null, null, null, fields), TagWriter.Diagnostics().ToJsonString());
+            var tags = TagReader.Read(path);
+            Assert.Equal("新歌🎵 title", tags.Title);
+            Assert.Equal(12, tags.TrackNo);
+            Assert.Equal(2, tags.DiscNo);
+            Assert.Equal(2025, tags.Year);
+            Assert.True(TagWriter.Write(path, null, null, null, new() { [FileTag.All.Single(f => f.Key == "albumArtist")] = "" }), TagWriter.Diagnostics().ToJsonString());
+            Assert.Null(TagReader.Read(path).AlbumArtist);
+            Assert.Equal(tags.Title, TagReader.Read(path).Title);
+            Assert.Equal(cover, TagReader.ReadCover(path));
+            Assert.Equal(lyrics, TagReader.ReadLyrics(path));
+            Assert.Equal(time, File.GetLastWriteTimeUtc(path));
+            Assert.Equal(Audio(before, name), Audio(File.ReadAllBytes(path), name));
+        }
+        finally { dir.Delete(true); }
+    }
+
     [Fact]
     public void AmbiguousLyricSlotsRefuseButCoverKeepsAllOriginalLyrics()
     {

@@ -13,7 +13,7 @@ internal static partial class TagWriteFrames
     {
         if (!a.SequenceEqual(b)) throw Unsafe(reason);
     }
-    internal static void CheckOgg(byte[] before, byte[] after, bool cover, bool lyrics)
+    internal static void CheckOgg(byte[] before, byte[] after, bool cover, bool lyrics, Dictionary<string, string>? changes = null)
     {
         var a = Ogg(before); var b = Ogg(after);
         Equal(a.Packets.Where((_, i) => i != 1).Select(Hash), b.Packets.Where((_, i) => i != 1).Select(Hash), "Ogg codec/audio packet changed");
@@ -29,7 +29,7 @@ internal static partial class TagWriteFrames
         bool Target(byte[] field)
         {
             var key = Key(field);
-            if (lyrics && key == "LYRICS") return true;
+            if (changes?.ContainsKey(key) == true || lyrics && key == "LYRICS") return true;
             if (cover && key is "COVERART" or "COVERARTMIME") throw Unsafe("legacy Ogg cover representation");
             if (!cover || key != "METADATA_BLOCK_PICTURE") return false;
             byte[] picture;
@@ -86,7 +86,7 @@ internal static partial class TagWriteFrames
         var r = (uint)i << 24; for (var n = 0; n < 8; n++) r = r << 1 ^ ((r & 0x80000000) != 0 ? 0x04c11db7u : 0); return r;
     }).ToArray();
 
-    internal static byte[] EditOgg(byte[] source, byte[]? cover, string? lyrics)
+    internal static byte[] EditOgg(byte[] source, byte[]? cover, string? lyrics, Dictionary<string, string>? changes = null)
     {
         var data = Ogg(source); var opus = data.Packets[0].AsSpan().StartsWith("OpusHead"u8);
         if (!opus && !data.Packets[0].AsSpan().StartsWith(new byte[] { 1, 118, 111, 114, 98, 105, 115 })) throw Unsafe("unsupported Ogg codec");
@@ -109,6 +109,7 @@ internal static partial class TagWriteFrames
             }
             kept.Add(field);
         }
+        UpdateComments(kept, changes);
         if (lyrics is not null) kept.Add([.."LYRICS="u8, ..Utf8.GetBytes(lyrics)]);
         if (cover is not null) kept.Add([.."METADATA_BLOCK_PICTURE="u8, ..Encoding.ASCII.GetBytes(Convert.ToBase64String(Picture(cover)))]);
         List<byte[]> packetBytes = [[..prefix, ..EncodeComments(comments with { Fields = kept })]];
@@ -160,12 +161,12 @@ internal static partial class TagWriteFrames
             var count = source[p + 26]; var end = p + 27 + count; for (var i = 0; i < count; i++) end += source[p + 27 + i];
             Page(source[p..end]); p = end;
         }
-        var result = output.ToArray(); CheckOgg(source, result, cover is not null, lyrics is not null); return result;
+        var result = output.ToArray(); CheckOgg(source, result, cover is not null, lyrics is not null, changes); return result;
     }
 
-    internal static void CheckMp4(byte[] before, byte[] after, bool cover, bool lyrics)
+    internal static void CheckMp4(byte[] before, byte[] after, bool cover, bool lyrics, Dictionary<string, string>? changes = null)
     {
-        var a = Mp4(before, cover, lyrics); var b = Mp4(after, cover, lyrics);
+        var a = Mp4(before, cover, lyrics, changes); var b = Mp4(after, cover, lyrics, changes);
         if (!a.Any(s => s.Contains("/ilst:container:", StringComparison.Ordinal)))
         {
             var hasHandler = a.Any(s => s.Contains("/meta/hdlr:", StringComparison.Ordinal));
@@ -174,7 +175,7 @@ internal static partial class TagWriteFrames
         }
         Equal(a, b, "MP4 non-target atom/typed value/audio or sample location changed");
     }
-    static List<string> Mp4(byte[] b, bool cover, bool lyrics)
+    static List<string> Mp4(byte[] b, bool cover, bool lyrics, Dictionary<string, string>? changes)
     {
         var result = new List<string>(); var mdats = new List<(long Start, long End)>();
         long Large(int p) { var n = BinaryPrimitives.ReadUInt64BigEndian(b.AsSpan(p, 8)); return n <= int.MaxValue ? (long)n : throw Unsafe("large MP4 atom"); }
@@ -206,7 +207,7 @@ internal static partial class TagWriteFrames
             {
                 var (type, p, h, e) = atom; var key = path + "/" + type; var body = b[(p + h)..e];
                 if (type == "mvex") throw Unsafe("fragmented MP4 movie");
-                if (path.EndsWith("/ilst", StringComparison.Ordinal) && ((cover && type == "covr") || (lyrics && type == "©lyr"))) continue;
+                if (path.EndsWith("/ilst", StringComparison.Ordinal) && (changes?.ContainsKey(type) == true || (cover && type == "covr") || (lyrics && type == "©lyr"))) continue;
                 if (type is "moov" or "trak" or "mdia" or "minf" or "stbl" or "udta" or "ilst" or "meta")
                 {
                     var prefix = type == "meta" ? 4 : 0;

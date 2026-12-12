@@ -268,6 +268,38 @@ public sealed class SmartTagTests
         finally { Directory.Delete(dir, true); }
     }
     [Fact]
+    public Task FileTagEditReturnsTheCommittedTrackAndPreservesSmartTags() => Run(async () =>
+    {
+        var dir = Directory.CreateTempSubdirectory("jeek-mcp-tags-");
+        try
+        {
+            using var h = new Harness();
+            var path = Path.Combine(dir.FullName, "sample.mp3");
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "TagWritingFixtures", "untagged.mp3"), path);
+            await h.App.Library.AddFolderAsync(dir.FullName, false);
+            Dispatcher.UIThread.RunJobs();
+            var track = Assert.Single(h.App.Library.Snapshot.Tracks, t => t.FileName == "sample.mp3");
+            var tools = new McpTools(h.App);
+            await tools.CallAsync("set_smart_tags", new() { ["trackIds"] = new JsonArray(track.Id), ["genre"] = "CLASSICAL" });
+            var first = await tools.CallAsync("edit_file_tags", new()
+            {
+                ["trackId"] = track.Id, ["title"] = "海岸线", ["artist"] = "Arden", ["year"] = 2025, ["genre"] = "Jazz"
+            });
+            Assert.Equal("海岸线", first["titleTag"]!.GetValue<string>());
+            Assert.Equal("Arden", first["artistTag"]!.GetValue<string>());
+            Assert.Equal(2025, first["year"]!.GetValue<int>());
+            Assert.Equal("Jazz", first["genre"]!.GetValue<string>());
+            var cleared = await tools.CallAsync("edit_file_tags", new() { ["trackId"] = track.Id, ["year"] = null });
+            Assert.Null(cleared["year"]);
+            Assert.Equal(track.TrackKey, cleared["trackKey"]!.GetValue<string>());
+            Assert.Equal("海岸线", cleared["title"]!.GetValue<string>());
+            Assert.Equal("CLASSICAL", cleared["tags"]!["genre"]!.GetValue<string>());
+            Assert.Equal(track.Mtime, File.GetLastWriteTimeUtc(path).Ticks);
+        }
+        finally { dir.Delete(true); }
+    });
+
+    [Fact]
     public Task CalmnessUsesV7AndPreservesLegacyOverridesAndAtomicAuto() => Run(async () =>
     {
         using var h = new Harness();

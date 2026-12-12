@@ -21,6 +21,7 @@ import com.tinyfish.jeekmusic.data.settings.CoverSaveMode
 import com.tinyfish.jeekmusic.data.settings.LyricsSaveLocation
 import com.tinyfish.jeekmusic.data.settings.ScanConfig
 import com.tinyfish.jeekmusic.data.settings.SettingsRepository
+import com.tinyfish.jeekmusic.data.tags.FileTag
 import com.tinyfish.jeekmusic.data.tags.SafeTagWriter
 import com.tinyfish.jeekmusic.data.tags.TagEdit
 import com.tinyfish.jeekmusic.playback.PlaybackLog
@@ -45,6 +46,31 @@ class NativeTagContractTest {
         "primary:Music/JeekTaglibNative/$name")
     private fun metadata(file: File) = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use {
         TagLib.getMetadata(it.dup().detachFd(), false)!!.propertyMap
+    }
+
+    @Test fun editedFileTagsRoundTripThroughScanner() {
+        val reader = TagReader(context)
+        val fields = mapOf(
+            FileTag.TITLE to "海岸线", FileTag.ARTIST to "Arden", FileTag.ALBUM to "Aurora",
+            FileTag.ALBUM_ARTIST to "合辑", FileTag.GENRE to "Jazz", FileTag.YEAR to "2025",
+            FileTag.TRACK to "7", FileTag.DISC to "2",
+        )
+        for (name in listOf("id3v23.mp3", "id3v24.mp3", "untagged.mp3", "native.flac", "native.ogg", "native.opus", "native.m4a", "untagged.m4a")) {
+            val stage = File.createTempFile("tags-", ".tmp", context.cacheDir)
+            try {
+                stage.writeBytes(asset(name))
+                val ext = name.substringAfterLast('.')
+                SafeTagWriter.write(stage, TagEdit(fields = fields), ext)
+                reader.verifyFields(stage, fields)
+                val clear = mapOf(FileTag.ALBUM_ARTIST to "", FileTag.DISC to "")
+                SafeTagWriter.write(stage, TagEdit(fields = clear), ext)
+                reader.verifyFields(stage, fields + clear)
+            } catch (e: Exception) {
+                throw AssertionError(name, e)
+            } finally {
+                stage.delete()
+            }
+        }
     }
 
     @Test fun corpusProductionPaths() = runBlocking {

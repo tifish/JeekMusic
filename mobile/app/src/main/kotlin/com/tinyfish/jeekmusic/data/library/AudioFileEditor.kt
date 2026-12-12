@@ -16,6 +16,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
+import com.tinyfish.jeekmusic.data.scanner.TagReader
 import com.tinyfish.jeekmusic.data.tags.SafeTagWriter
 import com.tinyfish.jeekmusic.data.tags.TagEdit
 import java.util.concurrent.ConcurrentHashMap
@@ -47,6 +48,8 @@ class AudioFileEditor @Inject constructor(
     /** 有没有"所有文件访问权限"，也就是能不能写入音乐文件。 */
     fun canEdit(): Boolean = Environment.isExternalStorageManager()
 
+    fun isBusy(track: TrackEntity) = playingFiles.isBusy(track.fileKey)
+
     /** 这首歌正在播放，写入推迟到播放器用完这个文件之后。 */
     fun isDeferred(track: TrackEntity) = playingFiles.isDeferred(track.fileKey)
 
@@ -62,9 +65,11 @@ class AudioFileEditor @Inject constructor(
      * 两者都更新后，之后的扫描看到修改时间和大小都没变，也不会再处理这个文件。
      */
     suspend fun edit(folder: LibraryFolderEntity, track: TrackEntity, change: TagEdit): Boolean {
-        if (change.cover == null && change.lyrics == null) return true
+        if (change.empty) return true
+        if (track.cueTrackNo != null && change.fields.isNotEmpty()) return false
         if (!canEdit()) return false
         if (playingFiles.isBusy(track.fileKey)) {
+            if (change.fields.isNotEmpty()) return false
             playingFiles.defer(track)
             settings.clearDownloadedEmbedded()
             log.add("edit deferred (playing): ${track.fileName}")
@@ -92,8 +97,9 @@ class AudioFileEditor @Inject constructor(
                     SafeTagWriter.write(stage, change, track.fileName.substringAfterLast('.'))
                 }, { stage ->
                     SafeTagWriter.validate(source, stage, change, track.fileName.substringAfterLast('.'))
+                    if (change.fields.isNotEmpty()) TagReader(context).verifyFields(stage, change.fields)
                 }, { !playingFiles.isBusy(track.fileKey) })
-                if (!changed && playingFiles.isBusy(track.fileKey)) {
+                if (!changed && change.fields.isEmpty() && playingFiles.isBusy(track.fileKey)) {
                     playingFiles.defer(track)
                     settings.clearDownloadedEmbedded()
                 }

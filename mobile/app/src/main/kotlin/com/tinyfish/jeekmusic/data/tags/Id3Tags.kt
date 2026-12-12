@@ -47,9 +47,20 @@ internal object Id3Tags {
         var lyrics: String? = null
         var lyricSlot: Slot? = null
         var lyricCount = 0
+        val fields = edit.fields.entries.associateBy { (field, _) ->
+            if (field == FileTag.YEAR && version == 3) "TYER" else field.id3
+        }
+        val originals = mutableMapOf<String, String>()
         for (frame in frames) {
             val b = frame.body
             val targeted = when {
+                frame.id in fields -> {
+                    require(frame.raw[8] == 0.toByte() && frame.raw[9] == 0.toByte()) { "Protected ${frame.id}" }
+                    if (fields.getValue(frame.id).key.limit != null) {
+                        originals[frame.id] = text(b.copyOfRange(1, b.size), b[0].toInt()).trimEnd('\u0000')
+                    }
+                    true
+                }
                 edit.cover != null && frame.id == "APIC" -> {
                     require(frame.raw[8] == 0.toByte() && frame.raw[9] == 0.toByte()) { "Encoded APIC" }
                     val mimeEnd = b.indexOf(0, 1)
@@ -101,6 +112,10 @@ internal object Id3Tags {
         edit.lyrics?.let {
             val slot = lyricSlot ?: Slot(ascii("eng"), "", "")
             retained += frame("USLT", byteArrayOf(marker(version)) + slot.language + encoded(slot.description, version).drop(1).toByteArray() + terminatorBytes(version) + encoded(it, version).drop(1).toByteArray(), version)
+        }
+        for ((id, entry) in fields) {
+            val value = entry.key.withSuffix(entry.value, originals[id].orEmpty())
+            if (value.isNotEmpty()) retained += frame(id, encoded(value, version), version)
         }
         val rendered = join(retained)
         protected += rangeHash(input, end, input.length() - end) // includes the exact original ID3v1, APE, audio and tails

@@ -146,6 +146,18 @@
     <string name="sort_title">歌名</string>
     <string name="sort_artist">歌手</string>
     <string name="sort_label">按%s</string>
+    <string name="file_tags_edit">编辑文件标签</string>
+    <string name="file_tags_title">标题</string>
+    <string name="file_tags_artist">艺术家</string>
+    <string name="file_tags_album_artist">专辑艺术家</string>
+    <string name="file_tags_disc">碟号</string>
+    <string name="file_tags_permission">要将标签写入音乐文件并保留修改时间，请在系统设置中允许“所有文件访问权限”。</string>
+    <string name="file_tags_invalid">年份为 1000–9999，音轨号和碟号为 1–65535，文本最多 4096 字。</string>
+    <string name="file_tags_saving">正在保存…</string>
+    <string name="file_tags_saved">已保存文件标签</string>
+    <string name="file_tags_refresh_failed">标签已写入，请重新扫描曲库。</string>
+    <string name="file_tags_busy">播放器正在使用此文件，请切换歌曲后重试。</string>
+    <string name="file_tags_failed">无法写入，请检查文件格式和文件夹写入权限。</string>
     <string name="menu_edit_tags">修正智能标签</string>
     <string name="tag_auto">自动（%s）</string>
     <string name="tag_none">都不是</string>
@@ -366,7 +378,7 @@
     <string name="lyrics_saved_after_playing">歌词已保存，这首歌放完后再写入音乐文件</string>
     <string name="lyrics_saved_embed">歌词已写入音乐文件</string>
     <string name="all_files_title">需要“所有文件访问权限”</string>
-    <string name="all_files_message">写入音乐文件时要保持文件的修改时间不变。Android 不允许普通 App 修改其他文件的修改时间，有了“所有文件访问权限”才可以。这个权限只用于写入封面和歌词后恢复修改时间。\n\n没有授权时不会改动音乐文件，封面和歌词改存到隐藏目录。</string>
+    <string name="all_files_message">写入音乐文件时要保持文件的修改时间不变。Android 不允许普通 App 修改其他文件的修改时间，有了“所有文件访问权限”才可以。这个权限只用于写入文件标签、封面和歌词后恢复修改时间。\n\n没有授权时不会改动音乐文件，封面和歌词改存到隐藏目录。</string>
     <string name="all_files_grant">去授权</string>
     <string name="all_files_missing">未授予“所有文件访问权限”：暂时改存到隐藏目录，点按授权</string>
     <string name="online_sources">来源（按从上到下的顺序尝试）</string>

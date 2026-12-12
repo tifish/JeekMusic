@@ -94,7 +94,7 @@ internal static partial class TagWriteFrames
         if (!MovieContainer(node.Type)) return [];
         return AtomList(node.Body, node.Type == "meta" ? 4 : 0).SelectMany(a => FindIlst(a, depth + 1)).ToList();
     }
-    internal static byte[] RetainMp4NonTargets(byte[] before, byte[] candidate, byte[]? cover, string? lyrics)
+    internal static byte[] RetainMp4NonTargets(byte[] before, byte[] candidate, byte[]? cover, string? lyrics, Dictionary<string, string>? changes = null)
     {
         CheckMp4Layout(before);
         CheckMp4Layout(candidate);
@@ -103,9 +103,39 @@ internal static partial class TagWriteFrames
         if (movies.Count != 1) throw Unsafe("ambiguous MP4 movie"); var movie = movies[0];
         var produced = AtomList(candidate).SingleOrDefault(a => a.Type == "moov") ?? throw Unsafe("missing generated movie");
         var lists = FindIlst(produced); var oldLists = FindIlst(movie);
-        if (lists.Count != 1 || oldLists.Count > 1) throw Unsafe("ambiguous MP4 metadata list");
-        bool Target(Atom a) => (cover is not null && a.Type == "covr") || (lyrics is not null && a.Type == "©lyr");
-        var replacements = AtomList(lists[0].Body).Where(Target).ToList();
+        if (changes == null && lists.Count != 1 || oldLists.Count > 1) throw Unsafe("ambiguous MP4 metadata list");
+        bool Target(Atom a) => changes?.ContainsKey(a.Type) == true || (cover is not null && a.Type == "covr") || (lyrics is not null && a.Type == "©lyr");
+        var replacements = changes == null ? AtomList(lists[0].Body).Where(Target).ToList() : new List<Atom>();
+        if (changes != null)
+        {
+            var existing = oldLists.Count == 0 ? [] : AtomList(oldLists[0].Body);
+            foreach (var (type, value) in changes)
+            {
+                byte[]? old = null;
+                if (existing.SingleOrDefault(a => a.Type == type) is { } item)
+                {
+                    var data = AtomList(item.Body).Single();
+                    old = data.Body;
+                    if (data.Type != "data" || old.Length < 8 || Number(old, 4) != 0) throw Unsafe("complex MP4 field");
+                }
+                byte[] body;
+                if (type is "trkn" or "disk")
+                {
+                    body = old ?? new byte[type == "trkn" ? 16 : 14];
+                    if (Number(body, 0) != 0 || body.Length is not (14 or 16)) throw Unsafe("unknown track/disc type");
+                    if (value.Length == 0 && body[12] == 0 && body[13] == 0) continue;
+                    BinaryPrimitives.WriteUInt16BigEndian(body.AsSpan(10), value.Length == 0 ? (ushort)0 : ushort.Parse(value));
+                }
+                else
+                {
+                    if (old != null && Number(old, 0) != 1) throw Unsafe("unknown MP4 text type");
+                    if (value.Length == 0) continue;
+                    var previous = old != null && type == "©day" ? Utf8.GetString(old.AsSpan(8)) : "";
+                    body = [..Size(1), 0, 0, 0, 0, ..Utf8.GetBytes(WithSuffix(type, value, previous))];
+                }
+                replacements.Add(AtomList(Box(type, Box("data", body))).Single());
+            }
+        }
         if (oldLists.Count == 1 && lyrics is not null && AtomList(oldLists[0].Body).Count(a => a.Type == "©lyr") > 1) throw Unsafe("multiple MP4 lyric slots");
         if (oldLists.Count == 1)
             foreach (var target in AtomList(oldLists[0].Body).Where(Target))
@@ -128,6 +158,8 @@ internal static partial class TagWriteFrames
         byte[] NewList() => Box("ilst", replacements.SelectMany(a => a.Raw).ToArray());
         byte[] NewMeta()
         {
+            if (changes != null)
+                return Box("meta", [0, 0, 0, 0, ..Box("hdlr", [..new byte[8], .."mdirappl"u8, ..new byte[9]]), ..NewList()]);
             var meta = FindMeta(produced);
             var handler = AtomList(meta.Body, 4).Where(a => a.Type == "hdlr").SelectMany(a => a.Raw).ToArray();
             return Box("meta", [..meta.Body.AsSpan(0, 4), ..handler, ..NewList()]);
@@ -181,6 +213,6 @@ internal static partial class TagWriteFrames
             return Rebox(node, [..node.Body.AsSpan(0, prefix), ..AtomList(node.Body, prefix).SelectMany(a => Offsets(a, depth + 1))]);
         }
         if (delta != 0) edited = Offsets(AtomList(edited).Single());
-        var result = original.SelectMany(a => a == movie ? edited : a.Raw).ToArray(); CheckMp4(before, result, cover is not null, lyrics is not null); return result;
+        var result = original.SelectMany(a => a == movie ? edited : a.Raw).ToArray(); CheckMp4(before, result, cover is not null, lyrics is not null, changes); return result;
     }
 }

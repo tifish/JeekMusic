@@ -60,8 +60,19 @@ internal object Mp4Tags {
         var lyrics: String? = null
         var lyricLocale = ByteArray(4)
         var lyricCount = 0
+        val fields = edit.fields.entries.associateBy { it.key.mp4 }
+        val originals = mutableMapOf<String, ByteArray>()
         for (item in ilst) {
             when {
+                item.type in fields -> {
+                    val data = children(item.body).single()
+                    val body = data.body
+                    require(data.type == "data" && body.size >= 8 && u32(body, 4) == 0L)
+                    if (item.type == "trkn" || item.type == "disk") {
+                        require(u32(body, 0) == 0L && body.size in listOf(14, 16))
+                    } else require(u32(body, 0) == 1L)
+                    require(originals.put(item.type, body) == null) { "Multiple MP4 values" }
+                }
                 item.type == "covr" && edit.cover != null -> {
                     val data = children(item.body)
                     require(data.all { it.type == "data" && it.body.size >= 8 && u32(it.body, 0) in setOf(13L, 14L) }) { "Unsupported cover atom" }
@@ -83,6 +94,22 @@ internal object Mp4Tags {
         if (edit.lyrics != null) protected += "lyric-locale:${lyricLocale.hex()}"
         edit.cover?.let { items += atom("covr", atom("data", be32(13) + ByteArray(4) + it)) }
         edit.lyrics?.let { items += atom("©lyr", atom("data", be32(1) + lyricLocale + utf8(it))) }
+        for ((type, entry) in fields) {
+            val old = originals[type]
+            val body = if (type == "trkn" || type == "disk") {
+                val pair = old ?: ByteArray(if (type == "trkn") 16 else 14)
+                val number = entry.value.toIntOrNull() ?: 0
+                if (number == 0 && pair[12] == 0.toByte() && pair[13] == 0.toByte()) continue
+                pair[10] = (number shr 8).toByte()
+                pair[11] = number.toByte()
+                pair
+            } else {
+                if (entry.value.isEmpty()) continue
+                val previous = if (old != null && entry.key == FileTag.YEAR) decode(old.copyOfRange(8, old.size)) else ""
+                be32(1) + ByteArray(4) + utf8(entry.key.withSuffix(entry.value, previous))
+            }
+            items += atom(type, atom("data", body))
+        }
         val newMeta = meta.filter { it.type != "ilst" }.map { it.raw }.toMutableList()
         if (meta.none { it.type == "hdlr" }) newMeta.add(0, handler)
         newMeta += atom("ilst", join(items))

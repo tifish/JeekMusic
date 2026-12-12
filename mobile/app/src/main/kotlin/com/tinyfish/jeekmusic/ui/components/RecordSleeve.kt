@@ -7,7 +7,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -15,19 +14,17 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 
-internal val Mint = Color(0xFF86F4CE)
-internal val Ink = Color(0xFF073B31)
+private val Mint = Color(0xFF86F4CE)
+private val Ink = Color(0xFF073B31)
 
 @Composable
 internal fun WaveMark() {
-    val background = MaterialTheme.colorScheme.primary
-    val foreground = MaterialTheme.colorScheme.onPrimary
-    Canvas(Modifier.size(32.dp)) {
-        val unit = size.width / 32
-        drawRoundRect(background, cornerRadius = CornerRadius(11 * unit))
+    val foreground = MaterialTheme.colorScheme.primary
+    Canvas(Modifier.size(24.dp)) {
+        val unit = size.width / 22
         listOf(2, 6, 9, 4, 2).forEachIndexed { i, h ->
-            val x = (8 + 4 * i) * unit
-            drawLine(foreground, Offset(x, (16 - h) * unit), Offset(x, (16 + h) * unit), 2.4f * unit, StrokeCap.Round)
+            val x = (3 + 4 * i) * unit
+            drawLine(foreground, Offset(x, (11 - h) * unit), Offset(x, (11 + h) * unit), 2.4f * unit, StrokeCap.Round)
         }
     }
 }

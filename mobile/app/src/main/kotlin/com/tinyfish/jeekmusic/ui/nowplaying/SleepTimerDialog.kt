@@ -162,6 +162,7 @@ fun SleepTimerCountdown(timer: SleepTimerState, modifier: Modifier = Modifier) {
             else -> pluralStringResource(R.plurals.sleep_short_songs, timer.songsLeft, timer.songsLeft)
         },
         modifier.testTag("top_sleep_remaining"),
+        maxLines = 1,
         style = MaterialTheme.typography.labelMedium,
         color = MaterialTheme.colorScheme.primary,
     )

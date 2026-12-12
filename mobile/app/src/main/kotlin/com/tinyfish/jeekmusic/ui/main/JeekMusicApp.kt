@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.foundation.layout.height
@@ -16,7 +17,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.background
 import androidx.compose.ui.graphics.Color
 import com.tinyfish.jeekmusic.ui.components.selectedChipColors
-import com.tinyfish.jeekmusic.ui.components.ToggleIconButton
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
 import com.tinyfish.jeekmusic.data.settings.SongSort
 import com.tinyfish.jeekmusic.ui.components.sortLabel
 import com.tinyfish.jeekmusic.ui.components.sortName
@@ -55,7 +58,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.animation.animateColorAsState
 import com.tinyfish.jeekmusic.ui.components.WaveMark
 import androidx.compose.ui.draw.clip
 import androidx.activity.compose.ReportDrawnWhen
@@ -101,6 +103,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -248,24 +251,29 @@ private fun MainScreen(viewModel: MainViewModel) {
             topBar = {
                 MainTopBar(
                     filter = { TagFilterButton(viewModel) },
-                    countdown = { SleepTimerCountdown(playerState.sleepTimer, Modifier.padding(horizontal = 2.dp)) },
+                    timer = {
+                        TopBarAction(
+                            active = playerState.sleepTimer.active,
+                            onClick = { showSleepTimer = true },
+                            modifier = Modifier.testTag("top_sleep_timer"),
+                        ) {
+                            Icon(painterResource(R.drawable.ic_bedtime), contentDescription = stringResource(R.string.menu_sleep_timer))
+                            SleepTimerCountdown(playerState.sleepTimer, Modifier.padding(start = 4.dp))
+                        }
+                    },
                 ) { buttonSize, collapsed ->
-                    val buttonModifier = Modifier.size(buttonSize.coerceAtMost(40.dp))
-                    // 随机 / 顺序切换和睡眠定时，在列表界面直接可用（需求 P-5、P-8）
-                    ToggleIconButton(
-                        checked = playerState.shuffle,
+                    val buttonModifier = Modifier.size(buttonSize)
+                    TopBarAction(
+                        active = playerState.shuffle,
                         onClick = playerViewModel::toggleShuffleAndAnnounce,
-                        icon = R.drawable.ic_shuffle,
-                        contentDescription = stringResource(if (playerState.shuffle) R.string.mode_shuffle else R.string.mode_sequential),
-                        modifier = buttonModifier.testTag("top_shuffle"),
-                    )
-                    ToggleIconButton(
-                        checked = playerState.sleepTimer.active,
-                        onClick = { showSleepTimer = true },
-                        icon = R.drawable.ic_bedtime,
-                        contentDescription = stringResource(R.string.menu_sleep_timer),
-                        modifier = buttonModifier.testTag("top_sleep_timer"),
-                    )
+                        modifier = Modifier.testTag("top_shuffle"),
+                        buttonSize = buttonSize,
+                    ) {
+                        Icon(
+                            painterResource(R.drawable.ic_shuffle),
+                            contentDescription = stringResource(if (playerState.shuffle) R.string.mode_shuffle else R.string.mode_sequential),
+                        )
+                    }
                     if (collapsed) {
                         TopBarMoreMenu(viewModel, buttonModifier)
                     } else {
@@ -288,9 +296,10 @@ private fun MainScreen(viewModel: MainViewModel) {
                 val currentKey = tabs.getOrNull(pagerState.currentPage)?.key
                 PrimaryScrollableTabRow(
                     selectedTabIndex = shown.indexOfFirst { it.key == currentKey }.coerceAtLeast(0),
-                    edgePadding = 14.dp,
+                    edgePadding = 0.dp,
+                    // 默认三个标签平分手机宽度。固定更多艺术家后仍可横向滚动。
+                    minTabWidth = (LocalWindowInfo.current.containerDpSize.width / shown.size.coerceAtLeast(3)).coerceIn(90.dp, 160.dp),
                     containerColor = MaterialTheme.colorScheme.surface,
-                    indicator = {},
                     divider = {},
                 ) {
                     shown.forEachIndexed { index, tab ->
@@ -412,75 +421,94 @@ private fun MainScreen(viewModel: MainViewModel) {
 /** 标题栏按钮的大小，放不下时依次缩小：先缩小按钮间距（点击区域），再缩小按钮本身。 */
 private val TopBarButtonSizes = listOf(48.dp, 44.dp, 40.dp, 36.dp, 32.dp)
 
-/** 筛选按钮只剩图标时的宽度（[TagFilterButton] 左右各 8dp 内边距加 24dp 图标）。 */
-private val FilterIconWidth = 40.dp
+private enum class TopBarSlot { Brand, Filter, Timer, Buttons }
 
-private enum class TopBarSlot { Brand, Filter, Countdown, Buttons }
+/** 高亮比点击区域每边小 4dp，使相邻的启用状态保持间隔。 */
+@Composable
+private fun TopBarAction(
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    buttonSize: Dp = 48.dp,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    CompositionLocalProvider(LocalContentColor provides if (active) colors.primary else colors.onSurfaceVariant) {
+        Row(
+            modifier.height(buttonSize)
+                .semantics { selected = active }
+                .clip(CircleShape)
+                .clickable(role = Role.Button, onClick = onClick)
+                .padding(4.dp)
+                .background(if (active) colors.primary.copy(alpha = 0.12f) else Color.Transparent, CircleShape)
+                .padding(horizontal = (buttonSize - 32.dp) / 2),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+            content = content,
+        )
+    }
+}
 
-/**
- * 标题栏（需求 U-7）：不显示应用名，整行留给按钮。左边是 [filter]，右边是 [buttons]，睡眠定时的 [countdown] 夹在第一、二个按钮之间。
- * 放不下时依次让步：缩小按钮（[TopBarButtonSizes]）→ 筛选标签截断到两三个字 → 筛选只留图标 → 不显示睡眠定时倒计时，
- * 都不行才 `collapsed`，把搜索、设置收进"更多"菜单，再按同样的顺序让步一遍。
- * 筛选按钮只用剩下的宽度，标签太长就截断，任何时候都不把右边的按钮挤出屏幕。
- */
+/** 工具靠右等距排列，左侧按剩余空间显示波形和应用名。窄屏优先保留操作和筛选状态。 */
 @Composable
 private fun MainTopBar(
     filter: @Composable () -> Unit,
-    countdown: @Composable () -> Unit,
+    timer: @Composable () -> Unit,
     buttons: @Composable (buttonSize: Dp, collapsed: Boolean) -> Unit,
 ) {
-    val labelSize = MaterialTheme.typography.labelMedium.fontSize
     Surface(color = MaterialTheme.colorScheme.surface) {
         SubcomposeLayout(
             Modifier
                 .windowInsetsPadding(TopAppBarDefaults.windowInsets)
                 .fillMaxWidth()
-                .height(64.dp)
-                .padding(horizontal = 4.dp),
+                .height(56.dp)
+                .padding(horizontal = 8.dp),
         ) { constraints ->
             val width = constraints.maxWidth
             val height = constraints.maxHeight
             val filterMeasurables = subcompose(TopBarSlot.Filter, filter)
-            val countdownPlaceables = subcompose(TopBarSlot.Countdown, countdown).map { it.measure(Constraints()) }
-            val countdownWidth = countdownPlaceables.sumOf { it.width }
-            val filterFull = filterMeasurables.sumOf { it.maxIntrinsicWidth(height) }
-            val filterIcon = filterFull.coerceAtMost(FilterIconWidth.roundToPx())
-            // 筛选图标加上标签的头两三个字
-            val filterShort = filterFull.coerceAtMost(filterIcon + (labelSize * 3).roundToPx())
-            // 依次让步：筛选按钮的宽度、是否显示倒计时；每一步里按钮从大到小试
-            val steps = listOf(filterFull to countdownWidth, filterShort to countdownWidth, filterIcon to countdownWidth, filterIcon to 0)
-            val (buttonSize, collapsed, showCountdown) = listOf(false, true).firstNotNullOfOrNull { collapsed ->
-                val count = if (collapsed) 3 else 4
-                steps.firstNotNullOfOrNull { (filterWidth, countdown) ->
-                    TopBarButtonSizes.firstOrNull { filterWidth + countdown + count * it.roundToPx() <= width }
-                        ?.let { Triple(it, collapsed, countdown > 0) }
+            val timerButton = subcompose(TopBarSlot.Timer, timer).single()
+            val timerFull = timerButton.maxIntrinsicWidth(height)
+            val timerIcon = TopBarButtonSizes.first().roundToPx()
+            // 筛选标签可截断，先预留图标宽度，避免长标签把其他按钮挤成大小不一的圆点。
+            val filterIcon = TopBarButtonSizes.first().roundToPx()
+            val (buttonSize, collapsed, timerWidth) = listOf(false, true).firstNotNullOfOrNull { collapsed ->
+                val count = if (collapsed) 2 else 3
+                listOf(timerFull, timerIcon).firstNotNullOfOrNull { timerWidth ->
+                    TopBarButtonSizes.firstOrNull { filterIcon + timerWidth + count * it.roundToPx() <= width }
+                        ?.let { Triple(it, collapsed, timerWidth) }
                 }
-            } ?: Triple(TopBarButtonSizes.last(), true, false)
+            } ?: Triple(TopBarButtonSizes.last(), true, timerIcon)
+            val timerPlaceable = timerButton.measure(Constraints(maxWidth = timerWidth, maxHeight = height))
             val buttonPlaceables = subcompose(TopBarSlot.Buttons) {
-                CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides buttonSize) { buttons(buttonSize, collapsed) }
+                CompositionLocalProvider(
+                    LocalMinimumInteractiveComponentSize provides buttonSize,
+                    LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant,
+                ) { buttons(buttonSize, collapsed) }
             }.map { it.measure(Constraints()) }
-            val shownCountdown = if (showCountdown) countdownPlaceables else emptyList()
-            val rightWidth = buttonPlaceables.sumOf { it.width } + shownCountdown.sumOf { it.width }
-            val filterPlaceables = filterMeasurables.map { it.measure(Constraints(maxWidth = (width - rightWidth).coerceAtLeast(filterIcon), maxHeight = height)) }
+            val right = buttonPlaceables.take(1) + timerPlaceable + buttonPlaceables.drop(1)
+            val rightWidth = right.sumOf { it.width }
+            val filterPlaceables = filterMeasurables.map {
+                it.measure(Constraints(maxWidth = (width - rightWidth).coerceAtLeast(0), maxHeight = height))
+            }
             // Keep filter text and transport controls reachable even at large font scales.
             val brandSpace = width - rightWidth - filterPlaceables.sumOf { it.width }
             val brand = subcompose(TopBarSlot.Brand) {
-                Box(Modifier.padding(start = 12.dp, end = 8.dp)) { WaveMark() }
+                Box(Modifier.padding(start = 8.dp, end = 6.dp)) { WaveMark() }
                 Text(
                     stringResource(R.string.app_name), Modifier.padding(end = 8.dp),
-                    style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1,
+                    style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1,
                 )
             }.map { it.measure(Constraints()) }
             layout(width, height) {
-                var filterX = 0
+                var brandX = 0
                 for (part in brand) {
-                    if (filterX + part.width > brandSpace || part.height > height) break
-                    part.placeRelative(filterX, (height - part.height) / 2)
-                    filterX += part.width
+                    if (brandX + part.width > brandSpace || part.height > height) break
+                    part.placeRelative(brandX, (height - part.height) / 2)
+                    brandX += part.width
                 }
-                filterPlaceables.forEach { it.placeRelative(filterX, (height - it.height) / 2) }
+                filterPlaceables.forEach { it.placeRelative(brandSpace, (height - it.height) / 2) }
                 var x = width - rightWidth
-                val right = buttonPlaceables.take(1) + shownCountdown + buttonPlaceables.drop(1)
                 right.forEach {
                     it.placeRelative(x, (height - it.height) / 2)
                     x += it.width
@@ -528,21 +556,13 @@ private fun TagFilterButton(viewModel: MainViewModel) {
     val reversed by viewModel.sortReversed.collectAsStateWithLifecycle()
     var open by remember { mutableStateOf(false) }
     val active = filter.isActive || sort != SongSort.MODIFIED || reversed
-    // 有筛选或排序时整个按钮用主题色填充（需求 U-11）；平时用柔和胶囊底色提升辨识度
-    val containerColor = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh
-    val color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
     Box {
-        Row(
-            Modifier
-                .padding(start = 6.dp)
-                .clip(CircleShape)
-                .background(containerColor)
-                .clickable { open = true }
-                .testTag("top_filter")
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        TopBarAction(
+            active = active,
+            onClick = { open = true },
+            modifier = Modifier.testTag("top_filter"),
         ) {
-            Icon(painterResource(R.drawable.ic_filter_list), contentDescription = stringResource(R.string.action_filter), tint = color, modifier = Modifier.size(20.dp))
+            Icon(painterResource(R.drawable.ic_filter_list), contentDescription = stringResource(R.string.action_filter))
             if (active) {
                 // 比如"非运动·纯音乐·按歌名"；放不下时末尾显示省略号，连一个字都放不下就只显示图标
                 val label = listOfNotNull(filterLabel(filter).takeIf { filter.isActive }, (sortLabel(sort) + if (reversed) " ↕" else "").takeIf { sort != SongSort.MODIFIED || reversed })
@@ -558,7 +578,6 @@ private fun TagFilterButton(viewModel: MainViewModel) {
                         }
                         .padding(start = 4.dp),
                     style = MaterialTheme.typography.labelMedium,
-                    color = color,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -668,14 +687,10 @@ private fun TabWithMenu(
     val currentOnDrag by rememberUpdatedState(onDrag)
     val currentOnDragEnd by rememberUpdatedState(onDragEnd)
     val currentOnDragStart by rememberUpdatedState(onDragStart)
-    val tabColor by animateColorAsState(
-        if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
-        label = "tabColor",
-    )
     Tab(
         selected = selected,
         onClick = onSelect,
-        selectedContentColor = MaterialTheme.colorScheme.onPrimary,
+        selectedContentColor = MaterialTheme.colorScheme.primary,
         unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = modifier
             // 手势放在 graphicsLayer 之前：坐标不受拖动时的平移影响
@@ -713,13 +728,10 @@ private fun TabWithMenu(
                     scaleX = 1.08f
                     scaleY = 1.08f
                 }
-            }
-            .padding(horizontal = 2.dp, vertical = 5.dp)
-            .clip(CircleShape)
-            .background(tabColor),
+            },
         text = {
             Box {
-                Text(tabTitle(tab), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
+                Text(tabTitle(tab), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     if (tab is Tab.PinnedArtist) {
                         DropdownMenuItem(text = { Text(stringResource(R.string.menu_unpin_tab)) }, onClick = { menuOpen = false; onUnpin() })

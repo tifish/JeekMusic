@@ -998,9 +998,9 @@ App 自己保存的（1、2）排在音乐目录里原有的（3、4）前面：
 
 ## 10. UI 结构
 
-曲库页显示歌曲总数和添加文件夹入口。列表播放栏、曲库和缺失封面使用 `RecordSleeve`，按绘制尺寸缓存渐变与纹路。迷你播放条和播放页使用同一首歌的标识选择占位配色，已有封面优先显示。
+曲库页将歌曲总数和添加文件夹入口放在同一行。主界面工具图标靠右等距排列，左侧根据剩余空间显示波形和应用名。顶部筛选、随机和睡眠定时共用 `TopBarAction`，高亮底色从触控区域向内缩进 4dp，倒计时和月亮图标一起响应点击。默认三个标签在手机上均分宽度，固定更多艺术家或文字过长时横向滚动。列表播放操作和播放列表的新建、导入共用等宽双栏 `ListActionBar`。操作栏和迷你播放条分别用 `surfaceContainer`、`surfaceContainerHigh`，随主题变化。空曲库插图和缺失封面使用 `RecordSleeve`，按绘制尺寸缓存渐变与纹路。迷你播放条和播放页使用同一首歌的标识选择占位配色，已有封面优先显示。
 
-**选中和当前状态**（需求 U-11，`Components.kt`）：`ToggleIconButton`（打开时 `primary` 圆底、`onPrimary` 图标）、`selectedChipColors()`（选中的 FilterChip 用 `primary` 填充）、`currentRowColor()`（正在播放的行用 14% 透明度的 `primary` 做底色）和 `NowPlayingMark`（封面上 45% 黑色遮罩加均衡器图标，静态图标，不做动画省电）。
+**选中和当前状态**（需求 U-11，`Components.kt`）：`ToggleIconButton` 启用时用主题色图标和 12% 不透明度的主题色底，选中的筛选项用 `primaryContainer`。`currentRowColor()` 给正在播放的行加 8% 不透明度的主题色底，`NowPlayingMark` 在封面上叠加 45% 黑色遮罩和静态均衡器图标。
 
 **跟随正在播放的歌**（需求 U-10，`FollowCurrentTrack`）：放在各列表的"定位当前歌曲"按钮里（队列另外调用），所以有定位按钮的列表都会跟随。正在播放的歌曲 id 和是否在播放由 `MainViewModel.playbackStatus` 在界面根部通过 `LocalPlaybackStatus` 提供。歌曲 id 变了、或者从暂停变成播放（第一次组合时按"之前没在播放"算，所以播放中打开列表也算）时记一个待办 `pending`；行号有效、可以跟随时等列表完成第一次布局，新行不完整在可视区域内就 `scrollToCenter`（刚打开的列表不用动画），滚完才清掉待办，途中被取消（列表数据或播放状态变了）下次接着做。行号 -1（不在这个列表里或还没加载）时待办留着。用 `collectIsDraggedAsState` 记下用户最近一次拖动（按下和松手都记，刚显示时不记），3 秒内不跟随并清掉待办；队列拖动排序时传 `enabled = false`。
 

@@ -11,15 +11,11 @@ import com.tinyfish.jeekmusic.data.filter.TagFilterRepository
 import com.tinyfish.jeekmusic.data.settings.TagFilter
 import com.tinyfish.jeekmusic.ui.components.FilterEmptyMessage
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.ui.graphics.Color
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.ui.text.font.FontWeight
 import com.tinyfish.jeekmusic.ui.components.RecordSleeve
-import com.tinyfish.jeekmusic.ui.components.Mint
-import com.tinyfish.jeekmusic.ui.components.Ink
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
@@ -39,7 +35,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.Box
 import com.tinyfish.jeekmusic.ui.components.LocateCurrentButton
-import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -112,21 +108,20 @@ fun FolderRootScreen(
     val listState = rememberLazyListState()
     LazyColumn(Modifier.fillMaxSize().verticalScrollbar(listState, draggable = true).testTag("folder_list"), state = listState) {
         item(key = "library") {
-            Box(Modifier.fillMaxWidth().padding(16.dp, 10.dp).clip(RoundedCornerShape(24.dp))) {
-                RecordSleeve(Modifier.matchParentSize())
-                Column(Modifier.padding(20.dp)) {
-                    Text(stringResource(R.string.settings_library), style = MaterialTheme.typography.headlineSmall, color = Color.White)
-                    Text(songCount(list.sumOf { it.trackCount }), style = MaterialTheme.typography.bodyMedium, color = Color(0xFFC3E8DE))
-                    Spacer(Modifier.height(16.dp))
-                    Button(
-                        onClick = addFolder,
-                        colors = ButtonDefaults.buttonColors(containerColor = Mint, contentColor = Ink),
-                        modifier = Modifier.testTag("add_folder"),
-                    ) {
-                        Icon(painterResource(R.drawable.ic_add), contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.action_add_folder))
-                    }
+            Row(
+                Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    songCount(list.sumOf { it.trackCount }),
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                TextButton(onClick = addFolder, modifier = Modifier.testTag("add_folder")) {
+                    Icon(painterResource(R.drawable.ic_add), contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.action_add_folder))
                 }
             }
         }
@@ -148,7 +143,7 @@ private fun EmptyLibrary() {
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        RecordSleeve(Modifier.fillMaxWidth().height(164.dp).clip(RoundedCornerShape(26.dp)), centered = true)
+        RecordSleeve(Modifier.size(112.dp).clip(RoundedCornerShape(24.dp)), centered = true)
         Spacer(Modifier.size(20.dp))
         Text(stringResource(R.string.empty_library_title), style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
         Spacer(Modifier.size(8.dp))
@@ -159,7 +154,7 @@ private fun EmptyLibrary() {
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.size(24.dp))
-        Button(onClick = addFolder, shape = RoundedCornerShape(24.dp), modifier = Modifier.testTag("add_folder")) {
+        FilledTonalButton(onClick = addFolder, shape = RoundedCornerShape(24.dp), modifier = Modifier.testTag("add_folder")) {
             Text(stringResource(R.string.action_add_folder))
         }
     }
@@ -170,9 +165,8 @@ private fun FolderRow(name: String, detail: String, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .padding(horizontal = 8.dp, vertical = 1.dp)
+            .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -181,14 +175,14 @@ private fun FolderRow(name: String, detail: String, onClick: () -> Unit) {
             Modifier
                 .size(44.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(MaterialTheme.colorScheme.primaryContainer),
+                .background(MaterialTheme.colorScheme.surfaceContainer),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 painterResource(R.drawable.ic_folder),
                 contentDescription = null,
                 modifier = Modifier.size(22.dp),
-                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                tint = MaterialTheme.colorScheme.primary,
             )
         }
         Spacer(Modifier.width(14.dp))

@@ -1,8 +1,5 @@
 package com.tinyfish.jeekmusic.ui.nowplaying
 
-import androidx.compose.ui.graphics.Color
-import com.tinyfish.jeekmusic.ui.components.Ink
-import com.tinyfish.jeekmusic.ui.components.Mint
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -71,13 +68,13 @@ fun MiniPlayer(viewModel: PlayerViewModel, onExpand: () -> Unit) {
         Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .padding(horizontal = 12.dp, vertical = 6.dp),
     ) {
         Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = Color(0xFF143C36),
-            contentColor = Color.White,
-            shadowElevation = 5.dp,
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            shadowElevation = 1.dp,
             modifier = Modifier.fillMaxWidth().testTag("mini_player"),
         ) {
             // 整个播放条都能左右拖动，按拖动距离相对调整进度（拖满一个屏宽 = 整首歌）；点击仍然打开播放页
@@ -125,23 +122,22 @@ fun MiniPlayer(viewModel: PlayerViewModel, onExpand: () -> Unit) {
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             style = if (dragFraction != null) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodySmall,
-                            color = if (dragFraction != null) Mint else Color(0xFFB4D8CE),
+                            color = if (dragFraction != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    IconButton(onClick = viewModel::previous, modifier = Modifier.size(38.dp)) {
+                    IconButton(onClick = viewModel::previous, modifier = Modifier.size(44.dp)) {
                         Icon(
                             painterResource(R.drawable.ic_skip_previous),
                             contentDescription = stringResource(R.string.action_previous),
                             modifier = Modifier.size(22.dp),
                         )
                     }
-                    Spacer(Modifier.width(2.dp))
                     FilledTonalIconButton(
                         onClick = viewModel::togglePlayPause,
                         modifier = Modifier.size(44.dp).testTag("mini_play_pause"),
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = Mint,
-                            contentColor = Ink,
+                            containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                            contentColor = MaterialTheme.colorScheme.primary,
                         ),
                     ) {
                         Icon(
@@ -150,8 +146,7 @@ fun MiniPlayer(viewModel: PlayerViewModel, onExpand: () -> Unit) {
                             modifier = Modifier.size(22.dp),
                         )
                     }
-                    Spacer(Modifier.width(2.dp))
-                    IconButton(onClick = viewModel::next, modifier = Modifier.size(38.dp)) {
+                    IconButton(onClick = viewModel::next, modifier = Modifier.size(44.dp)) {
                         Icon(
                             painterResource(R.drawable.ic_skip_next),
                             contentDescription = stringResource(R.string.action_next),
@@ -179,8 +174,8 @@ private fun SeekStrip(
     onRelease: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    val active = Mint
-    val inactive = active.copy(alpha = 0.2f)
+    val active = MaterialTheme.colorScheme.primary
+    val inactive = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.13f)
     val currentOnDrag by rememberUpdatedState(onDrag)
     val currentOnRelease by rememberUpdatedState(onRelease)
     val currentOnCancel by rememberUpdatedState(onCancel)
@@ -218,11 +213,11 @@ private fun SeekStrip(
             .drawBehind {
                 val inset = StripInset.toPx()
                 val y = size.height / 2
-                val track = (if (dragging) 5.dp else 3.dp).toPx()
+                val track = (if (dragging) 5.dp else 2.dp).toPx()
                 val x = inset + (size.width - 2 * inset) * progress
                 drawLine(inactive, Offset(inset, y), Offset(size.width - inset, y), strokeWidth = track, cap = StrokeCap.Round)
                 drawLine(active, Offset(inset, y), Offset(x, y), strokeWidth = track, cap = StrokeCap.Round)
-                drawCircle(active, radius = (if (dragging) 7.5.dp else 4.5.dp).toPx(), center = Offset(x, y))
+                drawCircle(active, radius = (if (dragging) 7.5.dp else 3.5.dp).toPx(), center = Offset(x, y))
             },
     )
 }

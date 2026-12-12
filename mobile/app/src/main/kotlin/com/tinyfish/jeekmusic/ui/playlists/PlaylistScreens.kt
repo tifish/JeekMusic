@@ -33,7 +33,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExtendedFloatingActionButton
+import com.tinyfish.jeekmusic.ui.components.ListAction
+import com.tinyfish.jeekmusic.ui.components.ListActionBar
+import com.tinyfish.jeekmusic.ui.components.ListActionDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -124,11 +126,22 @@ fun PlaylistListScreen(onOpen: (Long) -> Unit, viewModel: PlaylistListViewModel 
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     var creating by remember { mutableStateOf(false) }
     val pickM3u = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) viewModel.import(uri) }
-    Box(Modifier.fillMaxSize()) {
-        TextButton(
-            onClick = { pickM3u.launch(arrayOf("audio/x-mpegurl", "audio/mpegurl", "application/vnd.apple.mpegurl", "*/*")) },
-            modifier = Modifier.align(Alignment.BottomStart).padding(16.dp).testTag("import_m3u"),
-        ) { Text(stringResource(R.string.m3u_import)) }
+    Column(Modifier.fillMaxSize()) {
+        ListActionBar {
+            ListAction(
+                R.drawable.ic_add,
+                stringResource(R.string.playlist_new),
+                onClick = { creating = true },
+                modifier = Modifier.testTag("new_playlist"),
+            )
+            ListActionDivider()
+            ListAction(
+                R.drawable.ic_folder,
+                stringResource(R.string.m3u_import),
+                onClick = { pickM3u.launch(arrayOf("audio/x-mpegurl", "audio/mpegurl", "application/vnd.apple.mpegurl", "*/*")) },
+                modifier = Modifier.testTag("import_m3u"),
+            )
+        }
         val list = playlists
         val listState = rememberLazyListState()
         when {
@@ -149,14 +162,14 @@ fun PlaylistListScreen(onOpen: (Long) -> Unit, viewModel: PlaylistListViewModel 
                             Modifier
                                 .size(44.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)),
+                                .background(MaterialTheme.colorScheme.surfaceContainer),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
                                 painterResource(R.drawable.ic_queue),
                                 contentDescription = null,
                                 modifier = Modifier.size(22.dp),
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                tint = MaterialTheme.colorScheme.primary,
                             )
                         }
                         Spacer(Modifier.width(14.dp))
@@ -174,12 +187,6 @@ fun PlaylistListScreen(onOpen: (Long) -> Unit, viewModel: PlaylistListViewModel 
                 }
             }
         }
-        ExtendedFloatingActionButton(
-            onClick = { creating = true },
-            icon = { Icon(painterResource(R.drawable.ic_add), contentDescription = null) },
-            text = { Text(stringResource(R.string.playlist_new)) },
-            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).testTag("new_playlist"),
-        )
     }
     if (creating) {
         NameDialog(title = stringResource(R.string.playlist_new), initial = "", confirm = stringResource(R.string.create), onDismiss = { creating = false }) {

@@ -23,16 +23,15 @@ import com.tinyfish.jeekmusic.analysis.AnalysisStatus
 import com.tinyfish.jeekmusic.analysis.Tag
 import com.tinyfish.jeekmusic.analysis.TagDimension
 import android.net.Uri
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.ui.semantics.Role
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyListState
 import kotlin.math.abs
@@ -78,7 +77,7 @@ import com.tinyfish.jeekmusic.data.db.TrackEntity
 import com.tinyfish.jeekmusic.playback.MediaItemMapper
 
 /**
- * 封面；没有封面时显示音符占位图。
+ * 封面；没有封面时显示黑胶唱片占位图。
  * 占位图始终画在下面、图片叠在上面，避免 SubcomposeAsyncImage 在长列表中的子组合开销（docs/design.md §5.7）。
  */
 @Composable
@@ -127,7 +126,7 @@ fun TrackRow(
     // 多选时（需求 F-10）点击和长按都是选中 / 取消；平时长按或点击右侧按钮打开"更多"菜单
     val selecting = selection?.active == true
     val selected = selection?.isSelected(track.id) == true
-    val rowShape = RoundedCornerShape(18.dp)
+    val rowShape = RoundedCornerShape(14.dp)
     Row(
         modifier
             .fillMaxWidth()
@@ -139,13 +138,6 @@ fun TrackRow(
                     selected -> MaterialTheme.colorScheme.secondaryContainer
                     isCurrent -> currentRowColor()
                     else -> Color.Transparent
-                },
-            )
-            .then(
-                if (isCurrent && !selected) {
-                    Modifier.border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f), rowShape)
-                } else {
-                    Modifier
                 },
             )
             .combinedClickable(
@@ -180,14 +172,14 @@ fun TrackRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodySmall,
-                color = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         Spacer(Modifier.width(8.dp))
         Text(
             formatDuration(track.durationMs),
             style = MaterialTheme.typography.labelSmall,
-            color = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (!selecting) {
             IconButton(
@@ -205,43 +197,47 @@ fun TrackRow(
     }
 }
 
-/** 列表顶部一键播放 / 随机播放胶囊操作栏。 */
+/** 成对的列表操作共用一块浅底，左右两边的触控范围等宽。 */
+@Composable
+internal fun ListActionBar(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
+    Row(
+        modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainer),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content,
+    )
+}
+
+@Composable
+internal fun RowScope.ListAction(icon: Int, label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Row(
+        modifier.weight(1f).clickable(role = Role.Button, onClick = onClick)
+            .heightIn(min = 48.dp).padding(horizontal = 6.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(painterResource(icon), contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+internal fun ListActionDivider() {
+    VerticalDivider(Modifier.height(20.dp), color = MaterialTheme.colorScheme.outlineVariant)
+}
+
 @Composable
 fun PlayShuffleBar(
     onPlayAll: () -> Unit,
     onShuffle: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Box(
-        modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).clip(RoundedCornerShape(20.dp)),
-    ) {
-        RecordSleeve(Modifier.matchParentSize())
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Button(
-                onClick = onPlayAll,
-                modifier = Modifier.weight(1f, fill = false).heightIn(min = 44.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Mint, contentColor = Ink),
-                contentPadding = PaddingValues(horizontal = 16.dp),
-            ) {
-                Icon(painterResource(R.drawable.ic_play), contentDescription = null, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.action_play_all), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            Button(
-                onClick = onShuffle,
-                modifier = Modifier.weight(1f, fill = false).heightIn(min = 44.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF265A52), contentColor = Color.White),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
-                contentPadding = PaddingValues(horizontal = 14.dp),
-            ) {
-                Icon(painterResource(R.drawable.ic_shuffle), contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.action_shuffle), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
+    ListActionBar(modifier) {
+        ListAction(R.drawable.ic_play, stringResource(R.string.action_play_all), onPlayAll)
+        ListActionDivider()
+        ListAction(R.drawable.ic_shuffle, stringResource(R.string.action_shuffle), onShuffle)
     }
 }
 
@@ -391,6 +387,8 @@ fun LocateCurrentButton(listState: LazyListState, index: Int, modifier: Modifier
     SmallFloatingActionButton(
         onClick = { scope.launch { listState.scrollToCenter(index) } },
         modifier = modifier.padding(16.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.primary,
     ) {
         Icon(painterResource(R.drawable.ic_my_location), contentDescription = stringResource(R.string.action_locate_current))
     }
@@ -447,14 +445,9 @@ private fun LazyListState.isFullyVisible(index: Int): Boolean {
 
 private const val FOLLOW_PAUSE_MS = 3_000L
 
-/*
- * 选中 / 当前状态的统一样式（需求 U-11）：浅色和深色模式下都要保证辨识度，
- * 只改文字或图标的颜色看不出来，所以选中的按钮、标签用主题色实心填充，正在播放的歌整行加底色。
- */
-
 /** 正在播放的那一行的底色。 */
 @Composable
-fun currentRowColor(): Color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+fun currentRowColor(): Color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
 
 /** 盖在正在播放的歌的封面上：半透明遮罩加一个"正在播放"图标。 */
 @Composable
@@ -472,16 +465,16 @@ fun NowPlayingMark(size: Dp, cornerRadius: Dp = 10.dp) {
     }
 }
 
-/** 选中时实心填充主题色的 FilterChip 颜色。 */
+/** 选中时使用柔和主题底色的 FilterChip 颜色。 */
 @Composable
 fun selectedChipColors() = FilterChipDefaults.filterChipColors(
-    selectedContainerColor = MaterialTheme.colorScheme.primary,
-    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-    selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary,
-    selectedTrailingIconColor = MaterialTheme.colorScheme.onPrimary,
+    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+    selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+    selectedTrailingIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
 )
 
-/** 开关型的图标按钮（随机播放、循环、睡眠定时……）：打开时主题色圆底、反色图标。 */
+/** 开关型的图标按钮（随机播放、循环、睡眠定时……）：打开时用浅底和主题色图标。 */
 @Composable
 fun ToggleIconButton(
     checked: Boolean,
@@ -494,8 +487,8 @@ fun ToggleIconButton(
         onClick = onClick,
         modifier = modifier,
         colors = IconButtonDefaults.iconButtonColors(
-            containerColor = if (checked) MaterialTheme.colorScheme.primary else Color.Transparent,
-            contentColor = if (checked) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+            containerColor = if (checked) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent,
+            contentColor = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
         ),
     ) {
         Icon(painterResource(icon), contentDescription = contentDescription)

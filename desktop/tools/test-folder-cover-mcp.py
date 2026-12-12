@@ -40,6 +40,8 @@ def verify(exe, root):
                 if not restart:
                     tools = client.request("tools/list")["tools"]
                     tool = next(t for t in tools if t["name"] == "folder_cover")
+                    assert "folderCoverProtocol=1" in tool["description"]
+                    assert startup.call(client, "sync_mesh", action="status")["folderCoverProtocol"] == 1
                     schema = tool["inputSchema"]
                     assert not schema["additionalProperties"] and set(schema["required"]) == {"action", "folderId"}
                     startup.call(client, "add_folder", path=str(music))
@@ -53,6 +55,7 @@ def verify(exe, root):
                     return startup.call(client, "folder_cover", action=action, folderId=folder, **args)
 
                 if not restart:
+                    assert cover()["folderCoverProtocol"] == 1 and not cover()["waitingForTrack"]
                     assert cover()["automatic"] and cover()["effectiveTrackId"] == first
                     assert cover(dir="A/")["effectiveTrackId"] == second
                     assert not cover(dir="AB")["hasCover"]

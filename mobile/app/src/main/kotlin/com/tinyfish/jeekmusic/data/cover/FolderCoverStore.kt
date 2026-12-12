@@ -18,9 +18,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 
-private val Context.folderCovers by preferencesDataStore(name = "folder_covers")
+internal val Context.folderCovers by preferencesDataStore(name = "folder_covers")
 
-internal data class FolderChoice(val value: String?, val image: Uri?)
+internal data class FolderChoice(val value: String?, val image: Uri?, val fallback: Uri?)
 
 internal class FolderCoverStore @Inject constructor(
     @param:ApplicationContext private val context: Context,
@@ -37,9 +37,12 @@ internal class FolderCoverStore @Inject constructor(
 
     fun observe(id: Long, path: String) = flow {
         val preference = key(id, path) ?: return@flow
-        context.folderCovers.data.map { it[preference] }.distinctUntilChanged().collect { choice ->
-            emit(FolderChoice(choice, imageFile(choice)?.takeIf { it.isFile }?.toUri()))
-        }
+        context.folderCovers.data.map { prefs ->
+            val choice = prefs[preference]
+            val hash = prefs[stringPreferencesKey("preview:" + preference.name)]
+            val preview = hash?.let { File(images, "mesh-$it") }?.takeIf { it.isFile }?.toUri()
+            FolderChoice(choice, if (choice == "shared-image") preview else imageFile(choice)?.takeIf { it.isFile }?.toUri(), preview)
+        }.distinctUntilChanged().collect { emit(it) }
     }
 
     suspend fun select(id: Long, path: String, trackKey: String?, image: Uri?) = withContext(Dispatchers.IO) {
@@ -49,6 +52,9 @@ internal class FolderCoverStore @Inject constructor(
         try {
             context.folderCovers.edit {
                 previous = it[preference]
+                it[stringPreferencesKey("edit:" + preference.name)] = java.util.UUID.randomUUID().toString()
+                it.remove(stringPreferencesKey("preview:" + preference.name))
+                it.remove(stringPreferencesKey("applied:" + preference.name))
                 when {
                     thumbnail != null -> it[preference] = "image:" + thumbnail.name
                     trackKey != null -> it[preference] = trackKey

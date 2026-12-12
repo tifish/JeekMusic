@@ -1,3 +1,5 @@
+using System.Text.Json.Nodes;
+using JeekMusic.Core.Sync;
 using Avalonia.Media.Imaging;
 using JeekMusic.Infrastructure;
 using JeekMusic.Library;
@@ -6,13 +8,15 @@ namespace JeekMusic.Covers;
 
 public sealed partial class CoverService
 {
-    internal event Action<DirNode>? FolderCoverChanged;
+    internal event Action? FolderCoverEdited;
+    internal event Action<DirNode?>? FolderCoverChanged;
+    internal void RefreshFolderCovers() => FolderCoverChanged?.Invoke(null);
 
     internal sealed record FolderArt(string Mode, Track? Selected, Track? Effective, Bitmap? Bitmap);
     const string ImagePrefix = "image:";
 
-    // 与文件夹展开偏好使用同一目录身份。只在本机保存 track_key 或缩略图，不写入音乐目录。
-    static string FolderKey(DirNode node) => "folder-cover:" + node.Folder.DirectoryKey(node.Dir);
+    // 与文件夹展开偏好使用同一目录身份。同步时单独映射到集合相对路径。
+    internal static string FolderKey(DirNode node) => "folder-cover:" + node.Folder.DirectoryKey(node.Dir);
 
     static bool Contains(DirNode node, Track track) => track.FolderId == node.Folder.Id &&
         track.Dir.StartsWith(node.Dir, StringComparison.OrdinalIgnoreCase);
@@ -33,31 +37,62 @@ public sealed partial class CoverService
         return (selected is null ? songs : songs.Prepend(selected)).DistinctBy(t => t.AlbumKey ?? t.TrackKey);
     }
 
-    (string? Choice, Track? Selected) FolderChoice(DirNode node)
+    internal static string RelativeSong(DirNode node, Track track) =>
+        track.RelativePath[node.Dir.Length..].Replace('\\', '/') + (track.CueTrackNo is { } n ? $"#{n:00}" : "");
+
+    internal async Task<string?> FolderThumbnailAsync(DirNode node, Track? selection = null)
+    {
+        foreach (var track in selection is null ? Candidates(node, null) : [selection])
+        {
+            if (await CachedFileAsync(track, false).ConfigureAwait(false) is not { } file) continue;
+            try { return Convert.ToBase64String(await File.ReadAllBytesAsync(file).ConfigureAwait(false)); }
+            catch (IOException) { }
+        }
+        return null;
+    }
+
+    internal static string FolderPayload(string track, string image) =>
+        GroupUserData.Canonical(new JsonObject { ["track"] = track, ["image"] = image });
+
+    (string? Choice, Track? Selected, string? Fallback) FolderChoice(DirNode node)
     {
         var choice = _library.Db.GetValue(FolderKey(node));
+        if (choice == "") return (null, null, null); // Explicit automatic choice.
+        if (choice?.StartsWith("mesh:", StringComparison.Ordinal) == true)
+        {
+            var wire = JsonNode.Parse(choice[5..])!;
+            var relative = wire["track"]!.GetValue<string>();
+            var image = wire["image"]!.GetValue<string>();
+            if (relative.Length == 0) return (ImagePrefix + image, null, null);
+            var selected = node.AllTracks().FirstOrDefault(t => RelativeSong(node, t) == relative);
+            return (selected?.TrackKey ?? "pending", selected, image);
+        }
         var track = choice is null || choice.StartsWith(ImagePrefix, StringComparison.Ordinal) ? null :
             _library.Snapshot.ByKey.GetValueOrDefault(choice);
-        return (choice, track is not null && Contains(node, track) ? track : null);
+        return (choice, track is not null && Contains(node, track) ? track : null, null);
     }
 
     internal (string? Choice, List<Track> Songs) FolderOptions(DirNode node)
     {
-        var (choice, selected) = FolderChoice(node);
+        var (choice, selected, _) = FolderChoice(node);
         return (choice, Candidates(node, selected).ToList());
     }
 
     internal Task<FolderArt> FolderCoverAsync(DirNode node, CancellationToken ct = default) => Task.Run(async () =>
     {
-        var (choice, selected) = FolderChoice(node);
+        var (choice, selected, fallback) = FolderChoice(node);
         var mode = choice is null ? "auto" : "track";
-        if (choice?.StartsWith(ImagePrefix, StringComparison.Ordinal) == true)
+        if (fallback is not null && selected is not null && await BitmapAsync(selected, false, ct) is { } actual)
+            return new FolderArt(mode, selected, selected, actual);
+        if (fallback is not null || choice?.StartsWith(ImagePrefix, StringComparison.Ordinal) == true)
         {
-            mode = "image";
+            if (fallback is null) mode = "image";
             try
             {
-                using var data = new MemoryStream(Convert.FromBase64String(choice[ImagePrefix.Length..]));
-                return new FolderArt(mode, null, null, new Bitmap(data));
+                var bytes = Convert.FromBase64String(fallback ?? choice![ImagePrefix.Length..]);
+                if (!CoverImages.IsFolderThumbnail(bytes)) throw new ArgumentException("Invalid folder thumbnail");
+                using var data = new MemoryStream(bytes);
+                return new FolderArt(mode, selected, null, new Bitmap(data));
             }
             catch (Exception e) when (e is FormatException or ArgumentException or InvalidOperationException or IOException)
             {
@@ -93,7 +128,16 @@ public sealed partial class CoverService
         if (snapshot.Node(node.Folder.Id, node.Dir) is not { } current || FolderKey(current) != FolderKey(node) ||
             (trackId is { } selected && snapshot.ById.GetValueOrDefault(selected)?.TrackKey != choice))
             throw new ArgumentException("Folder or track is no longer available");
-        _library.Db.SetValue(FolderKey(current), choice);
+        if (trackId is { } song)
+        {
+            var track = snapshot.ById[song];
+            var relative = RelativeSong(current, track);
+            if (GroupUserData.IsCoverReference("collection:local/" + current.Dir.Replace('\\', '/') + relative) &&
+                await FolderThumbnailAsync(current, track) is { } image)
+                choice = "mesh:" + FolderPayload(relative, image);
+        }
+        _library.Db.SetValue(FolderKey(current), choice ?? "");
+        FolderCoverEdited?.Invoke();
         FolderCoverChanged?.Invoke(current);
     }
 

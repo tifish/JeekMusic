@@ -72,7 +72,7 @@ public sealed partial class CoverService
         var file = CachePath(key, size);
         if (File.Exists(file)) return file;
         var gate = _locks.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(ct);
+        await gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             var none = Path.Combine(_cacheDir, key + ".none");
@@ -85,7 +85,7 @@ public sealed partial class CoverService
                     ct.ThrowIfCancellationRequested();
                     if (scaled is null) TryWrite(none, []);
                     else TryWrite(file, scaled);
-                }, ct);
+                }, ct).ConfigureAwait(false);
             }
         }
         finally { gate.Release(); }

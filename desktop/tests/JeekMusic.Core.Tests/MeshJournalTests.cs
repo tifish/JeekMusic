@@ -127,6 +127,39 @@ public sealed class MeshJournalTests
     }
 
     [Fact]
+    public void FolderChoicesRespectCapabilityScopeReplayAndReset()
+    {
+        var pc = new MeshJournal(new MemoryRows(), () => 1000);
+        var phone = new MeshJournal(new MemoryRows(), () => 2000);
+        pc.EnsureInitialized("pc");
+        phone.EnsureInitialized("phone");
+        const string root = "folder-cover:collection:music/";
+        const string key = root + "A/Live/";
+        const string image = """{"image":"YWJj","track":""}""";
+        const string song = """{"image":"ZGVm","track":"Disc/曲.mp3#02"}""";
+        var choices = new Dictionary<string, GroupSeed> { [root] = new(image), [key] = new(song) };
+        pc.Capture(choices);
+        phone.Capture(new Dictionary<string, GroupSeed>());
+        var page = pc.PullPage(0, includeFolderCovers: false);
+        Assert.Empty(page["rows"]!.AsArray());
+        Assert.Equal(2L, page["next"]!.GetValue<long>());
+        SyncPair(phone, pc);
+        phone.Projected(new Dictionary<string, GroupSeed>(), phone.PendingApply());
+        phone.Capture(choices);
+        Assert.Empty(phone.PullPage(2)["rows"]!.AsArray());
+        Assert.Equal(song, DumpRegisters(phone)[key]);
+        phone.Capture(new Dictionary<string, GroupSeed> { [key] = new(null) });
+        SyncPair(phone, pc);
+        Assert.Null(DumpRegisters(pc)[key]);
+        Assert.Equal(image, DumpRegisters(pc)[root]);
+        foreach (var bad in new[] { "C:/music/", "a/../", "/absolute/", "a\\b/", "no-slash" })
+            Assert.False(GroupUserData.ValidFolderKey(root + bad));
+        foreach (var bad in new[] { "../a.mp3", "C:/a.mp3", "/a.mp3" })
+            Assert.Throws<GroupSyncException>(() => pc.MergeIncoming([new GroupMutation("mesh", 1, key,
+                new(new(3000, 0), "phone", "inc", 5), song.Replace("Disc/曲.mp3#02", bad))]));
+    }
+
+    [Fact]
     public void LegacyPagesAdvancePastCoversAndRejectLocalPathsOnIngress()
     {
         var mesh = new MeshJournal(new MemoryRows(), () => 1000);

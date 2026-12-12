@@ -51,7 +51,7 @@ class MeshReplica(
     }
 
     private fun project(key: String, payload: String?) {
-        val projection = if (GroupUserData.isRebuildable(key)) JSONObject().put("sha256", digest(payload) ?: JSONObject.NULL)
+        val projection = if (GroupUserData.isRebuildable(key) || GroupUserData.isFolderCover(key)) JSONObject().put("sha256", digest(payload) ?: JSONObject.NULL)
             else JSONObject().put("payload", payload ?: JSONObject.NULL)
         put(PROJECTION_KIND, key, projection)
     }
@@ -205,6 +205,19 @@ class MeshReplica(
         try { GroupUserData.materialize(listOf(mutation), 1) } catch (_: org.json.JSONException) { throw GroupSyncException("invalid_user_data") }
     }
 
+    internal fun folderRegisters(visit: (GroupRow) -> Unit) {
+        var after = GroupUserData.FOLDER_COVER_PREFIX
+        while (true) {
+            val page = rows.scan(REGISTER_KIND, after)
+            if (page.isEmpty()) return
+            for (row in page) {
+                if (!GroupUserData.isFolderCover(row.key)) return
+                visit(row)
+                after = row.key
+            }
+        }
+    }
+
     private fun registerValue(key: String) = GroupSyncContract.readMutation(read(REGISTER_KIND, key)!!).copy(generation = 1)
 
     private fun upsertRegister(meta: JSONObject, mutation: GroupMutation, enqueueApply: Boolean): Boolean {
@@ -327,7 +340,7 @@ class MeshReplica(
         save(meta)
     }
 
-    fun pullPage(afterSeq: Long, limit: Int = PAGE_SIZE, includeArtistCovers: Boolean = true): JSONObject {
+    fun pullPage(afterSeq: Long, limit: Int = PAGE_SIZE, includeArtistCovers: Boolean = true, includeFolderCovers: Boolean = true): JSONObject {
         val meta = meta()
         check(afterSeq in 0..GroupSyncContract.MAX_INTEGER, "invalid_checkpoint")
         check(limit in 1..PAGE_SIZE, "batch_limit")
@@ -338,6 +351,7 @@ class MeshReplica(
         val hasMore = page.isNotEmpty() && rows.page(REGISTER_KIND, next, head, 1).isNotEmpty()
         val items = JSONArray()
         for (row in page) {
+            if (!includeFolderCovers && GroupUserData.isFolderCover(row.key)) continue
             if (!includeArtistCovers && GroupUserData.isArtistCover(row.key)) continue
             items.put(JSONObject().put("seq", row.cursor).put("mutation", JSONObject(row.value)))
         }
@@ -417,7 +431,7 @@ class MeshReplica(
     fun projected(actual: Map<String, GroupSeed>, applied: List<GroupMutation>) {
         for (mutation in applied) {
             check(fingerprint(registerValue(mutation.key)) == fingerprint(mutation), "projection_changed")
-            project(mutation.key, actual[mutation.key]?.payload)
+            project(mutation.key, if (GroupUserData.isFolderCover(mutation.key)) mutation.payload else actual[mutation.key]?.payload)
             rows.delete(APPLY_KIND, mutation.key)
         }
     }

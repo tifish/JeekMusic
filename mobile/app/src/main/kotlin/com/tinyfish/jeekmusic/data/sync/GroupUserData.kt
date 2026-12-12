@@ -8,6 +8,11 @@ data class GroupSeed(val payload: String?, val editedAtMs: Long = 0)
 
 /** Register identities/values exclude legacy timestamps; absence is not a remote deletion. */
 object GroupUserData {
+    const val FOLDER_COVER_PREFIX = "folder-cover:"
+    fun isFolderCover(key: String) = key.startsWith(FOLDER_COVER_PREFIX)
+    fun validFolderKey(key: String) = isFolderCover(key) && key.endsWith('/') &&
+        isCoverReference(key.removePrefix(FOLDER_COVER_PREFIX) + "x")
+
     const val ARTIST_COVER_PREFIX = "artist-cover:"
     fun isArtistCover(key: String) = key.startsWith(ARTIST_COVER_PREFIX)
     fun isCoverReference(reference: String): Boolean {
@@ -97,6 +102,17 @@ object GroupUserData {
                         val items=value.getJSONArray("items")
                         if((0 until items.length()).any { items.get(it) !is String })invalid()
                         arrayAt("playlists").put(JSONObject().put("uid",uid).put("name",value.getString("name")).put("items",JSONArray(items.toString())).put("updated_at",applyStamp))
+                    }
+                }
+                isFolderCover(key) -> {
+                    if (!validFolderKey(key)) invalid()
+                    if (mutation.payload != null) {
+                        if (value !is JSONObject || value.length() != 2) invalid()
+                        val track = value.opt("track") as? String ?: invalid()
+                        val image = value.opt("image") as? String ?: invalid()
+                        if (track.isNotEmpty() && !isCoverReference(key.removePrefix(FOLDER_COVER_PREFIX) + track)) invalid()
+                        if (image.length !in 4..400000 || image.length % 4 != 0) invalid()
+                        try { java.util.Base64.getDecoder().decode(image) } catch (_: IllegalArgumentException) { invalid() }
                     }
                 }
                 isArtistCover(key) -> {

@@ -850,7 +850,9 @@ Android 语言结果显示与后台交换：新版本后台同步在文件检查
 - `{"action":"set","folderId":1,"imagePath":"D:/Pictures/cover.jpg"}` 导入本地 JPEG、PNG 或 WebP，最大 20 MiB。只保留缩略图，源图移动后仍可使用。仅 set 操作接受且必须指定 `trackId` 或 `imagePath` 之一。
 - `{"action":"reset","folderId":1}` 清除根目录手动选择，恢复自动。
 
-结果包括 `mode`（`auto`、`track`、`image`）、`automatic`、指定的 `selectedTrackId`、实际使用的 `effectiveTrackId` 和 `hasCover`。没有对应歌曲时 ID 为空。自动模式优先使用当前目录的歌曲，再按子目录顺序查找，同专辑共用封面。指定的歌曲不可用时保留选择并暂用自动封面，无图时（包括空目录）返回 `hasCover: false`，文件夹树和列表页头显示与歌曲相同的默认唱片封面，颜色由文件夹名决定。偏好按卷和目录保存在本机，不同步、不下载、不修改歌曲文件。
+结果包括 `mode`（`auto`、`track`、`image`）、`automatic`、指定的 `selectedTrackId`、实际使用的 `effectiveTrackId` 和 `hasCover`。没有对应歌曲时 ID 为空。自动模式优先使用当前目录的歌曲，再按子目录顺序查找，同专辑共用封面。指定的歌曲不可用时保留选择并优先使用同步缩略图，缺失时暂用自动封面，无图时（包括空目录）返回 `hasCover: false`，文件夹树和列表页头显示与歌曲相同的默认唱片封面，颜色由文件夹名决定。结果另含 `folderCoverProtocol: 1` 和 `waitingForTrack`（指定歌曲尚未出现在本机）。本机按卷和目录保存，不修改歌曲文件。
+
+`sync_mesh status` 返回 `folderCoverProtocol: 1`。使用平时的同步入口，或通过 `sync_mesh sync` 触发已启用的 PC 对端同步。Android 仍由手机发起连接。手选图片、歌曲及恢复自动随 Mesh 用户数据双向合并，只在映射集合中按相对目录应用。图片路径仅用于 Windows 本机导入。手机自动模式可按目录获取电脑实际显示的歌曲缩略图。兼容性和选择范围见[网状同步](../../docs/mesh-sync.md)。
 
 ## 艺术家封面
 

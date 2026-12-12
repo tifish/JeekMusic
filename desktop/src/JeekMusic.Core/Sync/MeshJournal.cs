@@ -62,7 +62,7 @@ public sealed class MeshJournal(IGroupRows rows, Func<long> now,
     static string? Digest(string? payload) => payload is null ? null :
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
 
-    void Project(string key, string? payload) => Put(ProjectionKind, key, GroupUserData.IsRebuildable(key)
+    void Project(string key, string? payload) => Put(ProjectionKind, key, GroupUserData.IsRebuildable(key) || GroupUserData.IsFolderCover(key)
         ? new JsonObject { ["sha256"] = Digest(payload) }
         : new JsonObject { ["payload"] = payload });
 
@@ -392,7 +392,7 @@ public sealed class MeshJournal(IGroupRows rows, Func<long> now,
         SaveMeta(meta);
     }
 
-    public JsonObject PullPage(long afterSeq, int limit = PageSize, bool includeArtistCovers = true)
+    public JsonObject PullPage(long afterSeq, int limit = PageSize, bool includeArtistCovers = true, bool includeFolderCovers = true)
     {
         var meta = Meta;
         Check(afterSeq is >= 0 and <= GroupSyncContract.MaxInteger, "invalid_checkpoint");
@@ -404,7 +404,8 @@ public sealed class MeshJournal(IGroupRows rows, Func<long> now,
         var hasMore = page.Count > 0 && rows.Page(RegisterKind, next, head, 1).Count > 0;
         if (!hasMore) next = head; // Cleanup can leave gaps at the end of the stream.
         // The cursor covers the whole page, even when an older client cannot read any row on it.
-        var items = new JsonArray(page.Where(r => includeArtistCovers || !GroupUserData.IsArtistCover(r.Key)).Select(r => (JsonNode)new JsonObject
+        var items = new JsonArray(page.Where(r => (includeArtistCovers || !GroupUserData.IsArtistCover(r.Key)) &&
+            (includeFolderCovers || !GroupUserData.IsFolderCover(r.Key))).Select(r => (JsonNode)new JsonObject
         {
             ["seq"] = r.Cursor,
             ["mutation"] = JsonNode.Parse(r.Value),
@@ -501,7 +502,7 @@ public sealed class MeshJournal(IGroupRows rows, Func<long> now,
         {
             var current = RegisterValue(mutation.Key);
             Check(Fingerprint(current) == Fingerprint(mutation), "projection_changed");
-            Project(mutation.Key, actual.GetValueOrDefault(mutation.Key)?.Payload);
+            Project(mutation.Key, GroupUserData.IsFolderCover(mutation.Key) ? mutation.Payload : actual.GetValueOrDefault(mutation.Key)?.Payload);
             rows.Delete(ApplyKind, mutation.Key);
         }
     }

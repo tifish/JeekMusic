@@ -3,6 +3,7 @@ package com.tinyfish.jeekmusic.data.sync
 import com.tinyfish.jeekmusic.analysis.complete
 import com.tinyfish.jeekmusic.analysis.AnalysisEvidence
 
+import com.tinyfish.jeekmusic.data.cover.folderCovers
 import android.content.Context
 import android.os.Build
 import android.util.AtomicFile
@@ -43,6 +44,7 @@ class SyncService @Inject constructor(
     private val tree: DocumentTree,
     private val tags: TagRepository,
     private val lan: LanSyncStore,
+    coverStore: com.tinyfish.jeekmusic.data.cover.CoverStore,
     @param:ApplicationScope private val scope: CoroutineScope,
 ) {
     private val mutex = Mutex()
@@ -51,6 +53,7 @@ class SyncService @Inject constructor(
     internal val meshReplica = MeshReplica(syncRows, cacheSpaceAvailable = {
         !skipCacheWrites && context.filesDir.usableSpace >= 256L * 1024 * 1024
     }) { System.currentTimeMillis() }
+    internal val folderArt = FolderCoverSync(context, db, lan, coverStore)
     private val coverChoices = ArtistCoverChoices(syncRows)
     internal val artistCovers = db.groupSyncRowDao().observeKind(ArtistCoverChoices.KIND)
         .distinctUntilChanged().map { rows ->
@@ -97,6 +100,8 @@ class SyncService @Inject constructor(
             merge(
                 db.invalidationTracker.createFlow("playlist", "playlist_item", "pinned_tab", "tag_override", "lyrics_offset", "track", "track_language").map { Unit },
                 artistCovers.map { Unit },
+                context.folderCovers.data.map { prefs -> prefs.asMap().filterKeys { it.name.startsWith("edit:") } }
+                    .distinctUntilChanged().map { Unit },
                 settings.settings.map { it.scan }.distinctUntilChanged().map { Unit },
             ).debounce(2_000).collect { syncNow() }
         }
@@ -528,6 +533,7 @@ class SyncService @Inject constructor(
         fun canonical(value: String): String = canonicalMeshReference(value).let { historicalMap[it] ?: historicalMap[value] ?: it }
         val tracks = db.trackDao().all()
         val byKey = tracks.associateBy { it.trackKey }
+        val folderFrame = if (captureLocal) folderArt.frame(byKey) else null
         val librarySignatures = tracks.map { "${it.trackKey}:${it.size}:${it.dateModified}:${it.durationMs}:${it.startMs}" }
         val references = tracks.associate { track ->
             val reference = reference(track.trackKey, roots)
@@ -555,6 +561,7 @@ class SyncService @Inject constructor(
             state.put("vocal_languages", LanguageExchange(db).export { references[it] ?: canonical(reference(it, roots)) })
             val result = GroupUserData.flatten(state).toMutableMap()
             coverChoices.project(result, references, ::match)
+            folderFrame?.let { result.putAll(it.seeds) }
             for (row in db.tagDao().allFeatures().filter { it.complete() && it.analyzerVersion == TagRepository.ANALYZER_VERSION }) {
                 val track = byKey[row.trackKey] ?: continue
                 val expectedSig = "${track.dateModified}:${track.size}"
@@ -608,7 +615,7 @@ class SyncService @Inject constructor(
                 }
                 while (true) {
                     val mutations = meshReplica.pendingApply(); if (mutations.isEmpty()) break
-                    val (covers, others) = mutations.partition { GroupUserData.isArtistCover(it.key) }
+                    val (covers, others) = mutations.filterNot { GroupUserData.isFolderCover(it.key) }.partition { GroupUserData.isArtistCover(it.key) }
                     for (mutation in covers) coverChoices.apply(mutation, ::match)
                     val nonCacheMutations = others.filterNot { GroupUserData.isCache(it.key) }
                     val cacheMutations = others.filter { GroupUserData.isCache(it.key) }
@@ -654,6 +661,7 @@ class SyncService @Inject constructor(
                 result
             }
             committed = true
+            folderFrame?.publish(meshReplica)
             groupActive = meshReplica.active
             if (captureLocal) groupLibrarySignatures = librarySignatures
             if (groupActive) adapterSettings.edit().putBoolean("legacy_directory", false).apply()

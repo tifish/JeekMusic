@@ -21,7 +21,7 @@ public sealed partial class SyncFeature
         _device=new JsonObject { ["id"]=deviceId,["name"]="test-pc",["platform"]="windows" };
         app.GroupSync.Bind(this);
     }
-    internal sealed record GroupContext(Dictionary<string,string> References,Func<string,string> Canonical,Func<string,string?> Match);
+    internal sealed record GroupContext(Dictionary<string,string> References,Func<string,string> Canonical,Func<string,string?> Match, Dictionary<long,string>? FolderRoots = null);
     internal GroupContext PrepareGroupContext(IReadOnlyDictionary<string,string> bindings)
     {
         string Canonical(string reference)
@@ -38,7 +38,11 @@ public sealed partial class SyncFeature
         var index=references.GroupBy(p=>p.Value,StringComparer.Ordinal).Where(g=>g.Count()==1).ToDictionary(g=>g.Key,g=>g.Single().Key,StringComparer.Ordinal);
         foreach(var pair in legacy.Where(p=>BackupRefs.IsManagedReference(p.Value)))index.TryAdd(pair.Value,pair.Key);
         string? Match(string reference)=>index.GetValueOrDefault(reference)??index.GetValueOrDefault(Canonical(reference));
-        return new(references,Canonical,Match);
+        var roots = new Dictionary<long, string>();
+        foreach (var root in _app.Library.Snapshot.Roots)
+            if (_app.LanSync.Reference(root.Folder.Id, "") is { } reference)
+                roots[root.Folder.Id] = GroupUserData.FolderCoverPrefix + Canonical(reference);
+        return new(references,Canonical,Match,roots);
     }
     internal JsonObject CaptureGroupState(GroupContext context)
     {
@@ -102,6 +106,11 @@ public sealed partial class SyncFeature
         var languageInputs=new List<JsonObject>();
         foreach(var mutation in mutations)
         {
+            if (GroupUserData.IsFolderCover(mutation.Key))
+            {
+                _app.Library.SyncRows.Put("folder-pending", mutation.Key, mutation.Payload ?? "");
+                continue;
+            }
             if (GroupUserData.IsArtistCover(mutation.Key))
             {
                 _app.Library.ArtistCovers.Apply(mutation, context.Match);
@@ -121,6 +130,7 @@ public sealed partial class SyncFeature
                 _app.Db.SaveFeatures(new Library.FeaturesRow(key,signature,Analysis.AnalysisFeature.AnalyzerVersion,json,false));
             }
         }
+        if (mutations.Any(m => GroupUserData.IsFolderCover(m.Key))) ProjectFolderCovers(context, null);
         if(languageInputs.Count>0)_app.Db.ImportLanguagesBatch(languageInputs,context.Match);
         if(nonCache.Count==0)return;
         var changes=GroupUserData.Materialize(nonCache,stamp);
@@ -264,6 +274,7 @@ public sealed partial class SyncFeature
     {
         var result=FlattenUserData(context);
         coversChanged = _app.Library.ArtistCovers.Project(result, context.References, context.Match);
+        coversChanged |= ProjectFolderCovers(context, result);
         AddLanguageSeeds(context,result,null);
         AddFeatureSeeds(context,result,null);
         return result;
@@ -276,6 +287,7 @@ public sealed partial class SyncFeature
         HashSet<string>? featureTracks=null;
         foreach(var mutation in mutations)
         {
+            if (GroupUserData.IsFolderCover(mutation.Key)) continue;
             if (GroupUserData.IsArtistCover(mutation.Key)) { hasCovers=true; continue; }
             if(!GroupUserData.IsCache(mutation.Key))
             {

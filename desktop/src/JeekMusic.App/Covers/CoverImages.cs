@@ -33,6 +33,12 @@ public static class CoverImages
         return Scaled(bytes, MaxSavedPx, 92);
     }
 
+    internal static bool IsFolderThumbnail(byte[] bytes)
+    {
+        using var codec = Codec(bytes);
+        return codec is not null && codec.Info.Width is > 0 and <= 512 && codec.Info.Height is > 0 and <= 512;
+    }
+
     /// <summary>是不是能解开的图片。</summary>
     public static bool IsImage(byte[] bytes)
     {

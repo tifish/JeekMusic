@@ -29,6 +29,7 @@ internal data class FolderCovers(
     val choice: String?,
     val image: Uri?,
     val versions: Map<Long, Int>,
+    val fallback: Uri?,
 )
 
 // 目录路径末尾有 /，按路径排序时父目录在子目录之前。先放手选歌曲，再按专辑去重。
@@ -54,7 +55,7 @@ internal class FolderCoverViewModel @Inject constructor(
         tracks.observeUnder(id, MediaStoreSource.escapeLike(path)).distinctUntilChanged(),
         choices.observe(id, path),
     ) { all, choice ->
-        FolderCovers(folderCoverCandidates(all, path, choice.value), choice.value, choice.image, emptyMap())
+        FolderCovers(folderCoverCandidates(all, path, choice.value), choice.value, choice.image, emptyMap(), choice.fallback)
     }.combine(ArtworkVersions.versions) { options, versions ->
         options.copy(versions = if (versions.isEmpty()) emptyMap() else buildMap {
             for (track in options.tracks) versions[track.id]?.let { put(track.id, it) }

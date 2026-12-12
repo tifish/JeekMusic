@@ -48,6 +48,37 @@ class MeshReplicaTest {
     }
 
     @Test
+    fun folderArtUsesCurrentMappingAndKeepsMissingTracksAndResets() {
+        val map = FolderArtMapping(JSONObject("""{"rootId":"pc","collectionId":"shared","volume":"primary","relative":"Music/Phone/","selection":["A/Live"]}"""))
+        val prefix = "folder-cover:collection:shared/"
+        assertEquals("primary:Music/Phone/", map.resolve(prefix))
+        assertEquals("primary:Music/Phone/A/", map.resolve(prefix + "A/"))
+        assertEquals("primary:Music/Phone/A/Live/CD/", map.resolve(prefix + "A/Live/CD/"))
+        assertNull(map.resolve(prefix + "B/Live/"))
+        assertNull(map.resolve(prefix + "A/Live2/"))
+        assertNull(map.resolve(prefix + "A/Live/../"))
+        assertNull(map.resolve("folder-cover:collection:other/A/Live/"))
+        val pc = MeshReplica(MemoryRows()) { 1000L }
+        val phone = MeshReplica(MemoryRows()) { 2000L }
+        pc.ensureInitialized("pc")
+        phone.ensureInitialized("phone")
+        val payload = """{"image":"YWJj","track":"B/曲.mp3#02"}"""
+        pc.capture(mapOf(prefix to GroupSeed(payload)))
+        phone.capture(emptyMap())
+        syncPair(phone, pc)
+        phone.projected(emptyMap(), phone.pendingApply())
+        val seen = mutableListOf<GroupRow>()
+        phone.folderRegisters { seen += it }
+        assertEquals(payload, GroupSyncContract.readMutation(JSONObject(seen.single().value)).payload)
+        val legacy = phone.pullPage(0, includeFolderCovers = false)
+        assertEquals(0, legacy.getJSONArray("rows").length())
+        assertEquals(1L, legacy.getLong("next"))
+        phone.capture(mapOf(prefix to GroupSeed(null)))
+        syncPair(phone, pc)
+        assertNull(pc.pendingApply().single().payload)
+    }
+
+    @Test
     fun coverWaitsForMappingAndResetSurvivesMigration() {
         val reference = "collection:shared/专辑/音乐.flac#02"
         val key = "artist-cover:歌手"

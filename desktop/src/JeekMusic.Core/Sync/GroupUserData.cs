@@ -10,6 +10,11 @@ public sealed record GroupSeed(string? Payload, long EditedAtMs = 0);
 /// <summary>Group register identities and values, independent of legacy timestamps and receive order.</summary>
 public static class GroupUserData
 {
+    public const string FolderCoverPrefix = "folder-cover:";
+    public static bool IsFolderCover(string key) => key.StartsWith(FolderCoverPrefix, StringComparison.Ordinal);
+    public static bool ValidFolderKey(string key) => IsFolderCover(key) && key.EndsWith('/') &&
+        IsCoverReference(key[FolderCoverPrefix.Length..] + "x");
+
     public const string ArtistCoverPrefix = "artist-cover:";
     public static bool IsArtistCover(string key) => key.StartsWith(ArtistCoverPrefix, StringComparison.Ordinal);
 
@@ -120,6 +125,19 @@ public static class GroupUserData
                     if (value is not JsonObject playlist || playlist["items"] is not JsonArray items || items.Any(item => item is not JsonValue v || !v.TryGetValue<string>(out _))) throw Invalid();
                     state["playlists"] ??= new JsonArray();
                     state["playlists"]!.AsArray().Add((JsonNode)new JsonObject { ["uid"] = uid, ["name"] = Text(playlist["name"]), ["items"] = items.DeepClone(), ["updated_at"] = applyStamp });
+                }
+            }
+            else if (IsFolderCover(key))
+            {
+                if (!ValidFolderKey(key)) throw Invalid();
+                if (mutation.Payload is not null)
+                {
+                    if (value is not JsonObject art || art.Count != 2) throw Invalid();
+                    var track = Text(art["track"]);
+                    var image = Text(art["image"]);
+                    if (track.Length > 0 && !IsCoverReference(key[FolderCoverPrefix.Length..] + track)) throw Invalid();
+                    if (image.Length is 0 or > 400000 || image.Length % 4 != 0 || image.Any(char.IsWhiteSpace) ||
+                        !Convert.TryFromBase64String(image, new byte[image.Length / 4 * 3], out var size) || size == 0) throw Invalid();
                 }
             }
             else if (IsArtistCover(key))

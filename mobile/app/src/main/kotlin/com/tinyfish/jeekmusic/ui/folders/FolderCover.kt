@@ -50,8 +50,10 @@ internal fun FolderCover(
     val options by flow.collectAsStateWithLifecycle(null)
     val candidates = options
     val cover by produceState<android.net.Uri?>(null, candidates) {
-        value = candidates?.image ?: candidates?.tracks?.firstOrNull { viewModel.available(it) }
-            ?.let { MediaItemMapper.artworkUri(it.id) }
+        val selected = candidates?.tracks?.firstOrNull { it.trackKey == candidates.choice }
+        value = candidates?.image ?: selected?.takeIf { viewModel.available(it) }?.let { MediaItemMapper.artworkUri(it.id) }
+            ?: candidates?.fallback ?: candidates?.tracks?.firstOrNull { viewModel.available(it) }
+                ?.let { MediaItemMapper.artworkUri(it.id) }
     }
     var choosing by rememberSaveable { mutableStateOf(false) }
     val label = stringResource(R.string.folder_cover_choose)

@@ -43,9 +43,9 @@ public sealed class ArtistListTests
         var covers = h.App.CoverArt;
         var artist = h.Artists[0];
         var songs = artist.Tracks;
-        var choices = h.App.Settings.Current.ArtistCovers;
+        var choices = h.App.Library.ArtistCovers;
         Assert.Equal(songs, covers.ArtistCandidates(artist));
-        choices[artist.NameKey] = songs[1].TrackKey;
+        h.App.Db.InTransaction(() => choices.Set(artist.NameKey, songs[1].TrackKey));
         Assert.Equal(songs[1], covers.ArtistCandidates(artist).First());
         Assert.Equal(h.Artists[1].Tracks, covers.ArtistCandidates(h.Artists[1]));
         h.Replace(["Amber", "Beryl"]);

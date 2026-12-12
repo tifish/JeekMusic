@@ -102,6 +102,11 @@ public sealed partial class SyncFeature
         var languageInputs=new List<JsonObject>();
         foreach(var mutation in mutations)
         {
+            if (GroupUserData.IsArtistCover(mutation.Key))
+            {
+                _app.Library.ArtistCovers.Apply(mutation, context.Match);
+                continue;
+            }
             if(!GroupUserData.IsCache(mutation.Key)) { nonCache.Add(mutation);continue; }
             var cache=GroupUserData.Materialize([mutation],stamp);
             if(cache["vocal_languages"] is JsonObject languages)languageInputs.Add(languages);
@@ -253,21 +258,25 @@ public sealed partial class SyncFeature
         if(_app.Db.GetValue("group_pending_rules") is { } rules)state["rules"]=JsonNode.Parse(rules);
         return GroupUserData.Flatten(state);
     }
-    internal Dictionary<string,GroupSeed> GroupProjection(GroupContext context)
+    internal Dictionary<string,GroupSeed> GroupProjection(GroupContext context) => GroupProjection(context, out _);
+
+    internal Dictionary<string,GroupSeed> GroupProjection(GroupContext context, out bool coversChanged)
     {
         var result=FlattenUserData(context);
+        coversChanged = _app.Library.ArtistCovers.Project(result, context.References, context.Match);
         AddLanguageSeeds(context,result,null);
         AddFeatureSeeds(context,result,null);
         return result;
     }
     internal Dictionary<string,GroupSeed> GroupProjectionForKeys(GroupContext context,IReadOnlyList<GroupMutation> mutations)
     {
-        bool hasComplexNonCache=false;
+        bool hasComplexNonCache=false, hasCovers=false;
         List<string>? simpleKeys=null;
         HashSet<string>? languageTracks=null;
         HashSet<string>? featureTracks=null;
         foreach(var mutation in mutations)
         {
+            if (GroupUserData.IsArtistCover(mutation.Key)) { hasCovers=true; continue; }
             if(!GroupUserData.IsCache(mutation.Key))
             {
                 if(GroupUserData.TryParseTagKey(mutation.Key) is { } tag && context.Canonical(tag.Reference)==tag.Reference)
@@ -302,6 +311,7 @@ public sealed partial class SyncFeature
                 }
             }
         }
+        if(hasCovers)_app.Library.ArtistCovers.Project(result,context.References,context.Match);
         if(languageTracks is not null)AddLanguageSeeds(context,result,languageTracks);
         if(featureTracks is not null)AddFeatureSeeds(context,result,featureTracks);
         return result;

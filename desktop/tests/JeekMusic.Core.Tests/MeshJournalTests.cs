@@ -75,6 +75,77 @@ public sealed class MeshJournalTests
     }
 
     [Fact]
+    public void ArtistChoiceAndResetRelayWithoutTheIntermediateDeviceHavingTheMusic()
+    {
+        const string key = "artist-cover:歌手";
+        const string reference = "collection:shared/专辑/音乐.flac#02";
+        var origin = new MeshJournal(new MemoryRows(), () => 1000);
+        var relay = new MeshJournal(new MemoryRows(), () => 2000);
+        var rows = new MemoryRows();
+        var phone = new MeshJournal(rows, () => 3000);
+        origin.EnsureInitialized("pc-a");
+        relay.EnsureInitialized("pc-b");
+        phone.EnsureInitialized("phone");
+        var original = new ArtistCoverChoices(new MemoryRows());
+        original.Migrate(new Dictionary<string, string> { ["歌手"] = "pc-track", ["private"] = "local" });
+        var seeds = new Dictionary<string, GroupSeed>();
+        original.Project(seeds, new Dictionary<string, string> { ["pc-track"] = reference, ["local"] = "device:pc-a/local:private" }, _ => null);
+        Assert.Equal(key, Assert.Single(seeds).Key);
+        origin.Capture(seeds);
+        SyncPair(origin, relay);
+        SyncPair(relay, phone);
+
+        var covers = new ArtistCoverChoices(rows);
+        var pending = phone.PendingApply();
+        var choice = Assert.Single(pending);
+        Assert.Equal(seeds[key].Payload, GroupUserData.Flatten(GroupUserData.Materialize(pending, 1))[key].Payload);
+        covers.Apply(choice, _ => null);
+        Assert.Equal("foreign:" + reference, covers.Read("歌手"));
+        var actual = new Dictionary<string, GroupSeed>();
+        covers.Project(actual, new Dictionary<string, string>(), _ => null);
+        phone.Projected(actual, pending);
+        var head = phone.Info()["head"]!.GetValue<long>();
+        actual.Clear();
+        Assert.True(covers.Project(actual, new Dictionary<string, string> { ["phone-track"] = reference },
+            r => r == reference ? "phone-track" : null));
+        Assert.Equal("phone-track", covers.Read("歌手"));
+        phone.Capture(actual);
+        phone.Capture(new Dictionary<string, GroupSeed>()); // A temporarily missing file is not a deletion.
+        Assert.Equal(head, phone.Info()["head"]!.GetValue<long>());
+
+        covers.Set("歌手", null);
+        actual.Clear();
+        covers.Project(actual, new Dictionary<string, string>(), _ => null);
+        phone.Capture(actual);
+        SyncPair(relay, phone);
+        SyncPair(origin, relay);
+        original.Apply(Assert.Single(origin.PendingApply()), _ => null);
+        original.Migrate(new Dictionary<string, string> { ["歌手"] = "pc-track" });
+        Assert.Null(original.Read("歌手"));
+        Assert.Equal("local", original.Read("private"));
+        Assert.Null(DumpRegisters(origin)[key]);
+    }
+
+    [Fact]
+    public void LegacyPagesAdvancePastCoversAndRejectLocalPathsOnIngress()
+    {
+        var mesh = new MeshJournal(new MemoryRows(), () => 1000);
+        mesh.EnsureInitialized("pc-a");
+        mesh.Capture(new Dictionary<string, GroupSeed> { ["artist-cover:"] = new(null), ["offset:x"] = new("42") });
+        var legacy = mesh.PullPage(0, 1, includeArtistCovers: false);
+        Assert.Empty(legacy["rows"]!.AsArray());
+        Assert.True(legacy["hasMore"]!.GetValue<bool>());
+        Assert.Single(mesh.PullPage(legacy["next"]!.GetValue<long>(), includeArtistCovers: false)["rows"]!.AsArray());
+        Assert.Equal(2, mesh.PullPage(0)["rows"]!.AsArray().Count);
+        foreach (var path in new[] { "device:x/local:song", "collection:abc/../song", "collection:C:/music/song" })
+        {
+            var bad = new GroupMutation("mesh", 1, "artist-cover:abc", new(new(1, 0), "phone", "inc", 1),
+                GroupUserData.Canonical(JsonValue.Create(path)));
+            Assert.Throws<GroupSyncException>(() => mesh.MergeIncoming([bad]));
+        }
+    }
+
+    [Fact]
     public void TriangleMeshConvergesWithoutLoopsAndPreservesTombstones()
     {
         long clock = 1000;

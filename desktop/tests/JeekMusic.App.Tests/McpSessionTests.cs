@@ -9,6 +9,8 @@ public sealed class McpSessionTests
     public void ArtistCoverSchemaUsesLibraryKeysAndRejectsArbitraryFiles()
     {
         var tool = McpTools.BuildCatalog().Single(t => t!["name"]!.GetValue<string>() == "artist_cover")!;
+        Assert.Contains("artistCoverProtocol=1", tool["description"]!.GetValue<string>());
+        Assert.Contains("waitingForTrack", tool["description"]!.GetValue<string>());
         var schema = tool["inputSchema"]!.AsObject();
         McpSession.Validate(new() { ["artistKey"] = "", ["action"] = "reset" }, schema);
         McpSession.Validate(new() { ["artistKey"] = "artist", ["action"] = "set", ["trackId"] = 1L }, schema);

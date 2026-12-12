@@ -53,7 +53,7 @@ public sealed class AppSettings
     public long RulesUpdatedAt { get; set; }
 
     // ── 界面 ──
-    /// <summary>本机自选艺术家封面，艺术家 NameKey → 歌曲 TrackKey。</summary>
+    /// <summary>旧版本机艺术家封面，启动时迁移到曲库。</summary>
     public Dictionary<string, string> ArtistCovers { get; set; } = new();
     public ThemeMode Theme { get; set; } = ThemeMode.System;
     public ThemeColor ThemeColor { get; set; } = ThemeColor.Pine;

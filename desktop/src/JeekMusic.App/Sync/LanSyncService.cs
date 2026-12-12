@@ -1057,6 +1057,7 @@ public sealed partial class LanSyncService : IDisposable
                     ["platform"] = "windows",
                     ["pin"] = Fingerprint,
                     ["meshSyncProtocol"] = 1,
+                    ["artistCoverProtocol"] = 1,
                     ["meshAuthProtocol"] = 1,
                     ["userDataFormat"] = 3,
                     ["peerScheduleProtocol"] = 1,

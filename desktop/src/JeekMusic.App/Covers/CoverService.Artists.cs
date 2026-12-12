@@ -6,9 +6,14 @@ namespace JeekMusic.Covers;
 public sealed partial class CoverService
 {
     internal event Action? ArtistCoverChanged;
+    internal event Action? ArtistCoverEdited;
 
-    internal string? ArtistChoice(ArtistInfo artist) =>
-        _settings.Current.ArtistCovers.GetValueOrDefault(artist.NameKey);
+    internal void RefreshArtistCovers() => ArtistCoverChanged?.Invoke();
+
+    internal string? ArtistChoice(ArtistInfo artist)
+    {
+        lock (_library.Db.Gate) return _library.ArtistCovers.Read(artist.NameKey);
+    }
 
     // 与歌曲列表共用专辑封面。同一专辑只展示一次，并让用户选过的歌曲排在首位。
     internal IEnumerable<Track> ArtistCandidates(ArtistInfo artist)
@@ -36,9 +41,8 @@ public sealed partial class CoverService
 
     internal async Task SetArtistCoverAsync(string artistKey, long? trackId)
     {
-        var choices = _settings.Current.ArtistCovers;
-        if (trackId is null) choices.Remove(artistKey);
-        else
+        string? choice = null;
+        if (trackId is not null)
         {
             if (!_library.Snapshot.ArtistByKey.TryGetValue(artistKey, out var artist) ||
                 artist.Tracks.FirstOrDefault(t => t.Id == trackId) is not { } track)
@@ -48,9 +52,10 @@ public sealed partial class CoverService
             if (!_library.Snapshot.ArtistByKey.TryGetValue(artistKey, out artist) ||
                 !artist.Tracks.Any(t => t.TrackKey == track.TrackKey))
                 throw new ArgumentException("Track is no longer available");
-            choices[artistKey] = track.TrackKey;
+            choice = track.TrackKey;
         }
-        _settings.Save("artistCover");
-        ArtistCoverChanged?.Invoke();
+        _library.Db.InTransaction(() => _library.ArtistCovers.Set(artistKey, choice));
+        ArtistCoverEdited?.Invoke();
+        RefreshArtistCovers();
     }
 }

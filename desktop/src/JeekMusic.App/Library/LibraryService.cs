@@ -25,6 +25,8 @@ public sealed class LibraryService : ITrackSource, IDisposable
     readonly MemoryMaintenance _memory = new();
 
     public LibraryDb Db { get; }
+    internal Sync.GroupSqlRows SyncRows { get; }
+    internal Core.Sync.ArtistCoverChoices ArtistCovers { get; }
     public FolderWatcher Watcher { get; } = new();
     internal Sync.LanManifestCache FileIndex { get; } = new();
     public LibrarySnapshot Snapshot { get; private set; } = LibrarySnapshot.Empty;
@@ -43,6 +45,13 @@ public sealed class LibraryService : ITrackSource, IDisposable
     public LibraryService(LibraryDb db, SettingsStore settings)
     {
         Db = db;
+        SyncRows = new(db);
+        ArtistCovers = new(SyncRows);
+        if (settings.Current.ArtistCovers.Count > 0)
+        {
+            db.InTransaction(() => ArtistCovers.Migrate(settings.Current.ArtistCovers));
+            settings.Current.ArtistCovers.Clear();
+        }
         _settings = settings;
         _scanner = new Scanner(db,FileIndex);
         Watcher.PathMetadataChanged+=FileIndex.Changed;

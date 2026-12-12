@@ -41,12 +41,15 @@ import com.tinyfish.jeekmusic.data.cover.CoverStore
 import com.tinyfish.jeekmusic.data.db.ArtistEntity
 import com.tinyfish.jeekmusic.data.db.TrackDao
 import com.tinyfish.jeekmusic.data.db.TrackEntity
-import com.tinyfish.jeekmusic.data.settings.SettingsRepository
+import com.tinyfish.jeekmusic.data.sync.SyncService
 import com.tinyfish.jeekmusic.playback.ArtworkVersions
 import com.tinyfish.jeekmusic.playback.MediaItemMapper
 import com.tinyfish.jeekmusic.ui.components.Artwork
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
@@ -67,14 +70,15 @@ internal fun artistCoverCandidates(songs: List<TrackEntity>, choice: String?, ve
 @HiltViewModel
 internal class ArtistCoverViewModel @Inject constructor(
     private val tracks: TrackDao,
-    private val settings: SettingsRepository,
+    private val sync: SyncService,
     private val covers: CoverStore,
 ) : ViewModel() {
     private val slots = Semaphore(4)
+    private val choices = sync.artistCovers.shareIn(viewModelScope, SharingStarted.WhileSubscribed(5000), replay = 1)
 
     // 只为可见头像观察曲库。与歌曲列表共用专辑封面，不受临时标签筛选影响。
     fun candidates(nameKey: String) = combine(
-        tracks.observeByArtist(nameKey), settings.artistCover(nameKey), ArtworkVersions.versions,
+        tracks.observeByArtist(nameKey), choices.map { it[nameKey] }.distinctUntilChanged(), ArtworkVersions.versions,
         transform = ::artistCoverCandidates,
     ).distinctUntilChanged().flowOn(Dispatchers.Default)
 
@@ -89,7 +93,7 @@ internal class ArtistCoverViewModel @Inject constructor(
     }
 
     fun select(nameKey: String, track: TrackEntity?) = viewModelScope.launch {
-        settings.setArtistCover(nameKey, track?.trackKey)
+        sync.setArtistCover(nameKey, track?.trackKey)
     }
 }
 

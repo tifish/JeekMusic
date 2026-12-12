@@ -294,7 +294,7 @@ public sealed class MeshJournal(IGroupRows rows, Func<long> now)
         SaveMeta(meta);
     }
 
-    public JsonObject PullPage(long afterSeq, int limit = PageSize)
+    public JsonObject PullPage(long afterSeq, int limit = PageSize, bool includeArtistCovers = true)
     {
         var meta = Meta;
         Check(afterSeq is >= 0 and <= GroupSyncContract.MaxInteger, "invalid_checkpoint");
@@ -304,7 +304,8 @@ public sealed class MeshJournal(IGroupRows rows, Func<long> now)
         var page = rows.Page(RegisterKind, effectiveAfter, head, limit);
         var next = page.Count == 0 ? effectiveAfter : page[^1].Cursor;
         var hasMore = page.Count > 0 && rows.Page(RegisterKind, next, head, 1).Count > 0;
-        var items = new JsonArray(page.Select(r => (JsonNode)new JsonObject
+        // The cursor covers the whole page, even when an older client cannot read any row on it.
+        var items = new JsonArray(page.Where(r => includeArtistCovers || !GroupUserData.IsArtistCover(r.Key)).Select(r => (JsonNode)new JsonObject
         {
             ["seq"] = r.Cursor,
             ["mutation"] = JsonNode.Parse(r.Value),

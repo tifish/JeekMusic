@@ -48,6 +48,63 @@ class MeshReplicaTest {
     }
 
     @Test
+    fun coverWaitsForMappingAndResetSurvivesMigration() {
+        val reference = "collection:shared/专辑/音乐.flac#02"
+        val key = "artist-cover:歌手"
+        val pc = MeshReplica(MemoryRows()) { 1000L }
+        val rows = MemoryRows()
+        val phone = MeshReplica(rows) { 2000L }
+        pc.ensureInitialized("pc-a")
+        phone.ensureInitialized("phone")
+        val covers = ArtistCoverChoices(rows)
+        covers.migrate(mapOf("private" to "local"))
+        fun projection(mapped: Boolean) = mutableMapOf<String, GroupSeed>().also { seeds ->
+            val references = mutableMapOf("local" to "device:phone/local:song")
+            if (mapped) references["phone-track"] = reference
+            covers.project(seeds, references) { if (mapped && it == reference) "phone-track" else null }
+        }
+        assertTrue(projection(false).isEmpty())
+        pc.capture(mapOf(key to GroupSeed(GroupUserData.canonical(reference))))
+        syncPair(pc, phone)
+        val pending = phone.pendingApply()
+        val choice = pending.single()
+        assertEquals(choice.payload, GroupUserData.flatten(GroupUserData.materialize(pending, 1)).getValue(key).payload)
+        covers.apply(choice) { null }
+        assertEquals("foreign:$reference", rows.read(ArtistCoverChoices.KIND, key))
+        phone.projected(projection(false), pending)
+        val head = phone.info().getLong("head")
+        phone.capture(projection(true))
+        assertEquals("phone-track", rows.read(ArtistCoverChoices.KIND, key))
+        phone.capture(projection(false))
+        assertEquals(head, phone.info().getLong("head"))
+
+        covers.set("歌手", null)
+        phone.capture(projection(false))
+        syncPair(pc, phone)
+        assertNull(pc.pendingApply().single().payload)
+        covers.migrate(mapOf("歌手" to "stale"))
+        assertEquals("", rows.read(ArtistCoverChoices.KIND, key))
+        assertEquals("local", rows.read(ArtistCoverChoices.KIND, "artist-cover:private"))
+    }
+
+    @Test
+    fun legacyPagesAdvancePastCoversAndIngressRejectsLocalPaths() {
+        val mesh = MeshReplica(MemoryRows()) { 1000L }
+        mesh.ensureInitialized("phone")
+        mesh.capture(mapOf("artist-cover:" to GroupSeed(null), "offset:x" to GroupSeed("42")))
+        val legacy = mesh.pullPage(0, 1, includeArtistCovers = false)
+        assertEquals(0, legacy.getJSONArray("rows").length())
+        assertTrue(legacy.getBoolean("hasMore"))
+        assertEquals(1, mesh.pullPage(legacy.getLong("next"), includeArtistCovers = false).getJSONArray("rows").length())
+        assertEquals(2, mesh.pullPage(0).getJSONArray("rows").length())
+        for (path in listOf("device:x/local:song", "collection:abc/../song", "collection:C:/music/song")) {
+            val bad = GroupMutation("mesh", 1, "artist-cover:abc", GroupVersion(GroupClock(1, 0), "pc", "inc", 1),
+                GroupUserData.canonical(path))
+            assertThrows(GroupSyncException::class.java) { mesh.mergeIncoming(listOf(bad)) }
+        }
+    }
+
+    @Test
     fun triangleMeshConvergesQuietlyAndMigratesLegacyGroup() {
         var clock = 1000L
         val rowsA = MemoryRows()

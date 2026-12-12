@@ -841,10 +841,14 @@ Android 语言结果显示与后台交换：新版本后台同步在文件检查
 
 ## 艺术家封面
 
-`artist_cover` 与艺术家列表的头像按钮共用封面服务。传入 `search_tracks` 返回的 `artistKeys` 中的一个值作为 `artistKey`，未知艺术家用空字符串。选择只保存在本机，不下载图片或修改音乐文件。
+`artist_cover` 与艺术家列表的头像按钮共用封面服务。传入 `search_tracks` 返回的 `artistKeys` 中的一个值作为 `artistKey`，未知艺术家用空字符串。选择和恢复自动选择都会随同步网络的用户数据交换，不额外下载图片或修改音乐文件。
 
 - `{"action":"status","artistKey":"echo lane"}` 查询选择和当前显示的封面。
 - `{"action":"set","artistKey":"echo lane","trackId":42}` 指定该艺术家名下有封面的歌曲。可用 `search_tracks` 按 `artistKey` 查询歌曲 ID。同专辑歌曲共用封面。
 - `{"action":"reset","artistKey":"echo lane"}` 恢复自动选择。只有 set 接受且必须提供正整数 `trackId`。
 
 返回 `automatic`、用户指定的 `selectedTrackId` 和实际显示的 `effectiveTrackId`。指定歌曲暂时不可用时保留偏好并尝试其他歌曲，找不到对应歌曲时相应 ID 为空。没有可用封面时界面显示首字。
+
+`artist_cover` 和 `sync_mesh` 的结果包含 `artistCoverProtocol: 1`。前者的 `waitingForTrack` 表示已指定歌曲，但当前艺术家名下还没有匹配的本地歌曲。输入参数保持不变。可调用 `sync_mesh` 的 `sync` 操作触发与启用同步的电脑交换，Android 在同步轮次中拉取和推送。
+
+每位艺术家的选择独立合并，冲突沿用同步网络的混合逻辑时钟。选择使用音乐集合标识和相对路径（含 CUE 分轨号），各设备的曲库 ID 和本地路径不会随选择传送。尚未映射的本机歌曲在建立映射后参与同步。接收设备暂时没有歌曲时保留选择，待映射和扫描完成后生效。恢复自动选择会同步清除手动指定，各端按可用封面自行选择。旧版设备跳过封面记录，升级后补收。

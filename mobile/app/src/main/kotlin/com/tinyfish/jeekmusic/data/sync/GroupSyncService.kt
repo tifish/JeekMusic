@@ -85,7 +85,10 @@ class GroupSyncService @Inject constructor(
             )
 
             // 2. Peer-to-peer CRDT pull & push using per-remoteDeviceId cursors.
-            val cursor = sync.meshProtocolStep { it.readPeerCursor(remoteDeviceId) }
+            // Upgrade to the unfiltered stream independently of the legacy peer cursor.
+            val covers = capabilities.optInt("artistCoverProtocol") == 1
+            val cursorKey = if (covers) "artist-cover-v1:$remoteDeviceId" else remoteDeviceId
+            val cursor = sync.meshProtocolStep { it.readPeerCursor(cursorKey) }
             var pullSeq = cursor.pullSeq
             var pushSeq = cursor.pushSeq
             var remoteIncarnation = cursor.remoteIncarnation
@@ -94,6 +97,7 @@ class GroupSyncService @Inject constructor(
             while (batches++ < 200) {
                 val pullArgs = JSONObject()
                     .put("meshSyncProtocol", 1)
+                    .put("artistCoverProtocol", 1)
                     .put("afterSeq", pullSeq)
                     .put("limit", MeshReplica.PAGE_SIZE)
                 if (batches == 1) pullArgs.put("refresh", true)
@@ -107,6 +111,7 @@ class GroupSyncService @Inject constructor(
                         "mesh_pull",
                         JSONObject()
                             .put("meshSyncProtocol", 1)
+                            .put("artistCoverProtocol", 1)
                             .put("afterSeq", 0L)
                             .put("limit", MeshReplica.PAGE_SIZE)
                             .put("refresh", true),
@@ -117,7 +122,9 @@ class GroupSyncService @Inject constructor(
                 val arr = page.optJSONArray("rows") ?: JSONArray()
                 val incoming = List(arr.length()) { GroupSyncContract.readMutation(arr.getJSONObject(it).getJSONObject("mutation")) }
                 if (incoming.isNotEmpty()) {
-                    sync.meshReceiveStep { it.mergeIncoming(incoming) }
+                    sync.meshReceiveStep(captureLocal = incoming.any { GroupUserData.isArtistCover(it.key) }) {
+                        it.mergeIncoming(incoming)
+                    }
                 }
                 pullSeq = page.getLong("next")
                 if (!page.optBoolean("hasMore")) break
@@ -125,9 +132,13 @@ class GroupSyncService @Inject constructor(
 
             batches = 0
             while (batches++ < 200) {
-                val localPage = sync.meshProtocolStep { it.pullPage(pushSeq, MeshReplica.PAGE_SIZE) }
+                val localPage = sync.meshProtocolStep { it.pullPage(pushSeq, MeshReplica.PAGE_SIZE, covers) }
                 val rows = localPage.getJSONArray("rows")
-                if (rows.length() == 0) break
+                if (rows.length() == 0) {
+                    pushSeq = localPage.getLong("next")
+                    if (localPage.optBoolean("hasMore")) continue
+                    break
+                }
                 val mutations = JSONArray()
                 for (i in 0 until rows.length()) {
                     mutations.put(rows.getJSONObject(i).getJSONObject("mutation"))
@@ -147,7 +158,7 @@ class GroupSyncService @Inject constructor(
             val finalInc = remoteIncarnation
             val finalPull = pullSeq
             val finalPush = pushSeq
-            sync.meshProtocolStep { it.savePeerCursor(remoteDeviceId, finalInc, finalPull, finalPush) }
+            sync.meshProtocolStep { it.savePeerCursor(cursorKey, finalInc, finalPull, finalPush) }
             _status.value = sync.groupStatus()
                 .put("lastSuccess", System.currentTimeMillis())
                 .put("lastError", "")

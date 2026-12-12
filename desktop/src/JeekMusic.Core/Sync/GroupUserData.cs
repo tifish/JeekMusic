@@ -10,6 +10,23 @@ public sealed record GroupSeed(string? Payload, long EditedAtMs = 0);
 /// <summary>Group register identities and values, independent of legacy timestamps and receive order.</summary>
 public static class GroupUserData
 {
+    public const string ArtistCoverPrefix = "artist-cover:";
+    public static bool IsArtistCover(string key) => key.StartsWith(ArtistCoverPrefix, StringComparison.Ordinal);
+
+    // Only a shared collection reference may leave this device. No local file keys or image data.
+    public static bool IsCoverReference(string reference)
+    {
+        const string prefix = "collection:";
+        var slash = reference.IndexOf('/');
+        if (!reference.StartsWith(prefix, StringComparison.Ordinal) || slash <= prefix.Length) return false;
+        try
+        {
+            GroupSyncContract.Validate(new GroupReference(reference[prefix.Length..slash], reference[(slash + 1)..]));
+            return true;
+        }
+        catch (GroupSyncException) { return false; }
+    }
+
     static GroupSyncException Invalid() => new("invalid_user_data");
     static IEnumerable<JsonObject> Objects(JsonNode? node) => node is JsonArray array ? array.OfType<JsonObject>() : [];
     static string Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : throw Invalid();
@@ -53,6 +70,9 @@ public static class GroupUserData
             var stamp = Stamp(deleted["deleted_at"]);
             if (!result.TryGetValue(key, out var live) || stamp >= live.EditedAtMs) result[key] = new(null, stamp);
         }
+        if (state["artist_covers"] is JsonObject covers)
+            foreach (var (artist, reference) in covers)
+                result[ArtistCoverPrefix + artist] = new(reference is null ? null : Canonical(reference));
         if (state["tag_overrides"] is JsonObject tags)
             foreach (var (reference, dimensions) in tags)
                 foreach (var dimension in dimensions!.AsObject())
@@ -101,6 +121,12 @@ public static class GroupUserData
                     state["playlists"] ??= new JsonArray();
                     state["playlists"]!.AsArray().Add((JsonNode)new JsonObject { ["uid"] = uid, ["name"] = Text(playlist["name"]), ["items"] = items.DeepClone(), ["updated_at"] = applyStamp });
                 }
+            }
+            else if (IsArtistCover(key))
+            {
+                if (mutation.Payload is not null && !IsCoverReference(Text(value))) throw Invalid();
+                state["artist_covers"] ??= new JsonObject();
+                state["artist_covers"]![key[ArtistCoverPrefix.Length..]] = value?.DeepClone();
             }
             else if (key.StartsWith("tag:", StringComparison.Ordinal))
             {

@@ -8,6 +8,18 @@ data class GroupSeed(val payload: String?, val editedAtMs: Long = 0)
 
 /** Register identities/values exclude legacy timestamps; absence is not a remote deletion. */
 object GroupUserData {
+    const val ARTIST_COVER_PREFIX = "artist-cover:"
+    fun isArtistCover(key: String) = key.startsWith(ARTIST_COVER_PREFIX)
+    fun isCoverReference(reference: String): Boolean {
+        val prefix = "collection:"
+        val slash = reference.indexOf('/')
+        if (!reference.startsWith(prefix) || slash <= prefix.length) return false
+        return try {
+            GroupSyncContract.validate(GroupReference(reference.substring(prefix.length, slash), reference.substring(slash + 1)))
+            true
+        } catch (_: GroupSyncException) { false }
+    }
+
     private fun invalid(): Nothing = throw GroupSyncException("invalid_user_data")
     fun tupleKey(kind: String, reference: String, suffix: String) = "$kind:${reference.length}:$reference:$suffix"
     fun rebindKey(key: String,referenceMap: (String)->String): String {
@@ -36,6 +48,11 @@ object GroupUserData {
         for(deleted in objects(state.optJSONArray("deleted_playlists"))) {
             val key="playlist:"+deleted.getString("uid");val stamp=deleted.optLong("deleted_at")
             if(result[key]?.let { it.editedAtMs>stamp }!=true)result[key]=GroupSeed(null,stamp)
+        }
+        state.optJSONObject("artist_covers")?.let { covers ->
+            for (artist in covers.keys()) {
+                result[ARTIST_COVER_PREFIX + artist] = GroupSeed(if (covers.isNull(artist)) null else canonical(covers.getString(artist)))
+            }
         }
         state.optJSONObject("tag_overrides")?.let { tags -> for(reference in tags.keys()) {
             val dimensions=tags.getJSONObject(reference)
@@ -81,6 +98,10 @@ object GroupUserData {
                         if((0 until items.length()).any { items.get(it) !is String })invalid()
                         arrayAt("playlists").put(JSONObject().put("uid",uid).put("name",value.getString("name")).put("items",JSONArray(items.toString())).put("updated_at",applyStamp))
                     }
+                }
+                isArtistCover(key) -> {
+                    if (mutation.payload != null && (value !is String || !isCoverReference(value))) invalid()
+                    objectAt(state, "artist_covers").put(key.removePrefix(ARTIST_COVER_PREFIX), value ?: JSONObject.NULL)
                 }
                 key.startsWith("tag:") -> {
                     val (reference,dimension)=readTuple(key,"tag")

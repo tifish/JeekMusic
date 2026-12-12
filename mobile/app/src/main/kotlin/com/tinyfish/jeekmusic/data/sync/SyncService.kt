@@ -47,6 +47,16 @@ class SyncService @Inject constructor(
 ) {
     private val mutex = Mutex()
     internal val meshReplica = MeshReplica(GroupSqlRows(db)) { System.currentTimeMillis() }
+    private val coverChoices = ArtistCoverChoices(GroupSqlRows(db))
+    internal val artistCovers = db.groupSyncRowDao().observeKind(ArtistCoverChoices.KIND)
+        .distinctUntilChanged().map { rows ->
+            rows.associate { it.key.removePrefix(GroupUserData.ARTIST_COVER_PREFIX) to it.value.ifEmpty { null } }
+        }
+
+    internal suspend fun setArtistCover(nameKey: String, trackKey: String?) {
+        db.withTransaction { coverChoices.set(nameKey, trackKey) }
+    }
+
     private var groupLibrarySignatures: List<String>? = null
     @Volatile var groupActive = false
         private set
@@ -78,6 +88,7 @@ class SyncService @Inject constructor(
         scope.launch(Dispatchers.IO) {
             merge(
                 db.invalidationTracker.createFlow("playlist", "playlist_item", "pinned_tab", "tag_override", "lyrics_offset", "track", "track_language").map { Unit },
+                artistCovers.map { Unit },
                 settings.settings.map { it.scan }.distinctUntilChanged().map { Unit },
             ).debounce(2_000).collect { syncNow() }
         }
@@ -105,8 +116,12 @@ class SyncService @Inject constructor(
         refs = metadata.optJSONObject("references") ?: JSONObject()
         history = metadata.optJSONArray("history") ?: JSONArray()
         device = device.copy(id = metadata.optString("id").ifEmpty { device.id }, name = metadata.optString("name").ifEmpty { Build.MODEL })
+        val legacy = settings.legacyArtistCovers()
+        db.withTransaction {
+            meshReplica.ensureInitialized(device.id)
+            coverChoices.migrate(legacy)
+        }
         loaded = true
-        db.withTransaction { meshReplica.ensureInitialized(device.id) }
         groupActive = meshReplica.active
         if (stored == null) saveJournal()
     }
@@ -417,8 +432,8 @@ class SyncService @Inject constructor(
         }
     }
     /** Applies incoming pull pages without re-capturing all local projections on every 200-row page. */
-    internal suspend fun <T> meshReceiveStep(operation: suspend (MeshReplica) -> T): T = withContext(Dispatchers.IO) {
-        mutex.withLock { ensureLoaded(); meshFrameUnlocked(captureLocal = false, operation = operation) }
+    internal suspend fun <T> meshReceiveStep(captureLocal: Boolean = false, operation: suspend (MeshReplica) -> T): T = withContext(Dispatchers.IO) {
+        mutex.withLock { ensureLoaded(); meshFrameUnlocked(captureLocal = captureLocal, operation = operation) }
     }
     suspend fun groupStatus(): JSONObject = withContext(Dispatchers.IO) { mutex.withLock {
         ensureLoaded()
@@ -511,6 +526,7 @@ class SyncService @Inject constructor(
             val state = SyncFormat.stateToJson(projection())
             state.put("vocal_languages", LanguageExchange(db).export { references[it] ?: canonical(reference(it, roots)) })
             val result = GroupUserData.flatten(state).toMutableMap()
+            coverChoices.project(result, references, ::match)
             for (row in db.tagDao().allFeatures().filter { it.complete() && it.analyzerVersion == TagRepository.ANALYZER_VERSION }) {
                 val track = byKey[row.trackKey] ?: continue
                 val expectedSig = "${track.dateModified}:${track.size}"
@@ -561,8 +577,10 @@ class SyncService @Inject constructor(
                 }
                 while (true) {
                     val mutations = meshReplica.pendingApply(); if (mutations.isEmpty()) break
-                    val nonCacheMutations = mutations.filterNot { GroupUserData.isCache(it.key) }
-                    val cacheMutations = mutations.filter { GroupUserData.isCache(it.key) }
+                    val (covers, others) = mutations.partition { GroupUserData.isArtistCover(it.key) }
+                    for (mutation in covers) coverChoices.apply(mutation, ::match)
+                    val nonCacheMutations = others.filterNot { GroupUserData.isCache(it.key) }
+                    val cacheMutations = others.filter { GroupUserData.isCache(it.key) }
                     val stamp = if (nonCacheMutations.isNotEmpty()) {
                         val local = projection()
                         val newest = GroupUserData.flatten(SyncFormat.stateToJson(local)).values.maxOfOrNull { it.editedAtMs } ?: 0
@@ -591,7 +609,7 @@ class SyncService @Inject constructor(
                         previous = merged.state
                     }
                     meshReplica.projected(seeds(), mutations)
-                    changed = true
+                    if (others.isNotEmpty()) changed = true
                 }
                 metadata.put("initialized", true)
                 if (pendingBinding != null) {

@@ -55,6 +55,7 @@ public sealed partial class SyncFeature : IFeature
         app.Playlists.Changed += _ => Schedule();
         shell.Main.NavOrderChanged += Schedule;
         app.Lyrics.OffsetChanged += Schedule;
+        app.CoverArt.ArtistCoverEdited += Schedule;
         app.Settings.Changed += c => { if (c == "rules") Schedule(); };
         AnalysisFeature.Current.ResultsChanged += Schedule;
         app.SingingLanguages.Changed += Schedule;

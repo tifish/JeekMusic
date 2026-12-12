@@ -222,7 +222,7 @@ class MeshReplica(private val rows: GroupRows, private val now: () -> Long) {
         save(meta)
     }
 
-    fun pullPage(afterSeq: Long, limit: Int = PAGE_SIZE): JSONObject {
+    fun pullPage(afterSeq: Long, limit: Int = PAGE_SIZE, includeArtistCovers: Boolean = true): JSONObject {
         val meta = meta()
         check(afterSeq in 0..GroupSyncContract.MAX_INTEGER, "invalid_checkpoint")
         check(limit in 1..PAGE_SIZE, "batch_limit")
@@ -233,6 +233,7 @@ class MeshReplica(private val rows: GroupRows, private val now: () -> Long) {
         val hasMore = page.isNotEmpty() && rows.page(REGISTER_KIND, next, head, 1).isNotEmpty()
         val items = JSONArray()
         for (row in page) {
+            if (!includeArtistCovers && GroupUserData.isArtistCover(row.key)) continue
             items.put(JSONObject().put("seq", row.cursor).put("mutation", JSONObject(row.value)))
         }
         return JSONObject()

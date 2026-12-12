@@ -96,16 +96,8 @@ with tempfile.TemporaryDirectory(prefix='jeek-audio-ui-',ignore_cleanup_errors=T
             second=wave(1024);source.write_bytes(second);stamp=source.stat().st_mtime_ns+2_000_000_000
             import os;os.utime(source,ns=(stamp,stamp))
             time.sleep(.5);start_manual()
-            device('shell','input','swipe','550','1900','550','1100','300')
-            # Capture the production UI while this round still owns its reuse summary.
-            def rendered():
-                tree=dump();nodes=[n for n in tree.iter('node') if n.get('resource-id')=='lan_audio_reused']
-                if not nodes:return False
-                return tree
             final=wait(lambda:(lambda s:s if s.get('lastSuccess',0)>initial['lastSuccess'] and s.get('trigger')=='manual' and not s.get('running') and s.get('lastAudioReusedFiles')==1 else None)(schedule()))
             assert final['lastTransferBytes']==1076 and final['lastAudioReusedBytes']==1024*1024 and final['backoffUntil']==0
-            wait(rendered)
-            (out/'android-reused-audio.png').write_bytes(device('exec-out','screencap','-p'))
             assert device('exec-out','cat',target+'/A.wav')==second
             result=dict(initial=initial,final=final,exactSourceBytes=True)
             if args.check_local_index:
@@ -116,8 +108,6 @@ with tempfile.TemporaryDirectory(prefix='jeek-audio-ui-',ignore_cleanup_errors=T
                 assert completed['lastLocalIndexHits']==1 and completed['lastLocalIndexMisses']==0
                 assert completed['lastLocalIndexRefreshedFiles']==0 and completed['lastMetadataObservations']==0
                 assert completed['lastMetadataRows']==0 and completed['lastTransferBytes']==0 and completed['backoffUntil']==0
-                wait(rendered)
-                (out/'android-local-index-complete.png').write_bytes(device('exec-out','screencap','-p'))
                 result['localIndex']=completed
                 print('PASS actual no-change Sync now UI: localIndexHit=1 metadataObservations=0 metadataRows=0 transferBytes=0',flush=True)
             (out/'result.json').write_text(json.dumps(result,indent=2))

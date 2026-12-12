@@ -91,9 +91,9 @@ P0 阶段只增加了[多设备共享合同基础](../../docs/sync-group-contrac
 
 工具返回 queued 仅表示已接受，且不激活窗口；需要显示时单独调用 `show_window`。`get_diagnostics.externalFiles` 返回 `state`（idle/opening/loading/ready/failed）、`directory`、`trackCount`、`failedFiles`、`generation`、`policy="play-before-directory-read"`、`recursive=false`、`persisted=false`。`song_filter` 的 status 可分页读取完整临时列表，`get_track` / `play_tracks` / `edit_queue` 可使用其会话内 trackId，`get_status` 读实际播放状态。`loading` 时列表可能先显示显式打开的歌曲；目录读取失败保留播放和初始列表。连续打开以后一次为准；后台结果不会抢走用户已切换的浏览页面。临时来源编码为 `temporary-folder`，不在下次启动恢复；开发版和正式版提供同一工具、严格 Schema 和行为。工具目录现为 43 个。
 
-`ExternalFileOpenTests` 验证播放先于目录枚举、空曲库、同目录点播、不递归、不入库、多文件顺序、迟到结果、连续打开及 MCP 错误输入。真实客户端另以外部进程参数转发和实际列表双击、截图验收；Headless 验证不能代替该步骤。
+`ExternalFileOpenTests` 验证播放先于目录枚举、空曲库、同目录点播、不递归、不入库、多文件顺序、迟到结果、连续打开及 MCP 错误输入。
 
-`python desktop/tools/test-external-open.py --exe bin/JeekMusic.exe --report desktop/artifacts/<new-name> --ui` 使用独立数据目录、120 秒静音 WAV、播放器静音和关闭自动设备格式写入，验证真实启动参数、单实例转发、生产 MCP、同目录歌曲右键播放、切换浏览后 Ctrl+L 定位返回及重启后清除临时目录；通过 Windows UI Automation 和窗口输入操作实际客户端，并保存截图和 JSON 报告，不改用户曲库。该验证仍会打开共享音频输出。
+`python desktop/tools/test-external-open.py --exe bin/JeekMusic.exe --report desktop/artifacts/<new-name> --ui` 使用独立数据目录、120 秒静音 WAV、播放器静音和关闭自动设备格式写入，验证真实启动参数、单实例转发、生产 MCP、同目录歌曲右键播放、切换浏览后 Ctrl+L 定位返回及重启后清除临时目录；通过 Windows UI Automation 和窗口输入操作实际客户端，并保存 JSON 报告，不改用户曲库。该验证仍会打开共享音频输出。
 
 ## 启动、退出耗时诊断
 
@@ -141,8 +141,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File desktop/tools/test-lifecycle
 powershell -NoProfile -ExecutionPolicy Bypass -File desktop/tools/test-lifecycle.ps1 -ExitViaTray -Runs 1
 ```
 
-脚本使用独立数据目录、无配对设备的临时端口、真实后台窗口和 PrintWindow 截图，
-通过 WM_CLOSE 测量正常退出，证据写入 `desktop/artifacts/lifecycle/`。
+脚本使用独立数据目录、无配对设备的临时端口和真实后台窗口，
+通过 WM_CLOSE 或托盘菜单测量正常退出，记录写入 `desktop/artifacts/lifecycle/`。
 复制日常曲库和队列用于恢复验证，关闭在线获取、自动分析和歌词/封面嵌入；不修改日常设置。
 
 ## 双端文件同步冲突
@@ -356,7 +356,7 @@ English: `playback` with `action: "toggle"` shares the main/mini player's unmodi
 - `revision`：切源代次；`status` 为 `none`、`pending`、`committed`、`cancelled` 或 `empty`（无当前队列，未开始切源）。
 - `sourceAnchorIndex`：旧当前曲仅作为历史锚点的零基队列索引，无锚点为 -1；普通历史可由上一首访问，前向及循环不会选到此锚点。该索引随队列编辑调整并随队列持久化，旧配置缺省为 -1。
 
-这些读取不启动播放、解析待决来源、计算 Rows 或创建窗口。继续使用现有播放/队列工具，无新导航或 UI 专用工具，28 个工具及输入字段/范围保持兼容；参数说明同步描述共用业务行为。回归位于 `SourceSwitchTests` 和 `PlayQueueTests`，使用 fake 引擎/端点、内存数据库和真实 Headless 控件验证竞态及状态，不能代替解锁后的真实客户端操作与截图验收。
+这些读取不启动播放、解析待决来源、计算 Rows 或创建窗口。继续使用现有播放/队列工具，无新导航或 UI 专用工具，28 个工具及输入字段/范围保持兼容；参数说明同步描述共用业务行为。回归位于 `SourceSwitchTests` 和 `PlayQueueTests`，使用 fake 引擎/端点、内存数据库和真实 Headless 控件验证竞态、状态和操作结果。
 
 ### 播放时当前歌曲可见性
 
@@ -419,9 +419,9 @@ English: `playback` with `action: "toggle"` shares the main/mini player's unmodi
 
 English: The visible six-DIP navigation splitter resizes both ways. Expanding a folder can grow the pane once using the current font and only expanded visible branches, bounded by the window and song-area budget. Collapsing does not shrink it; manual resizing takes priority. Settings is in the main top-right toolbar. Clipped navigation names reveal in place immediately in the same pointer move using the original typography and row colour; fully visible names do not. The backdrop resolves the source's actual theme explicitly and composites its ancestor/row colours onto an opaque theme base, including a solid approximation for native Mica. A contrast guard changes only an unreadable foreground. The overlay is click-through, never takes focus or resizes the pane, and closes on input/layout/lifecycle changes. Navigation and all main-list song text columns share a borderless row-height continuation aligned to the actual painted row layer, with 32 DIP of opaque trailing clearance. The hovered cell selects the field, including smart-tag templates. Clearance is reserved during edge placement and horizontal reading. Song fills include the DataGrid background Rectangle and its effective opacity; original playback/focus outlines remain visible, with no new outline on the extension. Edge placement stays inside the client/monitor work area; exceptionally wide text reads horizontally at the original size without wrapping or growing the row height. `mainLayout.navigationOverflow` and `mainLayout.songOverflow` report existing state and last composited palette/contrast without names or side effects; additive fields `rightClearance=32`, `textViewportWidth` (overlay width minus clearance, zero when hidden), and `column` (active song-column Tag, null for navigation or when hidden) describe the separation and hovered field; `delayMs` is 0 and `pending` remains false for compatibility. The 24-tool catalog and empty diagnostics input schema remain compatible.
 
-`MainWindowLayoutTests` uses actual Headless mouse down/move/up, real window scaling at 100/125/150/200%, JSON round trips, memory library/fake audio, and Skia renders in light/dark themes. No decoder or endpoint write is used. Set `JEEKMUSIC_TEST_ARTIFACTS` to save the four rendered layout PNGs; the test substrate substitutes for Windows Mica only during Headless rendering.
+`MainWindowLayoutTests` uses Headless pointer input to test splitter drags, pane toggling, preference persistence and diagnostic lifetimes with an in-memory library and fake audio.
 
-`NavigationOverflowTests` adds actual Headless hover/click/double-click/right-click/wheel, clipped ancestor viewports and zero-width text, Chinese/nested folders and English playlists, short/long names, count opacity, selected/unselected rows, 100–200% render scaling, lifecycle cancellation, text/container refresh, scroll and resizing, exceptionally long reading, and Skia visual captures. `SongOverflowTests` additionally checks actual song/continuation fill pixels, row height/baseline, borderless surfaces, retained playback outline, short/fitting titles, column resize, recycling, click-through selection and keyboard/wheel cancellation at 100–200% scaling. Tests await the complete async dispatcher operation and use memory library/fake audio only; no native playback or MCP bridge is required. `JEEKMUSIC_TEST_ARTIFACTS` also saves the overflow captures.
+`NavigationOverflowTests` and `SongOverflowTests` cover hover, click-through selection, focus, scrolling, automatic reading and cancellation on input or recycled rows. The tests use production controls and inspect interaction results without comparing rendered frames.
 
 `get_diagnostics.artistList` 是兼容性新增，开发/正式版本同样提供。窗口未创建或已关闭时仅返回 `created: false`；查询不创建窗口或控件。窗口已创建后返回：
 

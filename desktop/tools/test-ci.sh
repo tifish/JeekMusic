@@ -5,7 +5,7 @@ set -euo pipefail
 
 ui_classes=(
   SmartTagTests PlayingVisibilityTests ResourceBatchTests SongOverflowTests
-  PlayingAppearanceTests MainWindowLayoutTests ArtistListTests
+  PlayingAppearanceTests MainWindowLayoutTests ArtistListTests FolderNavigationTests
 )
 include=''
 exclude=''

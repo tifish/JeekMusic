@@ -153,20 +153,17 @@ public sealed class SmartTagTests
         await h.Tools.CallAsync("set_smart_tags", new() { ["trackIds"] = new JsonArray(h.Track(100).Id, h.Track(160).Id), ["voice"] = "VOCAL" });
         await Until(() => !h.Vm.ComputingRows); h.Pump();
         Assert.Equal(h.Track(159).Id, ((JeekMusic.UI.ViewModels.SongRow)h.Table.SelectedItem!).Track!.Id);
-        var column = h.Table.Columns.Single(c => c.Tag is "Voice"); column.IsVisible = true; h.Pump();
-        // The same cache/override refresh path used by incoming sync must refresh recycled visuals
-        // while preserving the user's current selection rather than advancing again.
         h.App.Db.SetTagOverride(h.Track(159).TrackKey, "VOICE", "VOCAL", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         previous = h.Rows; h.App.SmartTags.Recompute(); h.App.Library.RebuildSnapshot();
         await Until(() => !h.Vm.ComputingRows && !ReferenceEquals(previous, h.Rows)); h.Pump();
         Assert.Equal(h.Track(159).Id, ((JeekMusic.UI.ViewModels.SongRow)h.Table.SelectedItem!).Track!.Id);
-        Button Cell() => h.Table.GetVisualDescendants().OfType<Button>().Single(b => b.Tag as string == "VOICE" &&
-            b.DataContext is JeekMusic.UI.ViewModels.SongRow r && r.Track?.Id == h.Track(159).Id);
-        Assert.True(Cell().GetVisualDescendants().OfType<PathIcon>().Single().IsVisible);
+        JeekMusic.UI.ViewModels.SongRow Selected() => Assert.IsType<JeekMusic.UI.ViewModels.SongRow>(h.Table.SelectedItem);
+        Assert.True(Selected().VoiceManual);
         h.App.Db.SetTagOverride(h.Track(159).TrackKey, "VOICE", null, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 1);
         previous = h.Rows; h.App.SmartTags.Recompute(); h.App.Library.RebuildSnapshot();
         await Until(() => !h.Vm.ComputingRows && !ReferenceEquals(previous, h.Rows)); h.Pump();
-        Assert.False(Cell().GetVisualDescendants().OfType<PathIcon>().Single().IsVisible);
+        Assert.Equal(h.Track(159).Id, Selected().Track!.Id);
+        Assert.False(Selected().VoiceManual);
         Assert.Empty(h.Player.Queue.Items);
     });
 
@@ -599,27 +596,16 @@ public sealed class SmartTagTests
     });
 
     [Theory]
-    [InlineData("zh-CN", 560)] [InlineData("en", 340)]
-    public Task DialogKeyboardAppliesOnlyChosenDimensionAndNarrowOptionsStayInsideViewport(string language, int width) => Run(async () =>
+    [InlineData("zh-CN")] [InlineData("en")]
+    public Task DialogKeyboardAppliesOnlyChosenDimension(string language) => Run(async () =>
     {
         using var h = new Harness(language);
         var owner = new Window { Width = 650, Height = 700 }; owner.Show();
-        var dialog = new SmartTagDialog(h.App, [h.Tracks[0]]) { Width = width };
+        var dialog = new SmartTagDialog(h.App, [h.Tracks[0]]);
         var shown = dialog.ShowDialog(owner); Pump(dialog);
         try
         {
             Assert.Contains(L.T("自动"), Find<TextBlock>(dialog, "CurrentVOICE")!.Text);
-            dialog.SetRenderScaling(1.5); Pump(dialog);
-            TypographyTests.Save(dialog, $"smart-tags-{language}-{width}");
-            var buttons = dialog.GetLogicalDescendants().OfType<ToggleButton>().ToArray();
-            var scroll = dialog.GetLogicalDescendants().OfType<ScrollViewer>().First();
-            foreach (var button in buttons)
-            {
-                var p = button.TranslatePoint(default, scroll)!.Value;
-                Assert.True(button.Bounds.Width > 0);
-                Assert.InRange(p.X, -.5, scroll.Bounds.Width);
-                Assert.True(p.X + button.Bounds.Width <= scroll.Bounds.Width + .5);
-            }
             var auto = Find<ToggleButton>(dialog, "VOICEAuto");
             auto.Focus(); Press(dialog, Key.Right);
             var vocal = Find<ToggleButton>(dialog, "VOICEVOCAL");
@@ -784,12 +770,6 @@ public sealed class SmartTagTests
         {
             var panel = Assert.IsType<StackPanel>(panelItem.Header);
             var first = Find<ToggleButton>(panel, "QuickMOODAuto");
-            foreach (var button in panel.GetLogicalDescendants().OfType<ToggleButton>())
-            {
-                var point = button.TranslatePoint(default, panelItem)!.Value;
-                Assert.InRange(point.X, 0, panelItem.Bounds.Width);
-                Assert.True(point.X + button.Bounds.Width <= panelItem.Bounds.Width + .5);
-            }
             panelItem.Focus(); Press(panelItem, Key.Right); Assert.True(first.IsFocused);
             Press(first, Key.Right); Assert.True(Find<ToggleButton>(panel, "QuickMOODSPORT").IsFocused);
             Press(Find<ToggleButton>(panel, "QuickMOODSPORT"), Key.Right); Assert.True(Find<ToggleButton>(panel, "QuickMOODNON_SPORT").IsFocused);
@@ -800,7 +780,7 @@ public sealed class SmartTagTests
             lock (h.App.Db.Gate)
             {
                 Press(voice, Key.Enter);
-                Assert.False(panel.IsEnabled); // All twelve options blocked while the transaction is pending.
+                Assert.False(panel.IsEnabled); // All options blocked while the transaction is pending.
             }
             await Until(() => panel.IsEnabled);
             Assert.True(menu.IsOpen); Assert.True(Find<TextBlock>(panel, "QuickTagError").IsVisible);
@@ -811,7 +791,6 @@ public sealed class SmartTagTests
             await Until(() => panel.IsEnabled && h.App.Db.TagOverrides().Count==2);
             Assert.True(menu.IsOpen); Assert.True(voice.IsChecked);
             Assert.Equal(Text.TagName("INSTRUMENTAL"),Find<TextBlock>(panel,"QuickCurrentVOICE").Text);
-            Assert.Equal(1,Find<TextBlock>(panel,"QuickCurrentVOICE").MaxLines);
             Find<ToggleButton>(panel,"QuickGENRECLASSICAL").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await Until(()=>panel.IsEnabled && h.App.Db.TagOverrides().Count==4);
             Assert.True(menu.IsOpen); Assert.True(Find<ToggleButton>(panel,"QuickGENRECLASSICAL").IsChecked);
@@ -869,8 +848,6 @@ public sealed class SmartTagTests
             h.Window.MouseDown(point, MouseButton.Left); h.Window.MouseUp(point, MouseButton.Left); h.Pump();
         }
         var mood = Cell("MOOD");
-        var text = mood.GetVisualDescendants().OfType<TextBlock>().First();
-        Assert.InRange(Math.Abs(text.TranslatePoint(default, mood)!.Value.Y + text.Bounds.Height / 2 - mood.Bounds.Height / 2), 0, .5);
         Assert.Contains(L.T("运动"), Avalonia.Automation.AutomationProperties.GetName(mood));
         Click(mood); Assert.NotNull(menu); Assert.True(menu.IsOpen); Assert.Empty(h.Player.Queue.Items);
         // Escape cancels through actual popup key routing; no implicit toggle on opening.

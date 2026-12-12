@@ -129,9 +129,8 @@ def main():
                     subprocess.run([str(a.exe.resolve()),'--show'],env=dict(os.environ,JEEKMUSIC_DATA=str(data.resolve())),check=True,timeout=15)
                     time.sleep(1)
                     ui=['powershell','-NoProfile','-File','desktop/tools/preference-ui.ps1','-AppProcess',str(pid)]
-                    subprocess.run(ui+['-Action','Dump','-Shot',str(a.ui/'desktop-notice.png')],check=True,capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=30)
-                    subprocess.run(ui+['-Action','Invoke','-Id','SyncConflictNotice','-Shot',str(a.ui/'desktop-conflicts.png')],check=True,text=True,timeout=30)
-                    subprocess.run(ui+['-Action','Invoke','-Name','Keep PC version','-Shot',str(a.ui/'desktop-choice.png')],check=True,text=True,timeout=30)
+                    subprocess.run(ui+['-Action','Invoke','-Id','SyncConflictNotice'],check=True,text=True,timeout=30)
+                    subprocess.run(ui+['-Action','Invoke','-Name','Keep PC version'],check=True,text=True,timeout=30)
                     wait(lambda:request('file_conflict',**args).get('choice')=='remote')
                 assert call(c,'lan_file_conflicts',action='choose',id=conflict_id,choice='remote')['waitingForPhone']
                 assert request('file_conflict',**args)['choice']=='remote'
@@ -146,7 +145,7 @@ def main():
                 if a.ui:
                     # Existing open window must update from a phone-side clear without manual refresh.
                     time.sleep(.5)
-                    dump=subprocess.run(ui+['-Action','Dump','-Shot',str(a.ui/'desktop-cleared.png')],check=True,capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=30).stdout
+                    dump=subprocess.run(ui+['-Action','Dump'],check=True,capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=30).stdout
                     assert 'No sync conflicts' in dump, dump
                     assert not call(c,'lan_file_conflicts',action='list')['rows']
                 print('PASS real TLS conflict report, desktop MCP comparison/choice, phone retrieval, concurrent choice rejection and convergence',flush=True)

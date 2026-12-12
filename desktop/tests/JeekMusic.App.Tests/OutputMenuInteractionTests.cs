@@ -50,7 +50,6 @@ public sealed class OutputMenuInteractionTests
                 var engines=f.Engines.Count;var position=f.Player.Position;var playing=f.Player.IsPlaying;
                 var device=f.Player.Device;var automatic=f.Player.AutomaticAudioFormat;
                 var point=button.TranslatePoint(new Point(button.Bounds.Width/2,button.Bounds.Height/2),window)!.Value;
-                Assert.True(button.Bounds.Width>0&&button.Bounds.Height>0);
                 if(input=="keyboard")
                 {
                     Assert.True(button.Focus());

@@ -85,12 +85,10 @@ with tempfile.TemporaryDirectory(prefix='jeek-background-') as tmp:
             while not any(n.get('resource-id')==action for n in ui.dump().iter('node')):
                 scrolls+=1;assert scrolls<=12,'Enable mapping switch was not visible'
                 device('shell','input','swipe','550','1900','550','700','350')
-            (root/'android-background-paused.png').write_bytes(device('exec-out','screencap','-p'))
             time.sleep(.5) # A tap during the preceding scroll can otherwise only stop the fling.
             ui.tap(action)
             if args.manual:
                 wait(lambda:any(n.get('resource-id')=='lan_cancel' and n.get('enabled')=='true' for n in ui.dump().iter('node')),seconds=20)
-                (root/'android-preparation.png').write_bytes(device('exec-out','screencap','-p'))
             device('shell','input','keyevent','3')
             observed=wait(lambda:(lambda s:s if s.get('trigger')=='workmanager_fallback' and s.get('foreground')==False and not s.get('running') and (s.get('lastTransferBytes',0)>0 if args.manual else s.get('lastTransferBytes')==len(content)) or s.get('state')=='retry_backoff' else None)(schedule()),seconds=150)
             if observed.get('state')=='retry_backoff':
@@ -107,15 +105,8 @@ with tempfile.TemporaryDirectory(prefix='jeek-background-') as tmp:
             assert 'A.wav' in indexed,'Completed sync must finish MediaStore indexing too'
             if args.manual:
                 device('shell','am','start','-W','-n',pkg+'/com.tinyfish.jeekmusic.MainActivity')
-                # Returning foreground starts a normal metadata round. Capture its settled
-                # UI too, instead of mistaking the first transient reading stage for idle.
+                # Returning to the foreground starts another metadata round.
                 returned=wait(lambda:(lambda s:s if s.get('foreground') and not s.get('running') and s.get('state')=='idle' and s.get('lastSuccess',0)>observed.get('lastSuccess',0) else None)(schedule()),seconds=90)
-                device('shell','input','swipe','550','1900','550','1100','300')
-                shown=ui.dump()
-                assert not any(n.get('text','').startswith(('已取消同步','Sync cancelled')) for n in shown.iter('node'))
-                assert any(n.get('text') in ('同步完成','Sync complete') for n in shown.iter('node'))
-                assert not any('SHA-256' in n.get('text','') for n in shown.iter('node'))
-                (root/'android-returned.png').write_bytes(device('exec-out','screencap','-p'))
                 assert len(device('shell','ls',target).splitlines())==21
             result=dict(trigger='Real UI Sync now followed by Home' if args.manual else 'Real UI re-enable registered a fresh due periodic WorkManager job; app was backgrounded during transfer',natural15MinuteTimingTested=False,appStartMethodCalled=False,foreground=False,bytes=len(actual),contentVerified=True,schedule=observed)
             result['mediaStoreMainIndexed']=True

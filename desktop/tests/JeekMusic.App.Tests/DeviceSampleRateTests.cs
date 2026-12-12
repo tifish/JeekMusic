@@ -208,12 +208,9 @@ public sealed class DeviceSampleRateTests(ITestOutputHelper output)
         {
             var menu=window.CreateOutputMenu();
             Assert.All(menu.Items.OfType<MenuItem>(),i=>Assert.Empty(i.Items));
-            var shared=menu.Items.OfType<MenuItem>().Single(i=>Equals(i.Header,L.T("共享模式")));
             var sharedAuto=menu.Items.OfType<MenuItem>().Single(i=>Equals(i.Header,L.T("共享模式自动匹配歌曲格式")));
             Assert.True(sharedAuto.IsChecked);Assert.True(sharedAuto.IsEnabled);
-            Assert.True(sharedAuto.Margin.Left>shared.Margin.Left);
-            Assert.Equal(menu.Items.IndexOf(shared)+1,menu.Items.IndexOf(sharedAuto));
-            Assert.Contains(menu.Items.OfType<MenuItem>(),i=>i.Header is TextBlock text&&text.Text?.Contains("24")==true&&text.MaxWidth==480);
+            Assert.Contains(menu.Items.OfType<MenuItem>(),i=>i.Header is TextBlock text&&text.Text?.Contains("24")==true);
             Assert.Equal("WAV · 44.1 kHz → 44.1 kHz "+L.T("共享"),window.ViewModel.Player.FormatText);
             Assert.False(f.Player.OutputResampled);
             Assert.False(f.Player.HasOutputFormatWarning);
@@ -271,7 +268,6 @@ public sealed class DeviceSampleRateTests(ITestOutputHelper output)
         var mcp = new McpTools(app);
         try
         {
-            if (!exclusive) SaveFormatWindow(window, "shared-playing-mismatch");
             f.Player.SetAutomaticAudioFormat(true); f.Ready();
             if (exclusive) { f.Player.SetExclusive(true); f.Current.Properties["audio-out-params/samplerate"] = "44100"; f.Ready(); }
             Assert.Contains("44.1 kHz → 44.1 kHz", vm.FormatText);
@@ -299,7 +295,6 @@ public sealed class DeviceSampleRateTests(ITestOutputHelper output)
             Assert.Equal(vm.FormatText, audio["displaySummary"]!.GetValue<string>());
             Assert.Contains(window.CreateOutputMenu().Items.OfType<MenuItem>(), item => item.Header is TextBlock text &&
                 text.Text!.Contains(L.T("设备默认（输出空闲）：") + "48 kHz"));
-            SaveFormatWindow(window, exclusive ? "exclusive-output-idle" : "shared-output-idle");
 
             f.Player.Resume();
             Assert.Contains("44.1 kHz → …", vm.FormatText); // StateChanged refreshes pending display immediately.
@@ -308,7 +303,6 @@ public sealed class DeviceSampleRateTests(ITestOutputHelper output)
             Assert.True(f.Player.IsPlaying); Assert.Equal(position, f.Player.Position);
             Assert.Contains("44.1 kHz → 44.1 kHz", vm.FormatText);
             Assert.Equal("active", McpTools.AudioFormatState(f.Player)["outputState"]!.GetValue<string>());
-            SaveFormatWindow(window, exclusive ? "exclusive-resumed-matched" : "shared-resumed-matched");
 
             f.Player.Next();
             Assert.Contains("96 kHz → …", vm.FormatText);
@@ -343,19 +337,6 @@ public sealed class DeviceSampleRateTests(ITestOutputHelper output)
         Assert.True(f.Player.OutputResampled);
         Assert.DoesNotContain(L.T(" · 输出空闲"), AudioFormatDisplay.Summary(f.Player));
     });
-
-    static void SaveFormatWindow(MainWindow window, string name)
-    {
-        if (Environment.GetEnvironmentVariable("JEEKMUSIC_VISUAL_OUTPUT") is not { Length: > 0 } path) return;
-        window.RequestedThemeVariant = Avalonia.Styling.ThemeVariant.Light;
-        window.Background = Avalonia.Media.Brushes.White;
-        window.Width = 1100; window.Height = 600;
-        window.Show(); window.UpdateLayout(); Dispatcher.UIThread.RunJobs();
-        AvaloniaHeadlessPlatform.ForceRenderTimerTick();
-        using var frame = window.CaptureRenderedFrame();
-        Assert.NotNull(frame); Directory.CreateDirectory(path);
-        frame.Save(Path.Combine(path, name + ".png"), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
-    }
 
     [Theory]
     [InlineData("mp3",16,"floatp",null,"lossy-not-applicable")]

@@ -82,9 +82,9 @@ def main():
             remote,=call(member,"sync_collections",action="roots",peerId=peer)["roots"]
             with contextlib.closing(sqlite3.connect(data[1]/"library.db")) as db:folder=db.execute("select id from library_folder").fetchone()[0]
             if args.windows_ui:
-                settings(1);reveal(1,"Invoke",Id="replica-bind",Shot=args.evidence/"windows-replica-bound.png")
+                settings(1);reveal(1,"Invoke",Id="replica-bind")
                 mapping=call(member,"sync_status")["mappings"][0]["mappingId"]
-                reveal(1,"Focus",Name="Start this library sync",Type="Button",Shot=args.evidence/"windows-replica-bound.png")
+                reveal(1,"Focus",Name="Start this library sync",Type="Button")
             else:mapping=call(member,"sync_collections",action="bind",peerId=peer,rootId=remote["rootId"],folderId=folder)["mappings"][0]["mappingId"]
             def metadata_round():
                 call(member,"sync_mesh",action="sync",peerId=peer)
@@ -174,12 +174,12 @@ def main():
             issue=issues[0]
             if args.windows_ui:
                 reveal(1,"Invoke",Name="Sync this library now",Type="Button");time.sleep(1)
-                reveal(1,"Focus",Name="Keep this version: this PC",Type="Button",Shot=args.evidence/"windows-replica-conflict.png")
-                reveal(1,"Focus",Name="Keep this version："+paired["name"],Type="Button",Shot=args.evidence/"windows-replica-conflict-choices.png")
+                reveal(1,"Focus",Name="Keep this version: this PC",Type="Button")
+                reveal(1,"Focus",Name="Keep this version："+paired["name"],Type="Button")
                 reveal(1,"Invoke",Name="Keep this version: this PC",Type="Button");time.sleep(1)
             else:call(member,"sync_conflicts",action="choose",mappingId=mapping,id=issue["id"],replicaId=issue["localReplicaId"],version=issue["localVersion"])
             sync("");assert (roots[0]/"from-main.lrc").read_text()=="BBBBBBBB"
-            if args.windows_ui:reveal(1,"Invoke",Name="Pause this library sync",Type="Button",Shot=args.evidence/"windows-replica-paused.png")
+            if args.windows_ui:reveal(1,"Invoke",Name="Pause this library sync",Type="Button")
             else:call(member,"sync_control",action="pause",mappingId=mapping)
             write(0,"paused.lrc","paused",initial);sync();assert not (roots[1]/"paused.lrc").exists()
             call(member,"sync_control",action="resume",mappingId=mapping);sync("");assert (roots[1]/"paused.lrc").read_text()=="paused"

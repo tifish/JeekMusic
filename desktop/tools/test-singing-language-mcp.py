@@ -106,11 +106,10 @@ def main():
             if args.ui:
                 call("show_window")
                 ui_log = []
-                def ui(action, name=None, shot=None, **extra):
+                def ui(action, name=None, **extra):
                     command = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                         str(Path(__file__).with_name("preference-ui.ps1")), "-AppProcess", str(player), "-Action", action]
                     if name: command += ["-Name", name]
-                    if shot: command += ["-Shot", str(args.report.parent / (shot + ".png"))]
                     for key, value in extra.items(): command += ["-" + key, str(value)]
                     result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
                     ui_log.append(dict(action=action, name=name, stdout=result.stdout, stderr=result.stderr, exitCode=result.returncode))
@@ -120,26 +119,24 @@ def main():
                 label = dict(CHINESE="Chinese", NON_CHINESE="Non-Chinese", ENGLISH="English", NON_ENGLISH="Non-English") if args.language == "en" else dict(CHINESE="中文", NON_CHINESE="非中文", ENGLISH="英文", NON_ENGLISH="非英文")
                 def menu(): ui("Invoke", Id="FilterButton", Type="Button")
                 menu()
-                dump = ui("Dump", shot="menu-all-options")
+                dump = ui("Dump")
                 for text in label.values(): assert text in dump, dump
-                ui("Click", "    " + label["CHINESE"], shot="chinese-selected", Type="MenuItem"); view([1, 3, 8])
-                menu(); ui("Click", "    " + label["ENGLISH"], shot="mixed-title", Type="MenuItem"); view([3])
-                menu(); ui("Dump", shot="menu-selected-pairs"); ui("Key", Key=27)
-                menu(); ui("Click", "    " + label["NON_CHINESE"], shot="non-chinese-english", Type="MenuItem"); view([2])
-                menu(); ui("Click", "    " + label["NON_ENGLISH"], shot="neither-language", Type="MenuItem"); view([4])
+                ui("Click", "    " + label["CHINESE"], Type="MenuItem"); view([1, 3, 8])
+                menu(); ui("Click", "    " + label["ENGLISH"], Type="MenuItem"); view([3])
+                menu(); ui("Key", Key=27)
+                menu(); ui("Click", "    " + label["NON_CHINESE"], Type="MenuItem"); view([2])
+                menu(); ui("Click", "    " + label["NON_ENGLISH"], Type="MenuItem"); view([4])
                 menu(); ui("Click", "    " + label["NON_ENGLISH"], Type="MenuItem"); view([2, 4])
-                menu(); ui("Click", "Clear filters" if args.language == "en" else "清除筛选", shot="cleared", Type="MenuItem"); view(all_ids)
+                menu(); ui("Click", "Clear filters" if args.language == "en" else "清除筛选", Type="MenuItem"); view(all_ids)
                 # Correct a deliberately misleading English title through the real context submenu.
                 ui("Right", "Hello", Type="Text")
                 ui("Expand", Id="SingingLanguageMenu", Type="MenuItem")
-                ui("Dump", shot="vocal-language-correction")
                 ui("Click", Id="SingingLanguageCHINESE_ENGLISH", Type="MenuItem")
                 status = call("singing_language", action="status", trackIds=[1])
                 assert set(status["tracks"]["items"][0]["language"]["languages"]) == {"zh", "en"}
                 call("singing_language", action="set", trackIds=[1], value="CHINESE")
                 # Exercise the first-download confirmation and cancel through the native UI.
                 menu(); ui("Click", Id="AnalyzeSingingLanguages", Type="MenuItem")
-                ui("Dump", shot="local-model-confirmation")
                 ui("Click", "Cancel" if args.language == "en" else "取消", Type="Button")
                 assert call("singing_language", action="status", limit=1)["state"] == "idle"
                 report["downloadDialogCancelled"] = True

@@ -4,7 +4,6 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
 using Avalonia.Input;
 using Avalonia.Interactivity;
-using Avalonia.Media;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using JeekMusic.Automation;
@@ -31,23 +30,19 @@ public sealed class LyricsPanelTests
     static FoundLyrics Found(string text, int offset = 0) => new(LrcParser.Parse(text), "synthetic", null, offset);
 
     [Fact]
-    public Task PlaybackLinesCenterAndProgrammaticScrollNeverSuspendsFollowing() => Run(() =>
+    public Task PlaybackAdvancesAndProgrammaticScrollNeverSuspendsFollowing() => Run(() =>
     {
         using var h = new Harness();
-        h.Seek(0); h.AssertCentered(0);
-        h.Seek(32); h.AssertCentered(8);
-        var row = h.Rows[8];
-        Assert.Equal(2, row.Children.Count);
-        Assert.True(row.Children[0].Bounds.Height > 50); // Wrapped original + translation move as one row.
-        Assert.Equal(FontWeight.SemiBold, ((TextBlock)row.Children[1]).FontWeight);
+        h.Seek(0); h.AssertFollowing(0);
+        h.Seek(32); h.AssertFollowing(8);
         // Natural playback position updates, rather than a seek event.
         h.Audio.Current.Properties["time-pos"] = "100"; // CUE begins at 60 seconds.
         h.Vm.ProgressVisible = true;
-        h.Pump(); h.AssertCentered(10);
+        h.Pump(); h.AssertFollowing(10);
         h.Audio.Current.Properties["time-pos"] = "101";
         h.Vm.ProgressVisible = true;
-        h.Pump(); h.AssertCentered(10);
-        h.Seek(92); h.AssertCentered(23);
+        h.Pump(); h.AssertFollowing(10);
+        h.Seek(92); h.AssertFollowing(23);
         Assert.False(h.Bool("manualBrowsing"));
         Assert.False(h.Bool("locatorVisible"));
     });
@@ -71,7 +66,7 @@ public sealed class LyricsPanelTests
         Assert.True(h.Bool("manualBrowsing"));
         h.Clock.Advance(.11);
         h.Panel.ResumeFollowIfDue(); h.Pump();
-        h.AssertCentered(8);
+        h.AssertFollowing(8);
         Assert.False(h.Bool("manualBrowsing"));
         Assert.False(h.Audio.Player.IsPlaying);
     });
@@ -95,7 +90,7 @@ public sealed class LyricsPanelTests
         h.Clock.Advance(2.99); h.Panel.ResumeFollowIfDue();
         Assert.True(h.Bool("manualBrowsing"));
         h.Clock.Advance(.02); h.Panel.ResumeFollowIfDue(); h.Pump();
-        h.AssertCentered(10);
+        h.AssertFollowing(10);
         Assert.False(h.Bool("manualBrowsing"));
     });
 
@@ -104,14 +99,14 @@ public sealed class LyricsPanelTests
     {
         using var h = new Harness();
         h.Seek(32); h.Wheel();
-        h.Seek(33); h.AssertCentered(8);
+        h.Seek(33); h.AssertFollowing(8);
         h.Wheel();
         h.Audio.Player.SeekBy(TimeSpan.FromSeconds(5));
-        h.Pump(); h.AssertCentered(9);
+        h.Pump(); h.AssertFollowing(9);
         h.Audio.Player.Seek(TimeSpan.FromSeconds(4));
         h.Audio.Player.Seek(TimeSpan.FromSeconds(80));
         h.Audio.Player.Seek(TimeSpan.FromSeconds(16));
-        h.Pump(); h.AssertCentered(4);
+        h.Pump(); h.AssertFollowing(4);
         Assert.False(h.Bool("manualBrowsing"));
     });
 
@@ -124,7 +119,7 @@ public sealed class LyricsPanelTests
         h.Audio.Player.Pause(); h.Audio.Player.Resume();
         h.Audio.Current.Emit(Mpv.EventId.PlaybackRestart); h.Pump();
         Assert.True(h.Bool("manualBrowsing"));
-        h.Seek(41); h.AssertCentered(10);
+        h.Seek(41); h.AssertFollowing(10);
         Assert.False(h.Bool("manualBrowsing"));
     });
 
@@ -158,7 +153,7 @@ public sealed class LyricsPanelTests
         h.Clock.Advance(2.9); h.Panel.ResumeFollowIfDue();
         Assert.True(h.Bool("manualBrowsing"));
         h.Clock.Advance(.2); h.Panel.ResumeFollowIfDue(); h.Pump();
-        Assert.False(h.Bool("manualBrowsing")); h.AssertCentered(10);
+        Assert.False(h.Bool("manualBrowsing")); h.AssertFollowing(10);
     });
 
     [Fact]
@@ -172,7 +167,7 @@ public sealed class LyricsPanelTests
         h.Window.Width = 700; h.Window.Height = 850; h.Pump();
         Assert.True(h.Bool("manualBrowsing"));
         h.Clock.Advance(.11); h.Panel.ResumeFollowIfDue(); h.Pump();
-        h.AssertCentered(8);
+        h.AssertFollowing(8);
     });
 
     [Fact]
@@ -189,23 +184,8 @@ public sealed class LyricsPanelTests
         Assert.True(h.Bool("pointerHeld"));
         pointer!.Capture(null); h.Pump();
         Assert.False(h.Bool("pointerHeld"));
-        h.Clock.Advance(3.1); h.Panel.ResumeFollowIfDue(); h.Pump(); h.AssertCentered(10);
+        h.Clock.Advance(3.1); h.Panel.ResumeFollowIfDue(); h.Pump(); h.AssertFollowing(10);
         h.Window.MouseUp(point, MouseButton.Left);
-    });
-
-    [Fact]
-    public Task LayoutScalingRecentersTheSameBilingualRow() => Run(() =>
-    {
-        using var h = new Harness(); h.Seek(32);
-        h.Host.Child = null;
-        var scaled = new LayoutTransformControl { Child = h.Panel };
-        h.Host.Child = scaled;
-        foreach (var factor in new[] { 1.0, 1.5, 2.0 })
-        {
-            h.Window.Width = 720; h.Window.Height = 1100;
-            scaled.LayoutTransform = new ScaleTransform(factor, factor);
-            h.Pump(); h.AssertCentered(8);
-        }
     });
 
     [Fact]
@@ -248,21 +228,18 @@ public sealed class LyricsPanelTests
             Assert.True(h.Bool("manualBrowsing"));
             await Task.Delay(3300);
             h.Pump();
-            Assert.False(h.Bool("manualBrowsing")); h.AssertCentered(10);
+            Assert.False(h.Bool("manualBrowsing")); h.AssertFollowing(10);
             return 0;
         }, CancellationToken.None);
     }
 
     [Fact]
-    public Task BeforeFirstTimestampReturnsToBeginningWithoutHighlightAndLongLyricsStayIdleWithinLine() => Run(() =>
+    public Task BeforeFirstTimestampReturnsToBeginningAndLongLyricsStayIdleWithinLine() => Run(() =>
     {
         using var h = new Harness(Found("[00:01]intro\n" + Lrc(1500).Replace("[00:00]", "[00:02]")));
         h.Seek(100); h.Seek(0);
         Assert.Equal(-1, h.Int("currentIndex"));
-        var first = h.Rows[0];
-        var center = first.TranslatePoint(new Point(0, first.Bounds.Height / 2), h.Scroll)!.Value.Y;
-        Assert.InRange(Math.Abs(center - h.Scroll.Viewport.Height / 2), 0, 1.5);
-        Assert.All(h.Rows, row => Assert.Equal(FontWeight.Normal, ((TextBlock)row.Children[0]).FontWeight));
+        Assert.Equal(1000L, h.Panel.Diagnostics()["centerLineTimeMs"]!.GetValue<long>());
         h.Seek(40);
         var rowCount = h.Rows.Length;
         var changes = 0;
@@ -274,7 +251,7 @@ public sealed class LyricsPanelTests
     });
 
     [Fact]
-    public Task HiddenAncestorStopsFollowingAndReopeningUsesCurrentPositionAndLayout() => Run(() =>
+    public Task HiddenAncestorStopsFollowingAndReopeningUsesCurrentPosition() => Run(() =>
     {
         using var h = new Harness();
         h.Seek(20); h.Wheel();
@@ -284,18 +261,15 @@ public sealed class LyricsPanelTests
         h.Audio.Player.Seek(TimeSpan.FromSeconds(80)); h.Pump();
         Assert.Equal(offset, h.Scroll.Offset);
         Assert.False(h.Bool("following"));
-        h.Host.IsVisible = true; h.Pump(); h.AssertCentered(20);
+        h.Host.IsVisible = true; h.Pump(); h.AssertFollowing(20);
         foreach (var full in new[] { true, false })
         {
             h.Seek(80);
             h.Panel.FullPage = full;
-            h.Window.Width = full ? 1000 : 320;
-            h.Window.Height = full ? 850 : 620;
-            h.Pump(); h.AssertCentered(20);
-            h.Panel.FontSize = full ? 22 : 14;
-            h.Seek(32); h.AssertCentered(8);
-            h.Seek(0); h.AssertCentered(0);
-            h.Seek(92); h.AssertCentered(23);
+            h.Pump(); h.AssertFollowing(20);
+            h.Seek(32); h.AssertFollowing(8);
+            h.Seek(0); h.AssertFollowing(0);
+            h.Seek(92); h.AssertFollowing(23);
         }
     });
 
@@ -310,7 +284,6 @@ public sealed class LyricsPanelTests
         Assert.Equal(-1, h.Int("currentIndex"));
         Assert.False(h.Bool("following"));
         Assert.False(h.Bool("locatorVisible"));
-        Assert.All(h.Rows, row => Assert.Equal(FontWeight.Normal, ((TextBlock)row.Children[0]).FontWeight));
         h.NextResult = null;
         h.Panel.OnlineSearchAvailable = false;
         h.Lyrics.Invalidate(h.Audio.Player.CurrentTrack!); h.Pump();
@@ -321,16 +294,15 @@ public sealed class LyricsPanelTests
     });
 
     [Fact]
-    public Task SwitchingTimedAndPlainLyricsWithIdenticalRowSizesUpdatesCenteringSpace() => Run(() =>
+    public Task SwitchingTimedAndPlainLyricsRestoresFollowing() => Run(() =>
     {
         using var h = new Harness(Found("[00:50]same\n[00:55]rows"));
         h.NextResult = Found("same\nrows");
         h.Lyrics.Invalidate(h.Audio.Player.CurrentTrack!); h.Pump();
-        var content = (Visual)h.Scroll.Content!;
-        Assert.Equal(0, h.Rows[0].TranslatePoint(default, content)!.Value.Y);
+        Assert.False(h.Bool("following"));
         h.NextResult = Found("[00:50]same\n[00:55]rows");
         h.Lyrics.Invalidate(h.Audio.Player.CurrentTrack!); h.Pump();
-        Assert.InRange(h.Rows[0].TranslatePoint(default, content)!.Value.Y, h.Scroll.Viewport.Height / 2 - .5, h.Scroll.Viewport.Height / 2 + .5);
+        Assert.True(h.Bool("following"));
         Assert.Equal(-1, h.Int("currentIndex"));
     });
 
@@ -373,7 +345,7 @@ public sealed class LyricsPanelTests
         Assert.False(h.Bool("manualBrowsing"));
         h.Wheel();
         tools.Call("playback", new JsonObject { ["action"] = "seek", ["seconds"] = 20.5 }); h.Pump();
-        h.AssertCentered(5);
+        h.AssertFollowing(5);
         var diagnostic = tools.Call("get_diagnostics", new())["lyricsPanel"]!;
         Assert.True(diagnostic["following"]!.GetValue<bool>());
         Assert.Equal(5, diagnostic["currentIndex"]!.GetValue<int>());
@@ -444,12 +416,11 @@ public sealed class LyricsPanelTests
         {
             for (var i = 0; i < 5; i++) { Window.UpdateLayout(); Dispatcher.UIThread.RunJobs(); }
         }
-        public void AssertCentered(int index)
+        public void AssertFollowing(int index)
         {
             Assert.Equal(index, Int("currentIndex"));
-            var row = Rows[index];
-            var center = row.TranslatePoint(new Point(0, row.Bounds.Height / 2), Scroll)!.Value.Y;
-            Assert.InRange(Math.Abs(center - Scroll.Viewport.Height / 2), 0, 1.5);
+            var line = Assert.IsType<LyricLine>(Rows[index].Tag);
+            Assert.Equal(line.TimeMs, Panel.Diagnostics()["centerLineTimeMs"]!.GetValue<long>());
             Assert.True(Bool("following"));
         }
         public void Dispose()

@@ -10,7 +10,6 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $Evidence = [IO.Path]::GetFullPath($Evidence)
 New-Item -ItemType Directory -Force $Evidence | Out-Null
-Add-Type -AssemblyName System.Drawing
 Add-Type @'
 using System; using System.Runtime.InteropServices;
 public static class LifecycleWindow {
@@ -23,14 +22,9 @@ public static class LifecycleWindow {
  public static IntPtr[] TrayWindows(uint pid) { var result=new System.Collections.Generic.List<IntPtr>();EnumWindows((h,l)=> {uint p;GetWindowThreadProcessId(h,out p);if(p==pid&&!IsWindowVisible(h))result.Add(h);return true;},IntPtr.Zero);IntPtr next=IntPtr.Zero;while((next=FindWindowEx(new IntPtr(-3),next,null,null))!=IntPtr.Zero){uint p;GetWindowThreadProcessId(next,out p);if(p==pid)result.Add(next);}return result.ToArray(); }
  public static IntPtr[] Windows(uint pid) { var windows=new System.Collections.Generic.List<IntPtr>();EnumWindows((h,l)=>{uint p;GetWindowThreadProcessId(h,out p);if(p==pid&&IsWindowVisible(h))windows.Add(h);return true;},IntPtr.Zero);return windows.ToArray(); }
  public static IntPtr Find(uint pid) { IntPtr result=IntPtr.Zero; EnumWindows((h,l)=> { uint p; GetWindowThreadProcessId(h,out p); if(p==pid && IsWindowVisible(h)) { result=h; return false; } return true; },IntPtr.Zero); return result; }
- [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L,T,R,B; }
- [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
- [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint f);
  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);
- [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 }
 '@
-[LifecycleWindow]::SetProcessDPIAware() | Out-Null
 $results = @()
 if ($ExitViaTray) { Add-Type -AssemblyName UIAutomationClient; Add-Type -AssemblyName UIAutomationTypes }
 function Rpc($bridge, $request) {
@@ -66,14 +60,6 @@ for ($run = 1; $run -le $Runs; $run++) {
         do { Start-Sleep -Milliseconds 20; $window = [LifecycleWindow]::Find($process.Id) } while ($window -eq [IntPtr]::Zero -and -not $process.HasExited -and $watch.Elapsed.TotalSeconds -lt 40)
         if ($process.HasExited -or $window -eq [IntPtr]::Zero) { throw 'Client did not open a window' }
         $windowMs = $watch.ElapsedMilliseconds
-        $firstRect=New-Object LifecycleWindow+RECT
-        [LifecycleWindow]::GetWindowRect($window,[ref]$firstRect) | Out-Null
-        $firstImage=New-Object Drawing.Bitmap ($firstRect.R-$firstRect.L),($firstRect.B-$firstRect.T)
-        $firstGraphics=[Drawing.Graphics]::FromImage($firstImage); $firstDc=$firstGraphics.GetHdc()
-        try { if(-not [LifecycleWindow]::PrintWindow($window,$firstDc,2)){throw 'First window capture failed'} }
-        finally { $firstGraphics.ReleaseHdc($firstDc); $firstGraphics.Dispose() }
-        $firstFrameCaptureMs=$watch.ElapsedMilliseconds
-        $firstImage.Save("$Evidence\run-$run-first-window.png"); $firstImage.Dispose()
         $bridgeStart = New-Object Diagnostics.ProcessStartInfo ([IO.Path]::GetFullPath($Exe))
         $bridgeStart.UseShellExecute=$false; $bridgeStart.CreateNoWindow=$true; $bridgeStart.Arguments='--mcp'
         $bridgeStart.RedirectStandardInput=$true; $bridgeStart.RedirectStandardOutput=$true; $bridgeStart.RedirectStandardError=$true
@@ -93,7 +79,7 @@ for ($run = 1; $run -le $Runs; $run++) {
             $pending = Rpc $bridge @{jsonrpc='2.0';id=3;method='tools/call';params=@{name='lan_sync_status';arguments=@{}}}
         }
         $pending.structuredContent | ConvertTo-Json -Depth 30 | Set-Content -Encoding UTF8 "$Evidence\run-$run-lan-pending.json"
-        # Wait for MCP and automatic LAN startup to settle, then capture the real window.
+        # Wait for automatic LAN startup and verify firewall readiness.
         if ($SettleSeconds -gt 0) {
             Start-Sleep -Seconds $SettleSeconds
             $ready = Rpc $bridge @{jsonrpc='2.0';id=4;method='tools/call';params=@{name='lan_sync_status';arguments=@{}}}
@@ -105,13 +91,6 @@ for ($run = 1; $run -le $Runs; $run++) {
             $ready.structuredContent | ConvertTo-Json -Depth 30 | Set-Content -Encoding UTF8 "$Evidence\run-$run-lan-ready.json"
             if (-not $ready.structuredContent.enabled -or $ready.structuredContent.firewall.state -ne 'configured') { throw 'LAN did not become ready after firewall verification' }
         }
-        $rect = New-Object LifecycleWindow+RECT
-        [LifecycleWindow]::GetWindowRect($window,[ref]$rect) | Out-Null
-        $bitmap = New-Object Drawing.Bitmap ($rect.R-$rect.L),($rect.B-$rect.T)
-        $graphics = [Drawing.Graphics]::FromImage($bitmap); $dc=$graphics.GetHdc()
-        try { if (-not [LifecycleWindow]::PrintWindow($window,$dc,2)) { throw 'PrintWindow failed' } }
-        finally { $graphics.ReleaseHdc($dc); $graphics.Dispose() }
-        $bitmap.Save("$Evidence\run-$run.png"); $bitmap.Dispose()
         $helper = $null
         if ($SettleSeconds -gt 0 -and $ready.structuredContent.firewall.helper.processId -gt 0) {
             $helper = Get-Process -Id $ready.structuredContent.firewall.helper.processId
@@ -145,28 +124,18 @@ for ($run = 1; $run -le $Runs; $run++) {
                 $dump | Set-Content -Encoding UTF8 "$Evidence\menu-not-found.txt"
                 throw 'Exit item not found in the real tray menu'
             }
-            $menuRect=New-Object LifecycleWindow+RECT
-            [LifecycleWindow]::GetWindowRect($menuWindow,[ref]$menuRect) | Out-Null
-            $menuImage=New-Object Drawing.Bitmap ($menuRect.R-$menuRect.L),($menuRect.B-$menuRect.T)
-            $menuGraphics=[Drawing.Graphics]::FromImage($menuImage); $menuDc=$menuGraphics.GetHdc()
-            try { [LifecycleWindow]::PrintWindow($menuWindow,$menuDc,2) | Out-Null } finally { $menuGraphics.ReleaseHdc($menuDc); $menuGraphics.Dispose() }
-            $menuImage.Save("$Evidence\run-$run-menu-open.png"); $menuImage.Dispose()
             $watch.Restart()
             $exitItem.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
             while ([LifecycleWindow]::IsWindowVisible($menuWindow) -and $watch.ElapsedMilliseconds -lt 5000) { Start-Sleep -Milliseconds 2 }
             $menuGoneMs=$watch.ElapsedMilliseconds
             if ([LifecycleWindow]::IsWindowVisible($menuWindow)) { throw 'Tray menu stayed visible after exit' }
-            $after=New-Object Drawing.Bitmap ($menuRect.R-$menuRect.L),($menuRect.B-$menuRect.T)
-            $afterGraphics=[Drawing.Graphics]::FromImage($after)
-            try { $afterGraphics.CopyFromScreen($menuRect.L,$menuRect.T,0,0,$after.Size) } finally { $afterGraphics.Dispose() }
-            $after.Save("$Evidence\run-$run-menu-dismissed.png"); $after.Dispose()
         } else {
             $watch.Restart()
             [LifecycleWindow]::PostMessage($window,0x10,[IntPtr]::Zero,[IntPtr]::Zero) | Out-Null
         }
         if (-not $process.WaitForExit(30000)) { throw 'Client failed to exit normally within 30 seconds' }
         if ($helper -and -not $helper.WaitForExit(3000)) { throw 'Firewall helper was left running' }
-        $result = [pscustomobject]@{ run=$run; windowMs=$windowMs; firstFrameCaptureMs=$firstFrameCaptureMs; exitMs=$watch.ElapsedMilliseconds; menuGoneMs=$menuGoneMs; helperStopped=($null -eq $helper -or $helper.HasExited); exitCode=$process.ExitCode; mcpResponsive=$true; startingWhenQueried=$pending.structuredContent.starting; data=$data }
+        $result = [pscustomobject]@{ run=$run; windowMs=$windowMs; exitMs=$watch.ElapsedMilliseconds; menuGoneMs=$menuGoneMs; helperStopped=($null -eq $helper -or $helper.HasExited); exitCode=$process.ExitCode; mcpResponsive=$true; startingWhenQueried=$pending.structuredContent.starting; data=$data }
         $results += $result; $result | ConvertTo-Json -Compress
     } finally {
         if ($bridge) { if (-not $bridge.HasExited) { $bridge.StandardInput.Close(); if (-not $bridge.WaitForExit(3000)) { $bridge.Kill() } }; $bridge.Dispose() }

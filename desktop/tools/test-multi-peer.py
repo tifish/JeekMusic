@@ -71,10 +71,6 @@ def main():
                 raise AssertionError(result.stdout)
             for index, music in enumerate(music_roots):
                 assert (music / "phone.lrc").read_text(encoding="utf-8") == f"PHONE-{index+1}"
-            for name in ("second-offline", "first-selected"):
-                png = device("exec-out", "run-as", "com.tinyfish.jeekmusic.debug", "cat", f"cache/multi-peer-ui/{name}.png", capture_output=True).stdout
-                assert png.startswith(b"\x89PNG\r\n\x1a\n")
-                (args.evidence / f"{name}.png").write_bytes(png)
             report = dict(twoWindowsTlsServers=True, android=args.android, tests=1, syntheticMusic=True,
                           actualSelectorUi=True, privateFileIo=True, publicSafAcceptance=False)
             (args.evidence / "result.json").write_text(json.dumps(report, indent=2) + "\n")

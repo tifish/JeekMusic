@@ -84,12 +84,10 @@ def main():
             report["startupPlayback"] = playback
             if args.ui:
                 call(client, "show_window")
-                report["uiBefore"] = ui("Dump", Shot=root / "01-associated-open.png")
                 ui("Click", Name="02-同目录歌曲", Type="Text")
-                ui("Right", Name="02-同目录歌曲", Type="Text", Shot=root / "01b-song-menu.png")
+                ui("Right", Name="02-同目录歌曲", Type="Text")
                 ui("Invoke", Name="播放", Type="MenuItem")
                 playback = wait(client, "get_status", lambda s: s["playing"] and s["track"]["fileName"] == "02-同目录歌曲.wav")
-                report["uiPlayedSibling"] = ui("Dump", Shot=root / "02-sibling-playing.png")
                 assert playback["queueCount"] == 2
                 report["siblingPlayback"] = playback
                 # The column header is the first matching Text element by screen Y;
@@ -99,7 +97,6 @@ def main():
                 ui("Focus", Id="NavCollapse", Type="Button")
                 ui("Key", Key=76, Modifier=17)  # Ctrl+L is available outside song views too.
                 wait(client, "song_filter", lambda d: d["ready"] and d["rowCount"] == 2 and d["source"].startswith("temporary-folder"), action="status")
-                report["uiLocateReturn"] = ui("Dump", Shot=root / "02b-locate-return.png")
             # Existing-instance argument forwarding also takes the shared service.
             subprocess.run([str(exe), str(music / "01-关联打开.wav"), "--background"], env=env, timeout=10, check=True)
             wait(client, "get_status", lambda s: s["playing"] and s["track"]["fileName"] == "01-关联打开.wav")
@@ -121,15 +118,13 @@ def main():
             assert restarted["externalFiles"]["state"] == "idle"
             assert call(client, "list_folders")["folders"] == []
             report["afterRestart"] = restarted["externalFiles"]
-            if args.ui:
-                report["uiAfterRestart"] = ui("Dump", Shot=root / "03-session-cleared.png")
         report["passed"] = True
     finally:
         if player.poll() is None:
             player.terminate()
             player.wait(timeout=10)
         (root / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    print("PASS: startup/forwarded/MCP opens, playback, immediate siblings, no registration, session-only lifecycle" + (", real UI playback/locate and screenshots" if args.ui else ""))
+    print("PASS: startup/forwarded/MCP opens, playback, immediate siblings, no registration, session-only lifecycle" + (", real UI playback/locate" if args.ui else ""))
 
 
 if __name__ == "__main__":

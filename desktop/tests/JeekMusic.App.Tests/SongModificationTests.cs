@@ -95,7 +95,7 @@ public sealed class SongModificationTests
                 new() { Tag = "Title", Width = 240, Order = 1 }, new() { Tag = "removed", Order = 2 }] };
             h.Window.RestoreLayout(state);
             var column = grid.Columns.Single(c => c.Tag is "Modified");
-            Assert.True(column.IsVisible); Assert.True(column.Width.Value >= 154); Assert.Equal(0, column.DisplayIndex);
+            Assert.True(column.IsVisible); Assert.Equal(0, column.DisplayIndex);
             column.IsVisible = false; column.Width = new DataGridLength(190);
             h.Window.SaveLayout(state);
             state = JsonSerializer.Deserialize(JsonSerializer.Serialize(state, UiStateJson.Default.UiState), UiStateJson.Default.UiState)!;

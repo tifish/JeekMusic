@@ -99,13 +99,13 @@ python desktop/tools/test-build-isolation.py
 
 `test-runtime-layout.ps1` 使用独立模拟仓库验证资源迁移、完整归档、数据保留、过期依赖和路径保护，不启动客户端。`test-portable-package.ps1 -Relocate` 将包复制到 artifacts 下带空格的路径，使用新数据启动真实客户端，通过 MCP 验证绿色路径，并对合成 WAV 做限时模型/原生解码诊断，不播放音频；`-Exe` 可指定正式包。构建回归默认实际启动各版本 EXE 并通过 MCP 比较工具与 Schema，不播放音频；`--build-only` 跳过全部客户端启动。仅 `--audio` 显式测试真实共享输出，`--audio --exclusive` 额外占用独占设备；静音不等于不占设备。CI 可用 `--startup-only --published-exe publish/JeekMusic/JeekMusic.exe` 复用 AOT 产物。
 
-真实客户端截图验证使用独立测试数据，默认 EXE 为 `bin/JeekMusic.exe`：
+真实客户端启动和退出测试使用独立数据，默认 EXE 为 `bin/JeekMusic.exe`。
 
 ```powershell
 pwsh desktop/tools/test-app.ps1 -Data "$env:TEMP/jeekmusic-smoke" -Seconds 15 -GracefulExit
 ```
 
-`--background` 不激活窗口，截图通过 PrintWindow 获取；该脚本需 PowerShell 7，发布包可用 `-Exe desktop/artifacts/publish/JeekMusic.exe` 指定。不要将截图、测试数据或构建日志写到根 `bin/`。
+脚本使用 PowerShell 7 和 `--background`，检查后台启动是否抢占焦点。需要手动诊断时可用 `-Shot <路径>` 保存截图。发布包可用 `-Exe desktop/artifacts/publish/JeekMusic.exe` 指定。不要将截图、测试数据或构建日志写到根 `bin/`。
 
 ## 修正智能标签
 

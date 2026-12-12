@@ -56,11 +56,15 @@ internal sealed record ThemePalette(ThemeColor Id, string Label, Color Light, Co
         Put("NavSelectionBrush", Tint("#FFFFFF", "#14151A", .18));
         Put("SurfaceCardBrush", card);
         // Keep the full-window washes separate from the opaque cards and dialogs.
-        resources["LibraryField"] = new GradientField(Mix(canvas, accent, .105), canvas,
-            Tint("#EFF3FB", "#131A28", .035), .48f, .2f, 1, Alpha(accent, 42));
-        resources["LibraryWaves"] = RecordSleeve.Gradient(Alpha(accent, 0), Alpha(accent, 9), Alpha(accent, 30));
-        Put("LibraryPaneBrush", Alpha(panel, 142));
-        resources["PlayerField"] = new GradientField(Mix(card, accent, .10), card, Mix(card, accent, .05), .5f, 1, .65f);
+        // Leave room for the bright night accent, especially where the glow meets the end stop.
+        var field = Mix(canvas, Colors.Black, dark ? .30 : .035);
+        resources["LibraryField"] = new GradientField(Mix(field, accent, dark ? .04 : .105), field,
+            Mix(field, accent, dark ? .015 : .06), .48f, .2f, 1, Alpha(accent, dark ? (byte)12 : (byte)42));
+        resources["LibraryWaves"] = RecordSleeve.Gradient(Alpha(accent, 0), Alpha(accent, 7), Alpha(accent, 20));
+        Put("LibraryPaneBrush", Alpha(Mix(panel, Colors.Black, dark ? .24 : .035), 142));
+        var player = dark ? canvas : field;
+        resources["PlayerField"] = new GradientField(Mix(player, accent, dark ? .06 : .10), player,
+            Mix(player, accent, dark ? .035 : .05), .5f, 1, .65f);
         Put("SurfaceCardHoverBrush", Tint("#F6F6F7", "#222327", .085));
         Put("SurfaceInputBrush", dark ? Tint("#FFFFFF", "#222327", .07) : Colors.White);
         Put("SurfaceInputHoverBrush", dark ? Tint("#FFFFFF", "#2A2B30", .1) : Colors.White);

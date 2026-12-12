@@ -9,6 +9,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ThemeColorTest {
+    @Test fun gradientsKeepTheLibraryBelowTheOriginalSurfaceOnAverage() {
+        for (dark in listOf(true, false)) for (color in ThemeColor.entries) {
+            val s = themeScheme(color, dark)
+            val (start, middle, end) = s.backgroundStops(MusicBackground.Library)
+            val mean = (start.luminance() + 2 * middle.luminance() + end.luminance()) / 4
+            assertTrue("$color dark=$dark mean=$mean", mean < s.surface.luminance())
+            for (background in MusicBackground.entries) {
+                val peak = s.backgroundStops(background).maxOf { it.luminance() }
+                assertTrue("$color dark=$dark $background peak=$peak", peak < if (dark) 0.02f else 0.91f)
+            }
+        }
+    }
+
     @Test fun storedNamesAreStableAndMissingValuesUsePine() {
         for (color in ThemeColor.entries) assertEquals(color, ThemeColor.fromName(color.name))
         assertEquals(ThemeColor.PINE, ThemeColor.fromName(null))

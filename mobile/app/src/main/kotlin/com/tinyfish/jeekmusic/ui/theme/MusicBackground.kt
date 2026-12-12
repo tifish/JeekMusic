@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
@@ -23,11 +24,22 @@ internal val ColorScheme.activeSurface: Color
     get() = primary.copy(alpha = 0.16f).compositeOver(surface)
 
 internal fun ColorScheme.backgroundStops(background: MusicBackground): List<Color> {
-    fun tint(amount: Float) = primary.copy(alpha = amount).compositeOver(surface)
+    // Leave room for bright night accents without darkening controls or selected rows.
+    val dark = surface.luminance() < 0.5f
+    fun shade(color: Color, amount: Float) = Color.Black.copy(alpha = amount).compositeOver(color)
+    val field = shade(surface, if (dark) 0.30f else 0.035f)
+    fun tint(amount: Float) = primary.copy(alpha = amount).compositeOver(field)
     return when (background) {
-        MusicBackground.Library -> listOf(tint(0.09f), surface, tint(0.10f))
-        MusicBackground.MiniPlayer -> listOf(surfaceContainerHigh, surfaceContainerLow, surfaceContainerHigh)
-        MusicBackground.NowPlaying -> listOf(primaryContainer, surfaceContainerLow, surface)
+        MusicBackground.Library -> listOf(tint(if (dark) 0.04f else 0.09f), field, tint(if (dark) 0.05f else 0.10f))
+        MusicBackground.MiniPlayer -> {
+            val edge = if (dark) surfaceContainerLow else shade(surfaceContainerHigh, 0.015f)
+            listOf(edge, if (dark) surface else shade(surfaceContainerLow, 0.035f), edge)
+        }
+        MusicBackground.NowPlaying -> listOf(
+            if (dark) tint(0.10f) else shade(primaryContainer, 0.015f),
+            if (dark) surface else shade(surfaceContainerLow, 0.035f),
+            field,
+        )
     }
 }
 

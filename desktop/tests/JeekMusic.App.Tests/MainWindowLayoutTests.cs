@@ -56,6 +56,9 @@ public sealed class MainWindowLayoutTests
         }
 
         var first = Capture();
+        // Check the composited background, including the glow, in the blank library area.
+        var average = first.Where((_, i) => i % 4 != 3).Average(channel => (double)channel);
+        Assert.InRange(average, dark ? 10 : 212, dark ? 25 : 243);
         h.Window.Width = 1300;
         h.Pump();
         Assert.NotEqual(first, Capture());

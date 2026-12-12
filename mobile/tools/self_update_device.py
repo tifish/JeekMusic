@@ -30,16 +30,15 @@ def main():
                               encoding=None if binary else "utf-8", errors=None if binary else "replace",
                               timeout=60).stdout
 
-    def capture(label):
-        (args.output / f"{label}.png").write_bytes(adb("exec-out", "screencap", "-p", binary=True))
+    def save_ui_tree(label):
         adb("shell", "uiautomator", "dump", "/data/local/tmp/jeek-update-ui.xml")
         xml = adb("shell", "cat", "/data/local/tmp/jeek-update-ui.xml")
         (args.output / f"{label}.xml").write_text(xml, encoding="utf-8")
-        return xml
 
     before = adb("shell", "dumpsys", "package", args.package)
     if args.action == "capture":
-        capture("screen")
+        (args.output / "screen.png").write_bytes(adb("exec-out", "screencap", "-p", binary=True))
+        save_ui_tree("screen")
         return
     command = ["shell", "am", "instrument", "-w", "-r", "-e", "class",
                "com.tinyfish.jeekmusic.update.SelfUpdateDeviceTest#" +
@@ -69,9 +68,9 @@ def main():
     print(json.dumps(summary))
     if args.action != "install" and not summary["instrumentationCompleted"]:
         raise SystemExit("Instrumentation failed; inspect instrumentation.txt")
-    # A self-update may kill instrumentation. This is not a passing test result: capture the
-    # real UI and subsequently read version + journal using a fresh diagnostics invocation.
-    capture("after")
+    # A self-update may kill instrumentation. Keep the UI tree for diagnosis and
+    # confirm the version and journal with a fresh diagnostics invocation.
+    save_ui_tree("after")
 
 
 if __name__ == "__main__":

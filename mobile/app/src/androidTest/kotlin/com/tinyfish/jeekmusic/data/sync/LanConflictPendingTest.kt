@@ -1,7 +1,5 @@
 package com.tinyfish.jeekmusic.data.sync
 
-import android.graphics.Bitmap
-import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
@@ -14,7 +12,6 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
-import java.io.File
 import java.util.UUID
 
 /** Emulator-only regressions: no production conflicts, credentials or music are changed. */
@@ -47,7 +44,13 @@ class LanConflictPendingTest {
             assertEquals(1,service.pendingConflictCount.value)
             assertTrue(service.schedule.value.dirty)
             assertFalse(service.schedule.value.running)
-            assertTrue("Unfinished choice must retain bounded retry",service.schedule.value.backoffUntil>System.currentTimeMillis())
+            // An offline PC must not block other peers from synchronizing.
+            assertEquals("waiting_for_peers",service.schedule.value.state)
+            assertEquals(0L,service.schedule.value.backoffUntil)
+            val peer=service.store.connectionFor(mapping)
+            val now=System.currentTimeMillis()
+            assertTrue("Offline peer must retry",LanPeerSettings.isPeerInBackoff(peer,now))
+            assertTrue("Peer retry must be bounded",peer.getJSONObject("schedule").getLong("backoffUntil")-now in 1L..120_000L)
             assertEquals("remote",db.issue(row.getString("id"))!!.getString("queuedChoice"))
         } finally {
             service.cancel();service.awaitSync();db.resolved(key,row.getString("path"));restore(service,original)
@@ -58,11 +61,13 @@ class LanConflictPendingTest {
         assumeTrue(InstrumentationRegistry.getArguments().getString("conflictPendingUi")=="true")
         val service=service();val db=database(service);val original=service.store.read()
         service.cancel();service.awaitSync()
-        check(db.issueCount()==0) { "Visual fixture requires an empty debug conflict list" }
+        check(db.issueCount()==0) { "Test requires an empty debug conflict list" }
         service.store.update { it.put("mappings",JSONArray());it.remove("connection") }
         val key="pending-ui-${UUID.randomUUID()}";val rows=(1..3).map { row(key,it) }
         val ui=instrumentation.uiAutomation
         fun find(predicate: (AccessibilityNodeInfo)->Boolean): AccessibilityNodeInfo? {
+            // A recycled row can retain the previous action in the accessibility cache.
+            if (android.os.Build.VERSION.SDK_INT >= 33) ui.clearCache()
             fun visit(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
                 if(predicate(node))return node
                 for(i in 0 until node.childCount)node.getChild(i)?.let { child -> visit(child)?.let { return it } }
@@ -71,64 +76,60 @@ class LanConflictPendingTest {
             return ui.rootInActiveWindow?.let(::visit)
         }
         fun find(value: String)=find { it.viewIdResourceName==value || it.text?.toString()==value || it.contentDescription?.toString()==value }
-        suspend fun node(value: String): AccessibilityNodeInfo=withTimeout(12_000) {
-            var result=find(value)
-            while(result==null) { delay(50);result=find(value) }
-            result
+        suspend fun scrollList(action: Int) {
+            find("sync_conflicts")?.performAction(action)
+            delay(450)
         }
+        fun progress()="total=${service.conflictCount.value}, pending=${service.pendingConflictCount.value}, list=${find("sync_conflicts")!=null}"
+        suspend fun node(value: String, scroll: Int?=null): AccessibilityNodeInfo =
+            withTimeoutOrNull(12_000) {
+                var result=find(value)
+                while(result==null) {
+                    if(scroll!=null) scrollList(scroll) else delay(100)
+                    result=find(value)
+                }
+                result
+            } ?: error("Timed out waiting for conflict control or message: $value (${progress()})")
         suspend fun tap(value: String) {
-            withTimeout(12_000) {
+            withTimeoutOrNull(12_000) {
                 while(true) {
                     var target=find(value)
                     while(target?.isClickable==false)target=target.parent
                     if(target?.isEnabled==true && target.performAction(AccessibilityNodeInfo.ACTION_CLICK))break
-                    if(value==context.getString(R.string.lan_use_pc))find { it.isScrollable }?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
-                    delay(100)
+                    if(target==null && value==context.getString(R.string.lan_use_pc)) scrollList(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                    else delay(100)
                 }
-            }
+            } ?: error("Timed out tapping conflict control: $value (${progress()})")
             delay(250)
-        }
-        fun shot(name: String) {
-            SystemClock.sleep(400)
-            val dir=File(context.cacheDir,"conflict-pending-ui").apply { mkdirs() }
-            val bitmap=ui.takeScreenshot() ?: error("Screenshot unavailable")
-            File(dir,"$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) };bitmap.recycle()
-        }
-        suspend fun top() {
-            repeat(8) { find { it.isScrollable }?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD);delay(100) }
         }
         rows.forEach(db::issue)
         ActivityScenario.launch(MainActivity::class.java).use {
             try {
-                node(context.getString(R.string.sync_conflict_notice,3));shot("three-unselected")
+                node(context.getString(R.string.sync_conflict_notice,3))
                 tap("sync_conflict_notice")
+                node("sync_conflicts")
                 repeat(3) { index ->
-                    withTimeout(12_000) {
-                        while(find(context.getString(R.string.lan_use_pc))==null) {
-                            find { it.isScrollable }?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);delay(100)
-                        }
-                    }
                     tap(context.getString(R.string.lan_use_pc))
                     withTimeout(5000) { while(service.pendingConflictCount.value!=index+1)delay(25) }
-                    if(index==0) { top();node(context.getString(R.string.sync_conflict_mixed_notice,2,1));shot("mixed") }
+                    if(index==0) node(context.getString(R.string.sync_conflict_mixed_notice,2,1),AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
                 }
-                top();node(context.getString(R.string.sync_conflict_waiting_notice,3));shot("three-selected")
+                node(context.getString(R.string.sync_conflict_waiting_notice,3),AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
                 assertNull(find(context.getString(R.string.lan_use_pc)))
                 assertTrue(node("sync_conflict_resume").isEnabled)
                 tap("sync_conflict_resume") // Remains safe and responsive with no configured PC.
                 db.resolved(key,rows.first().getString("path"))
                 db.updateIssue(JSONObject(rows[1].toString()).put("choice","remote"))
-                node(context.getString(R.string.sync_conflict_waiting_notice,2));shot("two-waiting")
+                node(context.getString(R.string.sync_conflict_waiting_notice,2))
                 tap(context.getString(R.string.sync_conflict_back))
-                node(context.getString(R.string.sync_conflict_waiting_notice,2));shot("main-two-waiting")
+                node(context.getString(R.string.sync_conflict_waiting_notice,2))
                 tap("sync_conflict_notice")
                 node(context.getString(R.string.sync_conflict_waiting_notice,2))
-                node(context.getString(R.string.sync_conflict_pending,context.getString(R.string.lan_use_pc)))
-                assertTrue(node("sync_conflict_resume").isEnabled);shot("reopened-two-waiting")
+                assertTrue(node("sync_conflict_resume").isEnabled)
+                node(context.getString(R.string.sync_conflict_pending,context.getString(R.string.lan_use_pc)),AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
                 rows.drop(1).forEach { db.resolved(key,it.getString("path")) }
-                node(context.getString(R.string.sync_conflict_empty));shot("completed-open-page")
+                node(context.getString(R.string.sync_conflict_empty))
                 tap(context.getString(R.string.sync_conflict_back));delay(300)
-                assertNull(find("sync_conflict_notice"));shot("main-completed")
+                assertNull(find("sync_conflict_notice"))
             } finally {
                 service.cancel();service.awaitSync();rows.forEach { db.resolved(key,it.getString("path")) };restore(service,original)
             }

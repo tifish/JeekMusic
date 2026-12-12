@@ -1,7 +1,6 @@
 package com.tinyfish.jeekmusic.update
 
 import android.content.ContextWrapper
-import android.graphics.Bitmap
 import android.os.Build
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.core.app.ActivityScenario
@@ -102,11 +101,6 @@ class InstalledUpdateDeviceTest {
             }
             withTimeout(15_000) { while (!find(ui.rootInActiveWindow, "open_settings")) delay(50) }
             assertFalse(find(ui.rootInActiveWindow, context.getString(R.string.update_failed)))
-            val bitmap = requireNotNull(ui.takeScreenshot())
-            File(context.cacheDir, "already-installed-cold-start.png").outputStream().use { output ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
-            }
-            bitmap.recycle()
         }
     }
 

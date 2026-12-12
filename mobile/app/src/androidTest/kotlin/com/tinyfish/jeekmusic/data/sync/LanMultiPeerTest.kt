@@ -60,10 +60,10 @@ class LanMultiPeerTest {
             }
             delay(300)
         }
-        fun screenshot(name: String) {
+        fun captureFailure() {
             val destination = File(context.cacheDir, "multi-peer-ui").apply { mkdirs() }
             val bitmap = ui.takeScreenshot() ?: error("Screenshot unavailable")
-            File(destination, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            File(destination, "failure.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
             bitmap.recycle()
         }
         try {
@@ -121,9 +121,9 @@ class LanMultiPeerTest {
             assertTrue(service.peerReady(first))
             ActivityScenario.launch(MainActivity::class.java).use {
                 tap("open_settings"); tap("settings_group_devices")
-                tap("sync_peer_$second"); screenshot("second-offline")
+                tap("sync_peer_$second")
                 assertEquals(second, service.store.selectedPeerId())
-                tap("sync_peer_$first"); screenshot("first-selected")
+                tap("sync_peer_$first")
                 assertEquals(first, service.store.selectedPeerId())
                 assertEquals(2, service.store.mappings().size)
             }
@@ -132,8 +132,10 @@ class LanMultiPeerTest {
             assertEquals(first, service.store.peers().single().getString("peerId"))
             assertEquals(firstConnection.getString("token"), service.store.connection(first).getString("token"))
             println("MULTI_PEER_EVIDENCE twoWindowsTlsServers=true differentSamePathContents=true selectorUi=true offlineIsolation=true originalCredentialPreserved=true privateFileIo=true")
-        } catch(e: Throwable) { screenshot("failure");throw e }
-        finally {
+        } catch (e: Throwable) {
+            runCatching { captureFailure() }.onFailure { e.addSuppressed(it) }
+            throw e
+        } finally {
             service.cancel(); service.awaitSync()
             service.store.update(false) { state -> state.keys().asSequence().toList().forEach(state::remove); saved.keys().forEach { state.put(it, saved.get(it)) } }
             fileDb.close(); parent.deleteRecursively()

@@ -1,7 +1,6 @@
 package com.tinyfish.jeekmusic.data.sync
 
 import android.net.Uri
-import android.graphics.Bitmap
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.core.app.ActivityScenario
@@ -16,7 +15,6 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.Assume.assumeTrue
-import java.io.File
 
 /** Production service regressions; emulator-only, preserving its existing settings. */
 class LanMappingSaveTest {
@@ -65,17 +63,10 @@ class LanMappingSaveTest {
             }
             delay(150)
         }
-        fun shot(name: String) {
-            SystemClock.sleep(400) // Capture the settled dialog, after its entrance animation.
-            val dir=File(context.cacheDir,"mapping-save-ui").apply { mkdirs() }
-            val bitmap=ui.takeScreenshot() ?: error("Screenshot unavailable")
-            File(dir,"$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) };bitmap.recycle()
-        }
         ActivityScenario.launch(MainActivity::class.java).use {
             try {
                 tap("open_settings");tap("settings_group_devices");tap(mapping.getString("name"))
                 withTimeout(12_000) { while(find("lan_save_mapping")?.isEnabled!=true)delay(50) }
-                shot("ready")
                 // Simulate a round taking the gate just after the dialog observed idle.
                 gate.lock();gateOwned=true
                 val started=SystemClock.elapsedRealtime()
@@ -83,12 +74,10 @@ class LanMappingSaveTest {
                 node(context.getString(com.tinyfish.jeekmusic.R.string.lan_mapping_busy))
                 val rejectedMs=SystemClock.elapsedRealtime()-started
                 assertTrue("Save waited behind the round: $rejectedMs ms",rejectedMs<3000)
-                shot("busy-error")
                 tap(context.getString(com.tinyfish.jeekmusic.R.string.confirm))
                 status.value=oldStatus.copy(running=true)
                 node("lan_mapping_busy")
                 assertFalse(node("lan_save_mapping").isEnabled)
-                shot("busy-disabled")
                 // The close button must remain usable while synchronization owns the gate.
                 tap(context.getString(com.tinyfish.jeekmusic.R.string.cancel))
                 assertNull(find("lan_save_mapping"))
@@ -105,7 +94,6 @@ class LanMappingSaveTest {
                 val savedMs=SystemClock.elapsedRealtime()-saveStarted
                 assertEquals(mapping.getString("key"),service.store.mappings().single().getString("key"))
                 assertTrue(service.store.mappings().single().getBoolean("enabled"))
-                shot("saved-offline")
                 println("MAPPING_UI_EVIDENCE busyRejectedMs=$rejectedMs offlineSavedMs=$savedMs")
             } finally {
                 if(gateOwned)gate.unlock()

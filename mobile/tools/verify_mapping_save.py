@@ -85,9 +85,6 @@ def main():
                     "-e", "mappingSaveUi", "true", package + ".test/androidx.test.runner.AndroidJUnitRunner"],
                     capture_output=True, text=True, timeout=150)
                 print(result.stdout)
-                for name in ("ready", "busy-error", "busy-disabled", "saved-offline"):
-                    image = device("exec-out", "run-as", package, "cat", f"cache/mapping-save-ui/{name}.png")
-                    (args.output / f"{name}.png").write_bytes(image)
                 assert result.returncode == 0 and "OK (1 test)" in result.stdout, result.stderr
                 (args.output / "verification.txt").write_text(result.stdout, encoding="utf-8")
             finally:

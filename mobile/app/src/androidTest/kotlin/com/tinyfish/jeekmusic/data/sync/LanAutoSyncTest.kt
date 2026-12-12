@@ -298,12 +298,6 @@ class LanAutoSyncTest {
             }
             error("Setting not visible: $value")
         }
-        fun shot(name: String) {
-            android.os.SystemClock.sleep(400)
-            val dir=File(context.cacheDir,"sync-quiet-ui").apply { mkdirs() }
-            val bitmap=ui.takeScreenshot() ?: error("Screenshot unavailable")
-            File(dir,"$name.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it) };bitmap.recycle()
-        }
         try {
             service.store.update { it.put("connection",JSONObject(config.toString())).put("mappings",JSONArray(listOf(mapping))).put("autoCancelled",true) }
             ActivityScenario.launch(MainActivity::class.java).use { activity ->
@@ -327,23 +321,22 @@ class LanAutoSyncTest {
                 assertEquals(observations,LanFileMetrics.metadataObservations.get())
                 assertEquals(fullScans,service.localFileIndex.fullScans.get())
                 tap("open_settings");tap("settings_group_devices");reveal("lan_refresh")
-                assertNull(find("lan_progress"));shot("unchanged")
+                assertNull(find("lan_progress"))
                 activity.moveToState(Lifecycle.State.CREATED);delay(500);activity.moveToState(Lifecycle.State.RESUMED);delay(3000)
                 assertEquals(success,service.schedule.value.lastSuccess);assertEquals(fullScans,service.localFileIndex.fullScans.get())
-                assertFalse(service.status.value.running);shot("foreground-return")
+                assertFalse(service.status.value.running)
                 // An external sidecar is intentionally invisible until explicit refresh.
                 File(local,"external.lrc").writeText("[00:00]external edit")
                 assertFalse(service.checkScheduled("quiet_fixture_external"));assertFalse(remote("external.lrc").optBoolean("exists"))
                 gate.lock();gateOwned=true
                 tap("lan_refresh")
                 waitFor("manual refresh visible") { service.status.value.running && !service.status.value.quiet }
-                reveal("lan_progress");shot("manual-refresh")
+                reveal("lan_progress")
                 gate.unlock();gateOwned=false
                 waitFor("external sidecar uploaded") { !service.isSyncRunning() && remote("external.lrc").optBoolean("exists") }
                 assertTrue(service.status.value.problems.toString(),service.status.value.problems.isEmpty())
                 assertEquals(context.getString(com.tinyfish.jeekmusic.R.string.lan_done),service.status.value.text)
                 assertTrue(service.localFileIndex.fullScans.get()>fullScans)
-                shot("refresh-complete")
                 println("QUIET_SYNC_EVIDENCE unchangedRounds=0 unchangedStats=0 lifecycleFullScans=0 appEditIncremental=true externalSidecarManual=true realUi=true")
             }
         } finally {

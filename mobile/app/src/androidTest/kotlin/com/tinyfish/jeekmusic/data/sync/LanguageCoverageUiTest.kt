@@ -1,6 +1,5 @@
 package com.tinyfish.jeekmusic.data.sync
 
-import android.graphics.Bitmap
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
@@ -16,7 +15,6 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
-import java.io.File
 
 /** Real production menu on the emulator; imported cache must not depend on a local task. */
 class LanguageCoverageUiTest {
@@ -56,11 +54,6 @@ class LanguageCoverageUiTest {
             }
             error("Language coverage not visible")
         }
-        fun shot(name: String) {
-            val dir=File(context.cacheDir,"language-coverage-ui").apply { mkdirs() }
-            val bitmap=ui.takeScreenshot() ?: error("Screenshot unavailable")
-            File(dir,"$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) };bitmap.recycle()
-        }
         ActivityScenario.launch(MainActivity::class.java).use {
             delay(3500)
             val track=db.trackDao().all().first { repository.result(it)==null }
@@ -71,7 +64,6 @@ class LanguageCoverageUiTest {
                 withTimeout(5000) {
                     while(find("language_coverage")?.text?.toString()!=context.getString(R.string.language_coverage,before.cached,before.total,before.pending))delay(50)
                 }
-                shot("before-import")
                 val row=JSONObject().put("source","AUTO").put("state","known").put("languages",JSONArray(listOf("en")))
                     .put("confidence",.95).put("updated_at",System.currentTimeMillis()).put("size",track.size)
                     .put("duration_ms",track.durationMs).put("start_ms",track.startMs ?: 0)
@@ -81,7 +73,6 @@ class LanguageCoverageUiTest {
                     while(find("language_coverage")?.text?.toString()!=context.getString(R.string.language_coverage,after.cached,after.total,after.pending))delay(50)
                 }
                 assertNull(find(context.getString(R.string.language_idle)))
-                shot("after-import")
                 println("LANGUAGE_COVERAGE_UI before=${before.cached}/${before.total} after=${after.cached}/${after.total} localRecognition=false openMenuRefreshed=true")
             } finally {
                 db.openHelper.writableDatabase.execSQL("DELETE FROM track_language WHERE track_key=?",arrayOf(track.trackKey))

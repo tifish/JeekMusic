@@ -23,6 +23,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.tinyfish.jeekmusic.ui.folders.FolderCover
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -354,7 +355,7 @@ private fun MoveDialog(viewModel: FileOpsViewModel, onDismiss: () -> Unit, onMov
                 LazyColumn(Modifier.heightIn(max = 360.dp).verticalScrollbar(listState), state = listState) {
                     if (current == null) {
                         items(roots, key = { it.id }) { root ->
-                            FolderLine(root.displayName) { folder = root; path = root.relativePath }
+                            FolderLine(root.displayName, root.id, root.relativePath) { folder = root; path = root.relativePath }
                         }
                     } else {
                         item {
@@ -362,7 +363,7 @@ private fun MoveDialog(viewModel: FileOpsViewModel, onDismiss: () -> Unit, onMov
                                 if (path == current.relativePath) folder = null else path = path.trimEnd('/').substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
                             }
                         }
-                        items(dirs, key = { it }) { name -> FolderLine(name) { path = "$path$name/" } }
+                        items(dirs, key = { it }) { name -> FolderLine(name, current.id, "$path$name/") { path = "$path$name/" } }
                     }
                 }
             }
@@ -398,9 +399,13 @@ private fun MoveDialog(viewModel: FileOpsViewModel, onDismiss: () -> Unit, onMov
 }
 
 @Composable
-private fun FolderLine(name: String, onClick: () -> Unit) {
+private fun FolderLine(name: String, id: Long? = null, path: String = "", onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(painterResource(R.drawable.ic_folder), contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (id == null) {
+            Icon(painterResource(R.drawable.ic_folder), contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            FolderCover(id, path, name, size = 32.dp, editable = false)
+        }
         Text(name, Modifier.padding(start = 16.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

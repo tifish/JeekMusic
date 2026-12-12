@@ -75,6 +75,9 @@
     <string name="artist_cover_set">已更新艺术家封面</string>
     <string name="artist_cover_unavailable">歌曲或艺术家已不可用</string>
     <string name="artist_cover_failed">更新艺术家封面失败</string>
+    <string name="folder_cover_choose">选择文件夹封面</string>
+    <string name="folder_cover_image">从手机选择图片</string>
+    <string name="folder_cover_failed">更新文件夹封面失败</string>
     <string name="artist_cover_choose">选择艺术家封面</string>
     <string name="artist_cover_missing">暂无封面</string>
     <string name="unknown_artist">未知艺术家</string>

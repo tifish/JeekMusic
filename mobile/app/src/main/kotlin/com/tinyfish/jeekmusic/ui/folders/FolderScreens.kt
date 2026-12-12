@@ -10,7 +10,6 @@ import com.tinyfish.jeekmusic.ui.components.verticalScrollbar
 import com.tinyfish.jeekmusic.data.filter.TagFilterRepository
 import com.tinyfish.jeekmusic.data.settings.TagFilter
 import com.tinyfish.jeekmusic.ui.components.FilterEmptyMessage
-import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilledTonalButton
@@ -127,6 +126,7 @@ fun FolderRootScreen(
         }
         items(list, key = { it.folder.id }) { (folder, count) ->
             FolderRow(
+                id = folder.id, path = folder.relativePath,
                 name = folder.displayName,
                 detail = songCount(count),
                 onClick = { onOpen(TabRoute.Folder(folder.id, folder.relativePath, folder.displayName)) },
@@ -161,7 +161,7 @@ private fun EmptyLibrary() {
 }
 
 @Composable
-private fun FolderRow(name: String, detail: String, onClick: () -> Unit) {
+private fun FolderRow(id: Long, path: String, name: String, detail: String, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -171,20 +171,7 @@ private fun FolderRow(name: String, detail: String, onClick: () -> Unit) {
             .padding(horizontal = 10.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            Modifier
-                .size(44.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainer),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                painterResource(R.drawable.ic_folder),
-                contentDescription = null,
-                modifier = Modifier.size(22.dp),
-                tint = MaterialTheme.colorScheme.primary,
-            )
-        }
+        FolderCover(id, path, name)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
@@ -272,6 +259,7 @@ fun FolderScreen(
             subtitle = listOfNotNull(libraryPathLabel(route.relativePath), total?.let { songCount(it) }).joinToString(" · "),
             onBack = onBack,
             actions = {
+                FolderCover(route.folderId, route.relativePath, route.title)
                 // 下载的是这个文件夹（包括子文件夹）里所有歌的封面、歌词（需求 C-6、LY-13）
                 ListMoreButton(download, selection) { close ->
                     DropdownMenuItem(
@@ -315,6 +303,7 @@ fun FolderScreen(
             }
             items(data.folders, key = { "dir:" + it.relativePath }, contentType = { "folder" }) { node ->
                 FolderRow(
+                    id = route.folderId, path = node.relativePath,
                     name = node.name,
                     detail = songCount(node.trackCount),
                     onClick = { onOpen(TabRoute.Folder(route.folderId, node.relativePath, node.name)) },

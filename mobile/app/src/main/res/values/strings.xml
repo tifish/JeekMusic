@@ -75,6 +75,9 @@
     <string name="artist_cover_set">Artist cover updated</string>
     <string name="artist_cover_unavailable">Song or artist no longer available</string>
     <string name="artist_cover_failed">Could not update artist cover</string>
+    <string name="folder_cover_choose">Choose folder cover</string>
+    <string name="folder_cover_image">Choose an image from device</string>
+    <string name="folder_cover_failed">Could not update folder cover</string>
     <string name="artist_cover_choose">Choose artist cover</string>
     <string name="artist_cover_missing">No cover</string>
     <string name="unknown_artist">Unknown artist</string>

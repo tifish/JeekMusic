@@ -54,6 +54,28 @@ public sealed class ArtistListTests
     });
 
     [Fact]
+    public Task ArtistCoverDialogRecyclesRowsWhenScrollingBothWays() => Run(() =>
+    {
+        using var h = new Harness(Enumerable.Repeat("Amber", 40));
+        _ = ArtistCoverDialog.Show(h.Window, h.Artists[0], h.App.CoverArt);
+        var dialog = Assert.Single(h.Window.OwnedWindows);
+        h.Pump();
+        var list = dialog.GetVisualDescendants().OfType<ListBox>().Single();
+        Assert.Equal(40, list.ItemCount);
+        foreach (var index in new[] { 0, 39, 0 })
+        {
+            list.ScrollIntoView(index);
+            dialog.UpdateLayout();
+            h.Pump();
+            Assert.Null(list.ContainerFromIndex(39 - index));
+            var row = list.ContainerFromIndex(index)!;
+            var track = Assert.IsType<JeekMusic.Library.Track>(list.Items[index]);
+            Assert.Contains(row.GetVisualDescendants().OfType<TextBlock>(), label => label.Text == track.Title);
+        }
+        dialog.Close();
+    });
+
+    [Fact]
     public Task ExistingClassificationIsGroupedWithUnknownAndSymbolsTogetherAndHeadersAreNotItems() => Run(() =>
     {
         using var h = new Harness(["123", "!symbol", "Alice", "Bob", "周杰伦", ""]);

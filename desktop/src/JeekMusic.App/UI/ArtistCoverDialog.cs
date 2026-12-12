@@ -34,6 +34,9 @@ internal static class ArtistCoverDialog
         list[!ListBox.BackgroundProperty] = new DynamicResourceExtension("SurfaceCardBrush");
         list.ItemTemplate = new FuncDataTemplate<Track>((track, _) =>
         {
+            // 虚拟化列表回收行时会清空内容，并用 null 再次调用模板。
+            if (track is null) return null;
+
             var image = new Image { Width = 54, Height = 54, Stretch = Stretch.UniformToFill };
             var subtitle = new TextBlock { Classes = { "secondary" }, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis };
             var labels = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0) };

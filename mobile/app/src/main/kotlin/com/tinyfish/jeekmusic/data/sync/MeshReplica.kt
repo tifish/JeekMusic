@@ -21,12 +21,103 @@ interface GroupRows {
  * Mirrors desktop MeshJournal: no sync groups, no coordinator, no generation resets.
  * Caller owns the shared Room business transaction.
  */
-class MeshReplica(private val rows: GroupRows, private val now: () -> Long) {
+class MeshReplica(
+    private val rows: GroupRows,
+    private val cacheLimit: Long = CACHE_SOFT_LIMIT_BYTES,
+    private val cacheSpaceAvailable: () -> Boolean = { true },
+    private val now: () -> Long,
+) {
     private fun check(value: Boolean, code: String) { if (!value) throw GroupSyncException(code) }
     private fun read(kind: String, key: String) = rows.read(kind, key)?.let(::JSONObject)
     private fun put(kind: String, key: String, value: JSONObject, cursor: Long = 0) = rows.put(kind, key, value.toString(), cursor)
     private fun meta() = read(META_KIND, META_KEY) ?: throw GroupSyncException("mesh_not_initialized")
-    private fun save(meta: JSONObject) = put(META_KIND, META_KEY, meta)
+    private fun save(meta: JSONObject) {
+        if (meta.optLong("cacheBytes") > cacheLimit) trimCaches(meta)
+        put(META_KIND, META_KEY, meta)
+    }
+
+    private fun cacheSize(key: String, raw: String) =
+        REGISTER_KIND.length.toLong() + key.toByteArray().size + raw.toByteArray().size
+
+    private fun digest(payload: String?): String? {
+        if (payload == null) return null
+        val hex = "0123456789abcdef"
+        return buildString(64) {
+            for (byte in MessageDigest.getInstance("SHA-256").digest(payload.toByteArray())) {
+                append(hex[(byte.toInt() ushr 4) and 15])
+                append(hex[byte.toInt() and 15])
+            }
+        }
+    }
+
+    private fun project(key: String, payload: String?) {
+        val projection = if (GroupUserData.isRebuildable(key)) JSONObject().put("sha256", digest(payload) ?: JSONObject.NULL)
+            else JSONObject().put("payload", payload ?: JSONObject.NULL)
+        put(PROJECTION_KIND, key, projection)
+    }
+
+    // Only replaceable register rows count against the budget. Hashes and versions are sync metadata.
+    fun prepareCacheStorage() {
+        val meta = meta()
+        if (!meta.isNull("cacheBytes") && meta.optLong("cacheBytes") <= cacheLimit) return
+        if (meta.isNull("cacheBytes")) {
+            var bytes = 0L
+            for (kind in listOf(REGISTER_KIND, PROJECTION_KIND, APPLY_KIND)) {
+                var after = ""
+                while (true) {
+                    val page = rows.scan(kind, after)
+                    if (page.isEmpty()) break
+                    for (row in page) {
+                        if (!GroupUserData.isRebuildable(row.key)) continue
+                        when (kind) {
+                            REGISTER_KIND -> bytes += cacheSize(row.key, row.value)
+                            PROJECTION_KIND -> {
+                                val old = JSONObject(row.value)
+                                if (old.has("payload")) project(row.key, if (old.isNull("payload")) null else old.getString("payload"))
+                            }
+                            APPLY_KIND -> if (row.value.isNotEmpty()) rows.put(APPLY_KIND, row.key, "", row.cursor)
+                        }
+                    }
+                    after = page.last().key
+                }
+            }
+            meta.put("cacheBytes", bytes)
+        }
+        save(meta)
+    }
+
+    private fun trimCaches(meta: JSONObject) {
+        var bytes = meta.optLong("cacheBytes")
+        var after = 0L
+        var removed = 0L
+        val target = cacheLimit - cacheLimit / 10
+        while (bytes > target) {
+            val page = rows.page(REGISTER_KIND, after, meta.getLong("head"))
+            if (page.isEmpty()) break
+            for (row in page) {
+                after = row.cursor
+                if (!GroupUserData.isRebuildable(row.key)) continue
+                // Keep local hash and version to suppress both unchanged captures and peer echoes.
+                val marker = read(PROJECTION_KIND, row.key) ?: JSONObject()
+                marker.put("evicted", JSONObject(row.value).getJSONObject("version"))
+                put(PROJECTION_KIND, row.key, marker)
+                rows.delete(APPLY_KIND, row.key)
+                rows.delete(REGISTER_KIND, row.key)
+                bytes -= cacheSize(row.key, row.value)
+                removed++
+                if (bytes <= target) break
+            }
+        }
+        meta.put("cacheBytes", bytes)
+            .put("registerCount", meta.optLong("registerCount") - removed)
+            .put("cacheEvictions", meta.optLong("cacheEvictions") + removed)
+    }
+
+    private val cacheWritesAllowed get() = cacheLimit > 0 && cacheSpaceAvailable()
+
+    private fun skipCache(key: String, payload: String?, allowed: Boolean) = GroupUserData.isRebuildable(key) &&
+        (!allowed || GroupUserData.isObsoleteAnalysis(key) || (payload != null && payload.toByteArray().size > MAX_PAYLOAD_BYTES))
+
     private fun clock(meta: JSONObject) = GroupClock(meta.optLong("clockMs"), meta.optInt("clockCounter"))
     private fun setClock(meta: JSONObject, value: GroupClock) { meta.put("clockMs", value.physicalMs).put("clockCounter", value.logicalCounter) }
 
@@ -88,6 +179,7 @@ class MeshReplica(private val rows: GroupRows, private val now: () -> Long) {
                 .put("clockMs", clockMs)
                 .put("clockCounter", clockCounter)
                 .put("registerCount", registerCount)
+                .put("cacheBytes", if (legacy == null) 0L else JSONObject.NULL)
                 .put("seeded", seeded)
         )
     }
@@ -116,7 +208,9 @@ class MeshReplica(private val rows: GroupRows, private val now: () -> Long) {
     private fun registerValue(key: String) = GroupSyncContract.readMutation(read(REGISTER_KIND, key)!!).copy(generation = 1)
 
     private fun upsertRegister(meta: JSONObject, mutation: GroupMutation, enqueueApply: Boolean): Boolean {
-        val old = read(REGISTER_KIND, mutation.key)
+        val cache = GroupUserData.isRebuildable(mutation.key)
+        val previousRaw = rows.read(REGISTER_KIND, mutation.key)
+        val old = previousRaw?.let(::JSONObject)
         if (old != null) {
             val previous = GroupSyncContract.readMutation(old)
             if (previous.version.originDeviceId == mutation.version.originDeviceId &&
@@ -128,22 +222,27 @@ class MeshReplica(private val rows: GroupRows, private val now: () -> Long) {
             }
             if (GroupSyncContract.compare(mutation.version, previous.version) <= 0) return false
         } else {
-            val count = meta.optLong("registerCount")
-            check(count < MAX_KEYS, "register_limit")
-            meta.put("registerCount", count + 1)
+            if (cache) {
+                val evicted = read(PROJECTION_KIND, mutation.key)?.optJSONObject("evicted")
+                if (evicted != null && GroupSyncContract.compare(mutation.version, GroupSyncContract.readVersion(evicted)) <= 0) return false
+            }
+            meta.put("registerCount", meta.optLong("registerCount") + 1)
         }
         val seq = meta.optLong("head") + 1
         check(seq <= GroupSyncContract.MAX_INTEGER, "stream_exhausted")
         meta.put("head", seq)
         val written = GroupSyncContract.writeMutation(mutation.copy(groupId = MESH_GROUP_ID, generation = 1))
-        put(REGISTER_KIND, mutation.key, written, seq)
-        if (enqueueApply) put(APPLY_KIND, mutation.key, written, seq)
+        val raw = written.toString()
+        rows.put(REGISTER_KIND, mutation.key, raw, seq)
+        if (cache) meta.put("cacheBytes", meta.optLong("cacheBytes") + cacheSize(mutation.key, raw) -
+            (previousRaw?.let { cacheSize(mutation.key, it) } ?: 0L))
+        if (enqueueApply) rows.put(APPLY_KIND, mutation.key, if (cache) "" else raw, seq)
         return true
     }
 
     fun capture(current: Map<String, GroupSeed>) {
         val meta = meta()
-        check(current.size <= MAX_KEYS, "register_limit")
+        val allowCache = cacheWritesAllowed
         val existing = HashMap<String, String>(current.size)
         val changed = sortedMapOf<String, GroupSeed>()
         var after = ""
@@ -160,12 +259,14 @@ class MeshReplica(private val rows: GroupRows, private val now: () -> Long) {
             after = page.last().key
         }
         for ((key, seed) in current) {
-            if (GroupUserData.isObsoleteAnalysis(key)) continue
+            if (skipCache(key, seed.payload, allowCache)) continue
             val raw = existing[key]
             if (raw != null) {
                 val projected = JSONObject(raw)
-                val existingPayload = if (projected.isNull("payload")) null else projected.getString("payload")
-                if (existingPayload == seed.payload) continue
+                val hashed = projected.has("sha256")
+                val field = if (hashed) "sha256" else "payload"
+                val previous = if (projected.isNull(field)) null else projected.getString(field)
+                if (previous == (if (hashed) digest(seed.payload) else seed.payload)) continue
             }
             changed[key] = seed
         }
@@ -186,9 +287,10 @@ class MeshReplica(private val rows: GroupRows, private val now: () -> Long) {
             )
             validateBusiness(mutation)
             meta.put("nextOrigin", sequence)
-            upsertRegister(meta, mutation, enqueueApply = true)
-            put(PROJECTION_KIND, key, JSONObject().put("payload", seed.payload ?: JSONObject.NULL))
-            if (registerValue(key).payload == seed.payload) rows.delete(APPLY_KIND, key)
+            val won = upsertRegister(meta, mutation, enqueueApply = true)
+            if (!won && rows.read(REGISTER_KIND, key) == null) continue
+            project(key, seed.payload)
+            if (won || registerValue(key).payload == seed.payload) rows.delete(APPLY_KIND, key)
         }
         meta.put("seeded", true)
         save(meta)
@@ -196,12 +298,13 @@ class MeshReplica(private val rows: GroupRows, private val now: () -> Long) {
 
     fun rebindReferences(referenceMap: (String) -> String, actual: Map<String, GroupSeed>) {
         val meta = meta()
+        val allowCache = cacheWritesAllowed
         var after = ""
         while (true) {
             val page = rows.scan(REGISTER_KIND, after)
             for (row in page) {
                 val target = GroupUserData.rebindKey(row.key, referenceMap)
-                if (target == row.key) continue
+                if (target == row.key || !allowCache && GroupUserData.isRebuildable(target)) continue
                 val source = GroupSyncContract.readMutation(JSONObject(row.value))
                 val sequence = meta.getLong("nextOrigin") + 1
                 check(sequence <= GroupSyncContract.MAX_INTEGER, "origin_exhausted")
@@ -213,10 +316,10 @@ class MeshReplica(private val rows: GroupRows, private val now: () -> Long) {
                 )
                 validateBusiness(copy)
                 meta.put("nextOrigin", sequence)
-                upsertRegister(meta, copy, enqueueApply = true)
+                if (!upsertRegister(meta, copy, enqueueApply = true) && rows.read(REGISTER_KIND, target) == null) continue
                 rows.delete(PROJECTION_KIND, row.key)
-                put(PROJECTION_KIND, target, JSONObject().put("payload", actual[target]?.payload ?: JSONObject.NULL))
-                put(APPLY_KIND, target, GroupSyncContract.writeMutation(registerValue(target)))
+                project(target, actual[target]?.payload)
+                rows.put(APPLY_KIND, target, "")
             }
             if (page.isEmpty()) break
             after = page.last().key
@@ -251,11 +354,12 @@ class MeshReplica(private val rows: GroupRows, private val now: () -> Long) {
     fun mergeIncoming(mutations: List<GroupMutation>): JSONObject {
         val meta = meta()
         check(mutations.size <= PAGE_SIZE, "batch_limit")
+        val allowCache = cacheWritesAllowed
         var applied = 0
         for (raw in mutations) {
             val mutation = raw.copy(generation = 1)
             validateBusiness(mutation)
-            if (GroupUserData.isObsoleteAnalysis(mutation.key)) continue
+            if (skipCache(mutation.key, mutation.payload, allowCache)) continue
             setClock(meta, GroupSyncContract.nextClock(clock(meta), now(), mutation.version.clock))
             if (upsertRegister(meta, mutation, enqueueApply = true)) applied++
         }
@@ -269,22 +373,31 @@ class MeshReplica(private val rows: GroupRows, private val now: () -> Long) {
     }
 
     fun pendingApply(): List<GroupMutation> = buildList {
+        val allowCache = cacheWritesAllowed
         var bytes = 0
-        for (row in rows.scan(APPLY_KIND)) {
-            // Replay markers reference the winner. Full mutations from older queues remain readable.
-            val raw = row.value.ifEmpty { rows.read(REGISTER_KIND, row.key) ?: throw GroupSyncException("projection_changed") }
-            bytes += raw.toByteArray(Charsets.UTF_8).size
-            if (isNotEmpty() && bytes > 1_048_576) break
-            add(GroupSyncContract.readMutation(JSONObject(raw)).copy(generation = 1))
+        var after = ""
+        while (isEmpty()) {
+            val page = rows.scan(APPLY_KIND, after)
+            if (page.isEmpty()) break
+            for (row in page) {
+                if (!allowCache && GroupUserData.isRebuildable(row.key)) continue
+                // Replay markers reference the winner. Full mutations from older queues remain readable.
+                val raw = row.value.ifEmpty { rows.read(REGISTER_KIND, row.key) ?: throw GroupSyncException("projection_changed") }
+                bytes += raw.toByteArray(Charsets.UTF_8).size
+                if (isNotEmpty() && bytes > 1_048_576) break
+                add(GroupSyncContract.readMutation(JSONObject(raw)).copy(generation = 1))
+            }
+            after = page.last().key
         }
     }
 
     fun reapplyCaches(currentProjection: Map<String, GroupSeed>? = null, canApply: ((String) -> Boolean)? = null) {
+        val allowCache = cacheWritesAllowed
         var after = ""
         while (true) {
             val page = rows.scan(REGISTER_KIND, after)
             for (row in page) {
-                if (!GroupUserData.isCache(row.key)) continue
+                if (!GroupUserData.isCache(row.key) || !allowCache && GroupUserData.isRebuildable(row.key)) continue
                 if (canApply != null && !canApply(row.key)) continue
                 if (currentProjection != null) {
                     val local = currentProjection[row.key]
@@ -304,7 +417,7 @@ class MeshReplica(private val rows: GroupRows, private val now: () -> Long) {
     fun projected(actual: Map<String, GroupSeed>, applied: List<GroupMutation>) {
         for (mutation in applied) {
             check(fingerprint(registerValue(mutation.key)) == fingerprint(mutation), "projection_changed")
-            put(PROJECTION_KIND, mutation.key, JSONObject().put("payload", actual[mutation.key]?.payload ?: JSONObject.NULL))
+            project(mutation.key, actual[mutation.key]?.payload)
             rows.delete(APPLY_KIND, mutation.key)
         }
     }
@@ -332,7 +445,7 @@ class MeshReplica(private val rows: GroupRows, private val now: () -> Long) {
     companion object {
         const val MESH_GROUP_ID = "mesh"
         const val PAGE_SIZE = 200
-        const val MAX_KEYS = 100_000L
+        const val CACHE_SOFT_LIMIT_BYTES = 512L * 1024 * 1024
         const val MAX_PAYLOAD_BYTES = 524_288
         private const val META_KIND = "meta"
         private const val META_KEY = "mesh"

@@ -16,7 +16,7 @@ internal class GroupSqlRows(private val database: JeekDatabase) : GroupRows {
         }
         val quota=JSONObject(stored)
         val count=quota.getLong("rows")+rowDelta;val bytes=quota.getLong("bytes")+byteDelta
-        if(count !in 0..500_000L || bytes !in 0..256L*1024*1024)throw GroupSyncException("group_storage_budget")
+        if(count < 0 || bytes < 0)throw GroupSyncException("storage_accounting")
         db.execSQL("UPDATE sync_group_row SET value=? WHERE kind='quota' AND `key`='global'",arrayOf(JSONObject().put("rows",count).put("bytes",bytes).toString()))
     }
     override fun put(kind: String,key: String,value: String,cursor: Long) {
@@ -81,6 +81,7 @@ internal class GroupSqlRows(private val database: JeekDatabase) : GroupRows {
             deleteRange("$kinds AND `key` IN (" + batch.joinToString(",") { "?" } + ")", *batch.toTypedArray())
         }
         meta.put("registerCount", count("register:mesh"))
+        meta.remove("cacheBytes") // Recount after bulk deletion in the startup transaction.
         put("meta", "mesh", meta.toString())
     }
 

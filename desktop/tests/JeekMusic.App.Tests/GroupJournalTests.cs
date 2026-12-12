@@ -186,7 +186,10 @@ public sealed class GroupJournalTests
         var context = new SyncFeature.GroupContext(new(), s => s, _ => "track");
         Assert.False(GroupSyncService.CanReplayCache(context, GroupUserData.TupleKey("features", "collection:music/1.mp3", "1:1:2:0")));
         var before = server.Rows.StorageStatus();
-        Assert.Equal(256L * 1024 * 1024, before["maxBytes"]!.GetValue<long>());
+        Assert.Null(before["maxBytes"]);
+        Assert.Null(before["maxRows"]);
+        Assert.Equal(1024L * 1024 * 1024, before["cacheSoftLimitBytes"]!.GetValue<long>());
+        Assert.InRange(before["cacheBytes"]!.GetValue<long>(), 1_080_000, 1_090_000);
         server.Tx(() => server.Journal.ReapplyCaches(null, key => GroupSyncService.CanReplayCache(context, key)));
         var queued = server.Rows.StorageStatus();
         Assert.InRange(queued["bytes"]!.GetValue<long>() - before["bytes"]!.GetValue<long>(), 1, 1024);
@@ -199,6 +202,107 @@ public sealed class GroupJournalTests
         Assert.Equal(payload, first[1].Payload);
         server.Tx(() => server.Journal.Projected(new Dictionary<string, GroupSeed>(), first));
         Assert.Equal(payload, Assert.Single(server.Journal.PendingApply()).Payload);
+    }
+
+    [Fact]
+    public void CachePressurePreservesManualLanguageUserEditsAndCheckpointsWithoutReplay()
+    {
+        using var server = new Fixture();
+        var rows = server.Rows;
+        bool available = true;
+        var journal = new MeshJournal(rows, () => 1000, cacheLimit: 2200, cacheSpaceAvailable: () => available);
+        const string reference = "collection:music/专辑🎵/a.mp3";
+        var manual = GroupUserData.TupleKey("language", reference, "MANUAL:1:2:0");
+        var auto = GroupUserData.TupleKey("language", reference, "AUTO:1:2:0");
+        var feature = GroupUserData.TupleKey("features", reference, "7:1:2:0");
+        var tag = GroupUserData.TupleKey("tag", reference, "VOICE");
+        var cover = Change("artist-cover:周深", GroupUserData.Canonical(JsonValue.Create(reference)), 8);
+        string Language(string source) => GroupUserData.Canonical(new JsonObject {
+            ["source"] = source, ["state"] = source == "MANUAL" ? "auto" : "unknown", ["languages"] = new JsonArray(),
+            ["size"] = 1, ["duration_ms"] = 2, ["start_ms"] = 0 });
+        string Feature(int length) => GroupUserData.Canonical(new JsonObject {
+            ["analyzer_version"] = 7, ["size"] = 1, ["duration_ms"] = 2, ["start_ms"] = 0,
+            ["features"] = new JsonObject { ["data"] = new string('a', length) } });
+        var seeds = new Dictionary<string, GroupSeed> {
+            [manual] = new(Language("MANUAL")), [auto] = new(Language("AUTO")), [tag] = new("\"VOCAL\""),
+            ["playlist:one"] = new(null), [feature] = new(Feature(900)) };
+        server.Tx(() => {
+            journal.EnsureInitialized("pc-a", "inc-pc");
+            journal.Capture(seeds);
+            journal.SavePeerCursor("phone", "inc", 17, 1);
+        });
+        var first = GroupSyncContract.ReadMutation(JsonNode.Parse(rows.Read("register:mesh", feature)!)!.AsObject());
+        Assert.Equal(64, JsonNode.Parse(rows.Read("projection:mesh", feature)!)!["sha256"]!.GetValue<string>().Length);
+        var other = Change(GroupUserData.TupleKey("features", "collection:music/b.mp3", "7:1:2:0"), Feature(1350), 6);
+        var before = rows.StorageStatus().ToJsonString();
+        Assert.Throws<IOException>(() => server.Tx(() => { journal.MergeIncoming([other, cover]); throw new IOException(); }));
+        Assert.Equal(before, rows.StorageStatus().ToJsonString());
+        server.Tx(() => journal.MergeIncoming([other, cover]));
+        Assert.Null(rows.Read("register:mesh", feature));
+        Assert.Null(rows.Read("register:mesh", auto));
+        foreach (var key in new[] { manual, tag, "playlist:one", other.Key, cover.Key }) Assert.NotNull(rows.Read("register:mesh", key));
+        Assert.Equal(("inc", 17L, 1L), journal.ReadPeerCursor("phone"));
+        var head = journal.Info()["head"]!.GetValue<long>();
+        server.Tx(() => { journal.Capture(seeds); journal.MergeIncoming([first]); });
+        Assert.Equal(head, journal.Info()["head"]!.GetValue<long>());
+        Assert.Equal(2L, rows.StorageStatus()["cacheEvictions"]!.GetValue<long>());
+        Assert.Equal((long)server.Db.Scalar("SELECT SUM(length(CAST(kind AS BLOB))+length(CAST(key AS BLOB))+length(CAST(value AS BLOB))) FROM sync_group_row WHERE kind='register:mesh' AND key GLOB 'features:*'")!,
+            rows.StorageStatus()["cacheBytes"]!.GetValue<long>());
+        available = false;
+        var reset = Change(cover.Key, null, 10, 2000);
+        server.Tx(() => journal.MergeIncoming([Change(feature, Feature(400), 9, 2000), reset]));
+        Assert.Equal(reset, Assert.Single(journal.PendingApply()));
+        available = true;
+        seeds[feature] = new(Feature(100));
+        server.Tx(() => journal.Capture(seeds));
+        Assert.NotNull(rows.Read("register:mesh", feature));
+    }
+
+    [Fact]
+    public void DurableEditsCrossFormerGlobalLimitsAndKeepPageAndPayloadChecks()
+    {
+        using var server = new Fixture();
+        Setup(server);
+        server.Tx(() =>
+        {
+            var meta = JsonNode.Parse(server.Rows.Read("meta", "mesh")!)!.AsObject();
+            meta["registerCount"] = 100_000;
+            server.Rows.Put("meta", "mesh", meta.ToJsonString());
+        });
+        server.Db.Exec("""UPDATE sync_group_row SET value='{"rows":500000,"bytes":268435456}' WHERE kind='quota'""");
+        var edit = Change("artist-cover:周深", "\"collection:music/a.mp3\"");
+        server.Tx(() => server.Journal.MergeIncoming([edit]));
+        Assert.Equal(edit, Assert.Single(server.Journal.PendingApply()));
+        var status = server.Rows.StorageStatus();
+        Assert.True(status["bytes"]!.GetValue<long>() > 268435456);
+        Assert.True(status["rows"]!.GetValue<long>() > 500000);
+        Assert.Throws<GroupSyncException>(() => server.Journal.PullPage(0, 201));
+        var oversized = edit with { Payload = new string('x', MeshJournal.MaximumPayloadBytes + 1) };
+        Assert.Equal("payload_limit", Assert.Throws<GroupSyncException>(() =>
+            server.Tx(() => server.Journal.MergeIncoming([oversized]))).Code);
+    }
+
+    [Fact]
+    public void ExistingCacheProjectionsMigrateInPlaceWithoutPublishingChanges()
+    {
+        using var server = new Fixture();
+        Setup(server);
+        var key = GroupUserData.TupleKey("features", "collection:music/a.mp3", "7:1:2:0");
+        var payload = """{"analyzer_version":7,"duration_ms":2,"features":{},"size":1,"start_ms":0}""";
+        var seeds = new Dictionary<string, GroupSeed> { [key] = new(payload) };
+        server.Tx(() => {
+            server.Journal.Capture(seeds);
+            var meta = JsonNode.Parse(server.Rows.Read("meta", "mesh")!)!.AsObject();
+            meta.Remove("cacheBytes");
+            server.Rows.Put("meta", "mesh", meta.ToJsonString());
+            server.Rows.Put("projection:mesh", key, new JsonObject { ["payload"] = payload }.ToJsonString());
+            server.Journal.PrepareCacheStorage();
+            server.Journal.PrepareCacheStorage();
+            server.Journal.Capture(seeds);
+        });
+        Assert.Equal(1L, server.Journal.Info()["head"]!.GetValue<long>());
+        Assert.Contains("sha256", server.Rows.Read("projection:mesh", key));
+        Assert.True(server.Rows.StorageStatus()["cacheBytes"]!.GetValue<long>() > 0);
     }
 
     [Fact]

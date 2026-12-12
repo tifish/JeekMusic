@@ -245,6 +245,45 @@ public sealed class SingingLanguageTests
         Assert.Equal("en",SingingLanguage.Parse(subsetRows.Single(r=>r.TrackKey=="song-0000.mp3").Data,"AUTO").Languages.Single());
     }
     [Fact]
+    public async Task FailedCacheWriteRetriesUserChangesButCannotAcknowledgeFailedUserWrites()
+    {
+        using var session = HeadlessUnitTestSession.StartNew(typeof(LayoutRenderingApplication));
+        await session.Dispatch(() => {
+            using var h = new PlayingVisibilityTests.Harness();
+            var sync = new JeekMusic.Sync.SyncFeature();
+            sync.AttachForTests(h.App, "pc-test-1");
+            var rows = h.App.Library.SyncRows;
+            var reference = "collection:music/a.mp3";
+            var key = JeekMusic.Core.Sync.GroupUserData.TupleKey("features", reference, "7:1:2:0");
+            JsonObject Mutation(string name, string payload, int seq) =>
+                JeekMusic.Core.Sync.GroupSyncContract.WriteMutation(new("mesh", 1, name,
+                    new(new(2000 + seq, 0), "phone", "inc", seq), payload));
+            JsonObject Push(params JsonNode[] mutations) => h.App.GroupSync.HandleMesh("mesh_push", "phone",
+                new JsonObject { ["meshSyncProtocol"] = 1, ["mutations"] = new JsonArray(mutations) }, commit => commit());
+            h.App.Db.Exec("""
+                CREATE TEMP TRIGGER refuse_cache BEFORE INSERT ON sync_group_row
+                WHEN NEW.kind='register:mesh' AND NEW.key GLOB 'features:*'
+                BEGIN SELECT RAISE(ABORT,'cache rejected'); END
+                """);
+            var reply = Push(Mutation("artist-cover:周深", "\"collection:music/a.mp3\"", 1),
+                Mutation(key, """{"analyzer_version":7,"duration_ms":2,"features":{},"size":1,"start_ms":0}""", 2));
+            Assert.Equal(2, reply["accepted"]!.GetValue<int>());
+            Assert.Equal(1, reply["applied"]!.GetValue<int>());
+            Assert.NotNull(rows.Read("register:mesh", "artist-cover:周深"));
+            Assert.Null(rows.Read("register:mesh", key));
+            Assert.Equal(1L, h.App.GroupSync.Status()["storage"]!["cacheWriteRetries"]!.GetValue<long>());
+            h.App.Db.Exec("""
+                CREATE TEMP TRIGGER refuse_user BEFORE INSERT ON sync_group_row
+                WHEN NEW.kind='register:mesh' AND NEW.key='artist-cover:其他'
+                BEGIN SELECT RAISE(ABORT,'user rejected'); END
+                """);
+            Assert.Throws<Microsoft.Data.Sqlite.SqliteException>(() => Push(Mutation("artist-cover:其他", "\"collection:music/b.mp3\"", 3)));
+            Assert.Null(rows.Read("register:mesh", "artist-cover:其他"));
+            h.Pump();
+        }, default);
+    }
+
+    [Fact]
     public async Task GroupSyncHandlesCachePushOffUiThreadAndProjectsKeysEquivalently()
     {
         using var session=HeadlessUnitTestSession.StartNew(typeof(LayoutRenderingApplication));

@@ -851,6 +851,11 @@ Android 语言结果显示与后台交换：新版本后台同步在文件检查
 
 `artist_cover` 和 `sync_mesh` 的结果包含 `artistCoverProtocol: 1`。前者的 `waitingForTrack` 表示已指定歌曲，但当前艺术家名下还没有匹配的本地歌曲。输入参数保持不变。可调用 `sync_mesh` 的 `sync` 操作触发与启用同步的电脑交换，Android 在同步轮次中拉取和推送。
 
-用 `sync_mesh` 的 `status` 查询本地同步存储用量。返回的 `storage` 含 `rows`、`bytes` 和对应上限 `maxRows`、`maxBytes`，统计范围包括同步数据和待应用队列。`storage.analyzerVersion` 是当前分析版本。启动时清理旧分析记录、已迁移的旧同步组副本和对应快照。收到旧设备发来的过期分析记录时会确认接收并跳过保存，其他记录继续合并。配额反映数据占用，SQLite 可以复用清理后的空闲页。手机发起的同步失败时，检查 `lan_sync_status.recentEvents` 中的操作和错误码。例如，`mesh_pull` 的 `group_storage_budget` 表示本轮写入会超过配额，事务回滚后用量可能仍低于上限。两个工具的输入参数不变。
+用 `sync_mesh` 的 `status` 查询本地同步存储用量。输入参数和权限保持不变。返回的 `storage` 按 SQLite 中同步表的键、类型和值的 UTF-8 字节数统计，不含索引、数据库空闲页和日志。
+
+- `rows`、`bytes` 为全部同步记录的行数和字节数。旧字段 `maxRows`、`maxBytes` 现在均返回 JSON `null`，表示取消全局上限。调用方应在计算占用率前判断上限是否为空。
+- `cacheBytes` 仅统计可重新生成的分析和自动演唱语言同步记录。用它和 `cacheSoftLimitBytes` 比较。Windows 默认为 1 GiB，Android 为 512 MiB。变更检测摘要、版本信息和待应用标记计入总量，不占缓存预算。手动语言选择及恢复自动的记录始终保留。
+- `cacheProjection=sha256` 表示按摘要比较缓存。`cacheEvictions` 是因超过软上限而清理的累计条数，`cacheWritesPaused` 表示当前磁盘可用空间低于 256 MiB，`cacheWriteRetries` 记录本次启动后因存储写入出错而跳过缓存重试的次数。
+- `analyzerVersion` 为当前分析版本。启动时清理旧分析记录、已迁移的旧同步组副本和快照。过期分析不再写回。诊断旧设备的同步失败时，仍可检查 `lan_sync_status.recentEvents` 中的操作和错误码。
 
 每位艺术家的选择独立合并，冲突沿用同步网络的混合逻辑时钟。选择使用音乐集合标识和相对路径（含 CUE 分轨号），各设备的曲库 ID 和本地路径不会随选择传送。尚未映射的本机歌曲在建立映射后参与同步。接收设备暂时没有歌曲时保留选择，待映射和扫描完成后生效。恢复自动选择会同步清除手动指定，各端按可用封面自行选择。旧版设备跳过封面记录，升级后补收。

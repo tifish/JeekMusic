@@ -8,8 +8,6 @@ namespace JeekMusic.Sync;
 /// <summary>Uses the library transaction so registers, receipts and user data commit together.</summary>
 internal sealed class GroupSqlRows(LibraryDb db) : IGroupRows
 {
-    const long MaximumRows = 500_000;
-    const long MaximumBytes = 256L * 1024 * 1024;
     const int PageBytes = 1_048_576;
     Microsoft.Data.Sqlite.SqliteTransaction? _quotaTx;
     long _quotaRows;
@@ -20,9 +18,22 @@ internal sealed class GroupSqlRows(LibraryDb db) : IGroupRows
     {
         var quota = JsonNode.Parse(Read("quota", "global") ?? throw new IOException("Missing group storage quota"))!.AsObject();
         quota["analyzerVersion"] = Core.Analysis.AnalysisVersions.AnalyzerVersion;
-        quota["maxBytes"] = MaximumBytes;
-        quota["maxRows"] = MaximumRows;
+        var meta = JsonNode.Parse(Read("meta", "mesh") ?? "{}")!.AsObject();
+        quota["maxBytes"] = null;
+        quota["maxRows"] = null;
+        quota["cacheBytes"] = meta["cacheBytes"]?.GetValue<long>() ?? 0;
+        quota["cacheSoftLimitBytes"] = MeshJournal.CacheSoftLimitBytes;
+        quota["cacheEvictions"] = meta["cacheEvictions"]?.GetValue<long>() ?? 0;
+        quota["cacheWritesPaused"] = !CacheSpaceAvailable();
+        quota["cacheProjection"] = "sha256";
         return quota;
+    }
+
+    internal bool CacheSpaceAvailable()
+    {
+        if (db.StoragePath is "" or ":memory:") return true;
+        try { return new DriveInfo(Path.GetPathRoot(Path.GetFullPath(db.StoragePath))!).AvailableFreeSpace >= 256L * 1024 * 1024; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { return false; }
     }
 
     // Called once at startup, inside the transaction that initializes the mesh.
@@ -78,6 +89,7 @@ internal sealed class GroupSqlRows(LibraryDb db) : IGroupRows
         }
         // Never rewind head, origin clocks or peer checkpoints when pruning cached values.
         meta["registerCount"] = Count("register:mesh");
+        meta.Remove("cacheBytes"); // Recount after bulk deletion in the startup transaction.
         Put("meta", "mesh", meta.ToJsonString());
     }
 
@@ -127,8 +139,7 @@ internal sealed class GroupSqlRows(LibraryDb db) : IGroupRows
             }
             var nextRows = _quotaRows + rowDelta;
             var nextBytes = _quotaBytes + byteDelta;
-            if (nextRows is < 0 or > MaximumRows || nextBytes is < 0 or > MaximumBytes)
-                throw new GroupSyncException("group_storage_budget");
+            if (nextRows < 0 || nextBytes < 0) throw new GroupSyncException("storage_accounting");
             _quotaRows = nextRows;
             _quotaBytes = nextBytes;
             _quotaDirty = true;
@@ -136,7 +147,7 @@ internal sealed class GroupSqlRows(LibraryDb db) : IGroupRows
         }
         var current = JsonNode.Parse(Read("quota", "global") ?? throw new IOException("Missing group storage quota"))!.AsObject();
         long count = current["rows"]!.GetValue<long>() + rowDelta, bytes = current["bytes"]!.GetValue<long>() + byteDelta;
-        if (count is < 0 or > MaximumRows || bytes is < 0 or > MaximumBytes) throw new GroupSyncException("group_storage_budget");
+        if (count < 0 || bytes < 0) throw new GroupSyncException("storage_accounting");
         db.Exec("UPDATE sync_group_row SET value=$value WHERE kind='quota' AND key='global'", null,
             ("$value", new JsonObject { ["rows"] = count, ["bytes"] = bytes }.ToJsonString()));
     }

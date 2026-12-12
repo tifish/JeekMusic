@@ -163,6 +163,13 @@ object GroupUserData {
         return version in 0L until com.tinyfish.jeekmusic.analysis.TagRepository.ANALYZER_VERSION.toLong()
     }
 
+    // A MANUAL language record can also be an explicit reset to automatic recognition.
+    fun isRebuildable(key: String): Boolean {
+        if (key.startsWith("features:")) return true
+        if (!key.startsWith("language:")) return false
+        return try { readTuple(key, "language").second.startsWith("AUTO:") } catch (_: GroupSyncException) { false }
+    }
+
     fun isCache(key: String)=key.startsWith("language:") || key.startsWith("features:")
     private fun cacheIdentity(cache: JSONObject,language: Boolean): String {
         fun integer(key: String): Long { val value=cache.get(key);if(value !is Long && value !is Int)invalid();return (value as Number).toLong().also { if(it !in 0..GroupSyncContract.MAX_INTEGER)invalid() } }

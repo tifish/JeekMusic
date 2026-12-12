@@ -196,6 +196,11 @@ public static class GroupUserData
             && version < Analysis.AnalysisVersions.AnalyzerVersion;
     }
 
+    // MANUAL includes explicit resets to automatic recognition. Both are durable user edits.
+    public static bool IsRebuildable(string key) => key.StartsWith("features:", StringComparison.Ordinal) ||
+        (key.StartsWith("language:", StringComparison.Ordinal) && TryParseCacheKey(key) is { } parsed &&
+         parsed.Suffix.StartsWith("AUTO:", StringComparison.Ordinal));
+
     public static bool IsCache(string key)=>key.StartsWith("language:",StringComparison.Ordinal) || key.StartsWith("features:",StringComparison.Ordinal);
     public static (string Kind, string Reference, string Suffix)? TryParseCacheKey(string key)
     {

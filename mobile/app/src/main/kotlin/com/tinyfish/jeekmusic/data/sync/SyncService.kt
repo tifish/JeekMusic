@@ -47,7 +47,10 @@ class SyncService @Inject constructor(
 ) {
     private val mutex = Mutex()
     private val syncRows = GroupSqlRows(db)
-    internal val meshReplica = MeshReplica(syncRows) { System.currentTimeMillis() }
+    private var skipCacheWrites = false // Protected by mutex.
+    internal val meshReplica = MeshReplica(syncRows, cacheSpaceAvailable = {
+        !skipCacheWrites && context.filesDir.usableSpace >= 256L * 1024 * 1024
+    }) { System.currentTimeMillis() }
     private val coverChoices = ArtistCoverChoices(syncRows)
     internal val artistCovers = db.groupSyncRowDao().observeKind(ArtistCoverChoices.KIND)
         .distinctUntilChanged().map { rows ->
@@ -121,6 +124,7 @@ class SyncService @Inject constructor(
         db.withTransaction {
             meshReplica.ensureInitialized(device.id)
             syncRows.pruneRetiredCaches()
+            meshReplica.prepareCacheStorage()
             coverChoices.migrate(legacy)
         }
         loaded = true
@@ -493,6 +497,24 @@ class SyncService @Inject constructor(
     private val featureSeedCache = HashMap<String, FeatureSeedCache>()
 
     private suspend fun <T> meshFrameUnlocked(captureLocal: Boolean = true, operation: suspend (MeshReplica) -> T): T {
+        try {
+            return meshFrameAttempt(captureLocal, operation)
+        } catch (error: android.database.sqlite.SQLiteException) {
+            if (loaded || error !is android.database.sqlite.SQLiteFullException &&
+                error !is android.database.sqlite.SQLiteBlobTooBigException &&
+                error !is android.database.sqlite.SQLiteConstraintException) throw error
+            // Restore the rolled-back journal before retrying durable changes once.
+            skipCacheWrites = true
+            try {
+                ensureLoaded()
+                return meshFrameAttempt(captureLocal, operation)
+            } finally {
+                skipCacheWrites = false
+            }
+        }
+    }
+
+    private suspend fun <T> meshFrameAttempt(captureLocal: Boolean, operation: suspend (MeshReplica) -> T): T {
         applyPendingRules()
         val pendingBinding = metadata.optJSONObject("group_pending_binding")
         if (pendingBinding != null) lan.saveMapping(pendingBinding)
@@ -554,6 +576,7 @@ class SyncService @Inject constructor(
             return result
         }
         var changed = false
+        var committed = false
         try {
             val result = db.withTransaction {
                 if (!meshReplica.active) meshReplica.ensureInitialized(device.id)
@@ -626,6 +649,7 @@ class SyncService @Inject constructor(
                 saveJournal()
                 result
             }
+            committed = true
             groupActive = meshReplica.active
             if (captureLocal) groupLibrarySignatures = librarySignatures
             if (groupActive) adapterSettings.edit().putBoolean("legacy_directory", false).apply()
@@ -633,7 +657,7 @@ class SyncService @Inject constructor(
             if (changed) tags.recomputeAll()
             return result
         } catch (exception: Exception) {
-            loaded = false
+            if (!committed) loaded = false
             throw exception
         }
     }

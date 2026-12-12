@@ -26,11 +26,12 @@ public interface IGroupRows
 /// each key stores only its winning version (or tombstone) indexed by a monotonic local sequence.
 /// All operations MUST run inside the caller's library transaction.
 /// </summary>
-public sealed class MeshJournal(IGroupRows rows, Func<long> now)
+public sealed class MeshJournal(IGroupRows rows, Func<long> now,
+    long cacheLimit = MeshJournal.CacheSoftLimitBytes, Func<bool>? cacheSpaceAvailable = null)
 {
     public const string MeshGroupId = "mesh";
     public const int PageSize = 200;
-    public const int MaximumKeys = 100_000;
+    public const long CacheSoftLimitBytes = 1024L * 1024 * 1024;
     public const int MaximumPayloadBytes = 524_288;
 
     const string MetaKind = "meta";
@@ -49,7 +50,92 @@ public sealed class MeshJournal(IGroupRows rows, Func<long> now)
     static void SetClock(JsonObject meta, GroupClock clock) { meta["clockMs"] = clock.PhysicalMs; meta["clockCounter"] = clock.LogicalCounter; }
 
     JsonObject Meta => Read(MetaKind, MetaKey) ?? throw new GroupSyncException("mesh_not_initialized");
-    void SaveMeta(JsonObject meta) => Put(MetaKind, MetaKey, meta);
+    void SaveMeta(JsonObject meta)
+    {
+        if (N(meta["cacheBytes"]) > cacheLimit) TrimCaches(meta);
+        Put(MetaKind, MetaKey, meta);
+    }
+
+    static long CacheSize(string key, string raw) =>
+        RegisterKind.Length + Encoding.UTF8.GetByteCount(key) + Encoding.UTF8.GetByteCount(raw);
+
+    static string? Digest(string? payload) => payload is null ? null :
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
+
+    void Project(string key, string? payload) => Put(ProjectionKind, key, GroupUserData.IsRebuildable(key)
+        ? new JsonObject { ["sha256"] = Digest(payload) }
+        : new JsonObject { ["payload"] = payload });
+
+    // The budget covers only replaceable register rows. Hashes and version fences are sync metadata.
+    public void PrepareCacheStorage()
+    {
+        var meta = Meta;
+        if (meta["cacheBytes"] is not null && N(meta["cacheBytes"]) <= cacheLimit) return;
+        if (meta["cacheBytes"] is null)
+        {
+            long bytes = 0;
+            foreach (var kind in new[] { RegisterKind, ProjectionKind, ApplyKind })
+            {
+                string after = "";
+                while (true)
+                {
+                    var page = rows.Scan(kind, after);
+                    if (page.Count == 0) break;
+                    foreach (var row in page)
+                    {
+                        if (!GroupUserData.IsRebuildable(row.Key)) continue;
+                        if (kind == RegisterKind) bytes += CacheSize(row.Key, row.Value);
+                        else if (kind == ProjectionKind)
+                        {
+                            var old = JsonNode.Parse(row.Value)!.AsObject();
+                            if (old.ContainsKey("payload")) Project(row.Key, old["payload"]?.GetValue<string>());
+                        }
+                        else if (row.Value.Length != 0) rows.Put(ApplyKind, row.Key, "", row.Cursor);
+                    }
+                    after = page[^1].Key;
+                }
+            }
+            meta["cacheBytes"] = bytes;
+        }
+        SaveMeta(meta);
+    }
+
+    void TrimCaches(JsonObject meta)
+    {
+        long bytes = N(meta["cacheBytes"]), after = 0, removed = 0;
+        // Leave headroom so the next write does not scan the journal again.
+        var target = cacheLimit - cacheLimit / 10;
+        while (bytes > target)
+        {
+            var page = rows.Page(RegisterKind, after, N(meta["head"]));
+            if (page.Count == 0) break;
+            foreach (var row in page)
+            {
+                after = row.Cursor;
+                if (!GroupUserData.IsRebuildable(row.Key)) continue;
+                // Retain the local hash and last version so unchanged captures and peer replays
+                // cannot recreate discarded payloads or circulate them around a mesh.
+                var marker = Read(ProjectionKind, row.Key) ?? new JsonObject();
+                marker["evicted"] = JsonNode.Parse(row.Value)!["version"]!.DeepClone();
+                Put(ProjectionKind, row.Key, marker);
+                rows.Delete(ApplyKind, row.Key);
+                rows.Delete(RegisterKind, row.Key);
+                bytes -= CacheSize(row.Key, row.Value);
+                removed++;
+                if (bytes <= target) break;
+            }
+        }
+        meta["cacheBytes"] = bytes;
+        meta["registerCount"] = N(meta["registerCount"]) - removed;
+        meta["cacheEvictions"] = N(meta["cacheEvictions"]) + removed;
+    }
+
+    bool CacheWritesAllowed => cacheLimit > 0 && (cacheSpaceAvailable?.Invoke() ?? true);
+
+    static bool SkipCache(string key, string? payload, bool allowed) => GroupUserData.IsRebuildable(key) &&
+        (!allowed || GroupUserData.IsObsoleteAnalysis(key) ||
+            payload is not null && Encoding.UTF8.GetByteCount(payload) > MaximumPayloadBytes);
+
     public bool Active => rows.Read(MetaKind, MetaKey) is not null;
 
     public void EnsureInitialized(string actorId, string? preferredIncarnation = null)
@@ -115,6 +201,7 @@ public sealed class MeshJournal(IGroupRows rows, Func<long> now)
             ["clockMs"] = clockMs,
             ["clockCounter"] = clockCounter,
             ["registerCount"] = registerCount,
+            ["cacheBytes"] = legacy is null ? 0L : null,
             ["seeded"] = seeded,
         });
     }
@@ -172,7 +259,9 @@ public sealed class MeshJournal(IGroupRows rows, Func<long> now)
 
     bool UpsertRegister(JsonObject meta, GroupMutation mutation, bool enqueueApply)
     {
-        var old = Read(RegisterKind, mutation.Key);
+        var cache = GroupUserData.IsRebuildable(mutation.Key);
+        var previousRaw = rows.Read(RegisterKind, mutation.Key);
+        var old = previousRaw is null ? null : JsonNode.Parse(previousRaw)!.AsObject();
         if (old is not null)
         {
             var previous = GroupSyncContract.ReadMutation(old);
@@ -187,24 +276,27 @@ public sealed class MeshJournal(IGroupRows rows, Func<long> now)
         }
         else
         {
-            var count = N(meta["registerCount"]);
-            Check(count < MaximumKeys, "register_limit");
-            meta["registerCount"] = count + 1;
+            if (cache && Read(ProjectionKind, mutation.Key)?["evicted"] is JsonObject evicted &&
+                GroupSyncContract.Compare(mutation.Version, GroupSyncContract.ReadVersion(evicted)) <= 0) return false;
+            meta["registerCount"] = N(meta["registerCount"]) + 1;
         }
 
         var seq = N(meta["head"]) + 1;
         Check(seq <= GroupSyncContract.MaxInteger, "stream_exhausted");
         meta["head"] = seq;
         var written = GroupSyncContract.WriteMutation(mutation with { GroupId = MeshGroupId, Generation = 1 });
-        Put(RegisterKind, mutation.Key, written, seq);
-        if (enqueueApply) Put(ApplyKind, mutation.Key, written, seq);
+        var raw = written.ToJsonString();
+        rows.Put(RegisterKind, mutation.Key, raw, seq);
+        if (cache) meta["cacheBytes"] = N(meta["cacheBytes"]) + CacheSize(mutation.Key, raw) -
+            (previousRaw is null ? 0 : CacheSize(mutation.Key, previousRaw));
+        if (enqueueApply) rows.Put(ApplyKind, mutation.Key, cache ? "" : raw, seq);
         return true;
     }
 
     public void Capture(IReadOnlyDictionary<string, GroupSeed> current)
     {
         var meta = Meta;
-        Check(current.Count <= MaximumKeys, "register_limit");
+        var allowCache = CacheWritesAllowed;
         var existing = new Dictionary<string, string>(StringComparer.Ordinal);
         var changed = new SortedDictionary<string, GroupSeed>(StringComparer.Ordinal);
         string after = "";
@@ -225,11 +317,13 @@ public sealed class MeshJournal(IGroupRows rows, Func<long> now)
         }
         foreach (var (key, seed) in current)
         {
-            if (GroupUserData.IsObsoleteAnalysis(key)) continue;
+            if (SkipCache(key, seed.Payload, allowCache)) continue;
             if (existing.TryGetValue(key, out var raw))
             {
                 var projected = JsonNode.Parse(raw)!.AsObject();
-                if ((projected["payload"] is null ? null : S(projected["payload"])) == seed.Payload) continue;
+                if (projected.ContainsKey("sha256")
+                    ? projected["sha256"]?.GetValue<string>() == Digest(seed.Payload)
+                    : projected["payload"]?.GetValue<string>() == seed.Payload) continue;
             }
             changed[key] = seed;
         }
@@ -254,10 +348,10 @@ public sealed class MeshJournal(IGroupRows rows, Func<long> now)
                 new(clock, S(meta["actorId"]), S(meta["incarnation"]), sequence), seed.Payload);
             ValidateBusiness(mutation);
             meta["nextOrigin"] = sequence;
-            UpsertRegister(meta, mutation, enqueueApply: true);
-            Put(ProjectionKind, key, new JsonObject { ["payload"] = seed.Payload });
-            var winner = RegisterValue(key);
-            if (winner.Payload == seed.Payload) rows.Delete(ApplyKind, key);
+            var won = UpsertRegister(meta, mutation, enqueueApply: true);
+            if (!won && rows.Read(RegisterKind, key) is null) continue;
+            Project(key, seed.Payload);
+            if (won || RegisterValue(key).Payload == seed.Payload) rows.Delete(ApplyKind, key);
         }
         meta["seeded"] = true;
         SaveMeta(meta);
@@ -266,6 +360,7 @@ public sealed class MeshJournal(IGroupRows rows, Func<long> now)
     public void RebindReferences(Func<string, string> referenceMap, IReadOnlyDictionary<string, GroupSeed> actual)
     {
         var meta = Meta;
+        var allowCache = CacheWritesAllowed;
         string after = "";
         while (true)
         {
@@ -273,7 +368,7 @@ public sealed class MeshJournal(IGroupRows rows, Func<long> now)
             foreach (var row in page)
             {
                 var target = GroupUserData.RebindKey(row.Key, referenceMap);
-                if (target == row.Key) continue;
+                if (target == row.Key || !allowCache && GroupUserData.IsRebuildable(target)) continue;
                 var source = GroupSyncContract.ReadMutation(JsonNode.Parse(row.Value)!.AsObject());
                 long sequence = checked(N(meta["nextOrigin"]) + 1);
                 Check(sequence <= GroupSyncContract.MaxInteger, "origin_exhausted");
@@ -286,10 +381,10 @@ public sealed class MeshJournal(IGroupRows rows, Func<long> now)
                 };
                 ValidateBusiness(copy);
                 meta["nextOrigin"] = sequence;
-                UpsertRegister(meta, copy, enqueueApply: true);
+                if (!UpsertRegister(meta, copy, enqueueApply: true) && rows.Read(RegisterKind, target) is null) continue;
                 rows.Delete(ProjectionKind, row.Key);
-                Put(ProjectionKind, target, new JsonObject { ["payload"] = actual.GetValueOrDefault(target)?.Payload });
-                Put(ApplyKind, target, GroupSyncContract.WriteMutation(RegisterValue(target)));
+                Project(target, actual.GetValueOrDefault(target)?.Payload);
+                rows.Put(ApplyKind, target, "");
             }
             if (page.Count == 0) break;
             after = page[^1].Key;
@@ -330,13 +425,13 @@ public sealed class MeshJournal(IGroupRows rows, Func<long> now)
     {
         var meta = Meta;
         Check(mutations.Count <= PageSize, "batch_limit");
+        var allowCache = CacheWritesAllowed;
         int applied = 0;
         foreach (var raw in mutations)
         {
             var mutation = raw with { Generation = 1 };
             ValidateBusiness(mutation);
-            // Acknowledge retired caches so old peers advance without restoring them.
-            if (GroupUserData.IsObsoleteAnalysis(mutation.Key)) continue;
+            if (SkipCache(mutation.Key, mutation.Payload, allowCache)) continue;
             SetClock(meta, GroupSyncContract.NextClock(Clock(meta), now(), mutation.Version.Clock));
             if (UpsertRegister(meta, mutation, enqueueApply: true)) applied++;
         }
@@ -353,28 +448,38 @@ public sealed class MeshJournal(IGroupRows rows, Func<long> now)
 
     public IReadOnlyList<GroupMutation> PendingApply()
     {
+        var allowCache = CacheWritesAllowed;
         var pending = new List<GroupMutation>();
         int bytes = 0;
-        foreach (var row in rows.Scan(ApplyKind))
+        string after = "";
+        while (pending.Count == 0)
         {
-            // Cache replay markers refer to the winner in this transaction. Older queues contain the full mutation.
-            var raw = row.Value.Length == 0 ? rows.Read(RegisterKind, row.Key) ?? throw new GroupSyncException("projection_changed") : row.Value;
-            bytes += Encoding.UTF8.GetByteCount(raw);
-            if (pending.Count > 0 && bytes > 1_048_576) break;
-            pending.Add(GroupSyncContract.ReadMutation(JsonNode.Parse(raw)!.AsObject()) with { Generation = 1 });
+            var page = rows.Scan(ApplyKind, after);
+            if (page.Count == 0) break;
+            foreach (var row in page)
+            {
+                if (!allowCache && GroupUserData.IsRebuildable(row.Key)) continue;
+                // Replay markers reference the winner. Older queues contain full mutations.
+                var raw = row.Value.Length == 0 ? rows.Read(RegisterKind, row.Key) ?? throw new GroupSyncException("projection_changed") : row.Value;
+                bytes += Encoding.UTF8.GetByteCount(raw);
+                if (pending.Count > 0 && bytes > 1_048_576) break;
+                pending.Add(GroupSyncContract.ReadMutation(JsonNode.Parse(raw)!.AsObject()) with { Generation = 1 });
+            }
+            after = page[^1].Key;
         }
         return pending;
     }
 
     public void ReapplyCaches(IReadOnlyDictionary<string, GroupSeed>? currentProjection = null, Func<string, bool>? canApply = null)
     {
+        var allowCache = CacheWritesAllowed;
         string after = "";
         while (true)
         {
             var page = rows.Scan(RegisterKind, after);
             foreach (var row in page)
             {
-                if (!GroupUserData.IsCache(row.Key)) continue;
+                if (!GroupUserData.IsCache(row.Key) || !allowCache && GroupUserData.IsRebuildable(row.Key)) continue;
                 if (canApply is not null && !canApply(row.Key)) continue;
                 if (currentProjection is not null && currentProjection.TryGetValue(row.Key, out var local))
                 {
@@ -396,7 +501,7 @@ public sealed class MeshJournal(IGroupRows rows, Func<long> now)
         {
             var current = RegisterValue(mutation.Key);
             Check(Fingerprint(current) == Fingerprint(mutation), "projection_changed");
-            Put(ProjectionKind, mutation.Key, new JsonObject { ["payload"] = actual.GetValueOrDefault(mutation.Key)?.Payload });
+            Project(mutation.Key, actual.GetValueOrDefault(mutation.Key)?.Payload);
             rows.Delete(ApplyKind, mutation.Key);
         }
     }

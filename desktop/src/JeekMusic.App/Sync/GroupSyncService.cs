@@ -27,6 +27,8 @@ public sealed partial class GroupSyncService
     string lastError = "";
     long lastSuccess;
     int projectedLibraryVersion = -1;
+    bool skipCacheWrites; // Accessed only inside frameGate.
+    long cacheWriteRetries;
 
     public bool Active => active;
     public bool Coordinator => true; // Every peer is equal in the mesh.
@@ -50,7 +52,8 @@ public sealed partial class GroupSyncService
     public GroupSyncService(AppServices app)
     {
         this.app = app;
-        mesh = new MeshJournal(app.Library.SyncRows, () => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        mesh = new MeshJournal(app.Library.SyncRows, () => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            cacheSpaceAvailable: () => !skipCacheWrites && app.Library.SyncRows.CacheSpaceAvailable());
         Refresh();
         app.OnExit += Stop;
     }
@@ -84,7 +87,11 @@ public sealed partial class GroupSyncService
                 app.Db.InTransaction(() =>
                 {
                     mesh.EnsureInitialized(feature.DeviceId);
-                    if (pruneCaches) app.Library.SyncRows.PruneRetiredCaches();
+                    if (pruneCaches)
+                    {
+                        app.Library.SyncRows.PruneRetiredCaches();
+                        mesh.PrepareCacheStorage();
+                    }
                 });
             }
             Refresh();
@@ -113,6 +120,7 @@ public sealed partial class GroupSyncService
             result["mode"] = "mesh";
             result["artistCoverProtocol"] = 1;
             result["storage"] = app.Library.SyncRows.StorageStatus();
+            result["storage"]!["cacheWriteRetries"] = Interlocked.Read(ref cacheWriteRetries);
             result["joined"] = active;
             result["meshId"] = meshId;
             result["lastError"] = lastError;
@@ -153,7 +161,7 @@ public sealed partial class GroupSyncService
             }
             var context = initialContext ?? bridge.PrepareGroupContext(Bindings());
             var libraryVersion = app.Library.Snapshot.Version;
-            void Commit() => app.Db.InTransaction(() =>
+            void Attempt() => app.Db.InTransaction(() =>
             {
                 var existed = mesh.Active;
                 if (!existed) mesh.EnsureInitialized(bridge.DeviceId);
@@ -186,6 +194,22 @@ public sealed partial class GroupSyncService
                     changed |= apply.Any(m => !GroupUserData.IsArtistCover(m.Key));
                 }
             });
+            void Commit()
+            {
+                try { Attempt(); }
+                catch (Microsoft.Data.Sqlite.SqliteException e) when (e.SqliteErrorCode is 13 or 18 or 19 && resultingContext is null)
+                {
+                    // Exception filters run before InTransaction unwinds. Check nesting after rollback.
+                    lock (app.Db.Gate) if (app.Db.CurrentTransaction is not null) throw;
+                    // FULL, TOOBIG or a rejected write. Retry the rolled-back transaction once
+                    // under the same authorization. Durable write failures must still propagate.
+                    Interlocked.Increment(ref cacheWriteRetries);
+                    changed = coversChanged = false;
+                    skipCacheWrites = true;
+                    try { Attempt(); }
+                    finally { skipCacheWrites = false; }
+                }
+            }
             if (authorization is null) Commit(); else authorization(Commit);
             if (captureLocal) projectedLibraryVersion = libraryVersion;
             Refresh();

@@ -117,168 +117,91 @@ class LanEndpointRoutingTest {
     }
 
     @Test fun connectPrefersLanOverExternalEvenWhenActiveHostIsExternal() {
-        val (sslContext, pin) = createTestTlsContext()
-        val lanHit = AtomicBoolean(false)
-        val extHit = AtomicBoolean(false)
-
-        val lanServer = startOneShotServer(sslContext, lanHit) {
-            JSONObject()
-                .put("lanFirstProtocol", 1)
-                .put("lanEndpoints", JSONArray().put(JSONObject().put("host", "192.168.1.88").put("port", 39843)))
-                .put("externalEndpoint", JSONObject().put("host", "home.example.com").put("port", 49000))
-        }
-        val extServer = startOneShotServer(sslContext, extHit) { JSONObject() }
-
-        try {
-            val connection = JSONObject()
-                .put("host", "localhost")
-                .put("port", extServer.localPort)
-                .put("pin", pin)
-                .put("deviceId", "phone-test")
-                .put("token", "token-test")
-                .put("lanEndpoints", JSONArray().put(JSONObject().put("host", "127.0.0.1").put("port", lanServer.localPort)))
-                .put("externalEndpoint", JSONObject().put("host", "localhost").put("port", extServer.localPort))
-
-            var connectedViaLan: Boolean? = null
-            var connectedHost: String? = null
-            var advertisedLan: List<LanDiscovery.Endpoint>? = null
-            var advertisedExt: LanDiscovery.Endpoint? = null
-
-            val observer = object : LanProtocol.EndpointObserver {
-                override fun onConnected(host: String, port: Int, viaLan: Boolean) {
-                    connectedHost = host
-                    connectedViaLan = viaLan
-                }
-
-                override fun onAdvertised(
-                    lanEndpoints: List<LanDiscovery.Endpoint>,
-                    externalEndpoint: LanDiscovery.Endpoint?,
-                    hasExternalField: Boolean,
-                ) {
-                    advertisedLan = lanEndpoints
-                    advertisedExt = externalEndpoint
-                }
+        val (tls, pin) = createTestTlsContext()
+        val externalHit = AtomicBoolean()
+        val reply = capabilities()
+            .put("lanEndpoints", JSONArray().put(endpoint("192.168.1.88", 39843)))
+            .put("externalEndpoint", endpoint("home.example.com", 49000))
+        startOneShotServer(tls, reply).use { lan ->
+            startOneShotServer(tls, JSONObject(), externalHit).use { external ->
+                val route = probe(pin, listOf(lan.localPort), external.localPort, activeExternal = true)
+                assertFalse("External server should not be touched when LAN succeeds", externalHit.get())
+                assertEquals(LanDiscovery.Endpoint("127.0.0.1", lan.localPort), route.connected)
+                assertEquals(true, route.viaLan)
+                assertEquals(listOf(LanDiscovery.Endpoint("192.168.1.88", 39843)), route.advertisedLan)
+                assertEquals(LanDiscovery.Endpoint("home.example.com", 49000), route.advertisedExt)
             }
-
-            LanProtocol(connection, null, observer).use { client ->
-                val caps = client.call("capabilities")
-                assertEquals(1, caps.getInt("lanFirstProtocol"))
-            }
-
-            assertTrue("Expected LAN server to be used first", lanHit.get())
-            assertFalse("External server should not be touched when LAN succeeds", extHit.get())
-            assertEquals("127.0.0.1", connectedHost)
-            assertEquals(true, connectedViaLan)
-            assertEquals(listOf(LanDiscovery.Endpoint("192.168.1.88", 39843)), advertisedLan)
-            assertEquals(LanDiscovery.Endpoint("home.example.com", 49000), advertisedExt)
-        } finally {
-            runCatching { lanServer.close() }
-            runCatching { extServer.close() }
         }
     }
 
     @Test fun connectFallsBackToExternalWhenLanIsUnreachableAndUpdatesAdvertisedEndpoints() {
-        val (sslContext, pin) = createTestTlsContext()
-        val extHit = AtomicBoolean(false)
-        val deadPort = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
-
-        val extServer = startOneShotServer(sslContext, extHit) {
-            JSONObject()
-                .put("lanFirstProtocol", 1)
-                .put("lanEndpoints", JSONArray().put(JSONObject().put("host", "192.168.50.10").put("port", 39843)))
-                .put("externalEndpoint", JSONObject.NULL)
-        }
-
-        try {
-            val connection = JSONObject()
-                .put("host", "127.0.0.1")
-                .put("port", deadPort)
-                .put("pin", pin)
-                .put("deviceId", "phone-test")
-                .put("token", "token-test")
-                .put("lanEndpoints", JSONArray().put(JSONObject().put("host", "127.0.0.1").put("port", deadPort)))
-                .put("externalEndpoint", JSONObject().put("host", "localhost").put("port", extServer.localPort))
-
-            var connectedViaLan: Boolean? = null
-            var advertisedLan: List<LanDiscovery.Endpoint>? = null
-            var advertisedExt: LanDiscovery.Endpoint? = LanDiscovery.Endpoint("sentinel", 1)
-            var advertisedHasExternal = false
-
-            val observer = object : LanProtocol.EndpointObserver {
-                override fun onConnected(host: String, port: Int, viaLan: Boolean) {
-                    connectedViaLan = viaLan
-                }
-
-                override fun onAdvertised(
-                    lanEndpoints: List<LanDiscovery.Endpoint>,
-                    externalEndpoint: LanDiscovery.Endpoint?,
-                    hasExternalField: Boolean,
-                ) {
-                    advertisedLan = lanEndpoints
-                    advertisedExt = externalEndpoint
-                    advertisedHasExternal = hasExternalField
-                }
-            }
-
-            LanProtocol(connection, null, observer).use { client ->
-                client.call("capabilities")
-            }
-
-            assertTrue("Expected fallback to external server", extHit.get())
-            assertEquals(false, connectedViaLan)
-            assertEquals(listOf(LanDiscovery.Endpoint("192.168.50.10", 39843)), advertisedLan)
-            assertTrue(advertisedHasExternal)
-            assertNull(advertisedExt)
-        } finally {
-            runCatching { extServer.close() }
+        val (tls, pin) = createTestTlsContext()
+        val reply = capabilities()
+            .put("lanEndpoints", JSONArray().put(endpoint("192.168.50.10", 39843)))
+            .put("externalEndpoint", JSONObject.NULL)
+        startOneShotServer(tls, reply).use { external ->
+            val route = probe(pin, listOf(deadPort()), external.localPort)
+            assertEquals(external.localPort, route.connected?.port)
+            assertEquals(false, route.viaLan)
+            assertEquals(listOf(LanDiscovery.Endpoint("192.168.50.10", 39843)), route.advertisedLan)
+            assertTrue(route.hasExternal)
+            assertNull(route.advertisedExt)
         }
     }
 
     @Test fun parallelLanProbeConnectsToLiveLanCandidateEvenWhenOtherLanCandidatesAreDead() {
-        val (sslContext, pin) = createTestTlsContext()
-        val liveHit = AtomicBoolean(false)
-        val deadPort1 = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
-        val deadPort2 = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
-        val liveServer = startOneShotServer(sslContext, liveHit) { JSONObject().put("lanFirstProtocol", 1) }
+        val (tls, pin) = createTestTlsContext()
+        startOneShotServer(tls, capabilities()).use { live ->
+            val route = probe(pin, listOf(deadPort(), deadPort(), live.localPort))
+            assertEquals(live.localPort, route.connected?.port)
+            assertEquals(true, route.viaLan)
+        }
+    }
 
-        try {
-            val connection = JSONObject()
-                .put("host", "127.0.0.1")
-                .put("port", deadPort1)
-                .put("pin", pin)
-                .put("deviceId", "phone-test")
-                .put("token", "token-test")
-                .put("lanEndpoints", JSONArray()
-                    .put(JSONObject().put("host", "127.0.0.1").put("port", deadPort1))
-                    .put(JSONObject().put("host", "127.0.0.1").put("port", deadPort2))
-                    .put(JSONObject().put("host", "127.0.0.1").put("port", liveServer.localPort)))
+    private fun capabilities() = JSONObject().put("lanFirstProtocol", 1)
+    private fun endpoint(host: String, port: Int) = JSONObject().put("host", host).put("port", port)
+    private fun deadPort() = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
 
-            var connectedPort: Int? = null
-            var connectedViaLan: Boolean? = null
-            val observer = object : LanProtocol.EndpointObserver {
-                override fun onConnected(host: String, port: Int, viaLan: Boolean) {
-                    connectedPort = port
-                    connectedViaLan = viaLan
-                }
-            }
+    private fun probe(pin: String, lanPorts: List<Int>, externalPort: Int? = null, activeExternal: Boolean = false): Route {
+        val active = if (activeExternal) endpoint("localhost", requireNotNull(externalPort))
+                     else endpoint("127.0.0.1", lanPorts.first())
+        val connection = active.put("pin", pin).put("deviceId", "phone-test").put("token", "token-test")
+            .put("lanEndpoints", JSONArray(lanPorts.map { endpoint("127.0.0.1", it) }))
+        if (externalPort != null) connection.put("externalEndpoint", endpoint("localhost", externalPort))
+        val route = Route()
+        LanProtocol(connection, null, route).use { client ->
+            assertEquals(1, client.call("capabilities").getInt("lanFirstProtocol"))
+        }
+        return route
+    }
 
-            LanProtocol(connection, null, observer).use { client ->
-                val caps = client.call("capabilities")
-                assertEquals(1, caps.getInt("lanFirstProtocol"))
-            }
+    private class Route : LanProtocol.EndpointObserver {
+        var connected: LanDiscovery.Endpoint? = null
+        var viaLan: Boolean? = null
+        var advertisedLan: List<LanDiscovery.Endpoint>? = null
+        var advertisedExt: LanDiscovery.Endpoint? = null
+        var hasExternal = false
 
-            assertTrue(liveHit.get())
-            assertEquals(liveServer.localPort, connectedPort)
-            assertEquals(true, connectedViaLan)
-        } finally {
-            runCatching { liveServer.close() }
+        override fun onConnected(host: String, port: Int, viaLan: Boolean) {
+            connected = LanDiscovery.Endpoint(host, port)
+            this.viaLan = viaLan
+        }
+
+        override fun onAdvertised(
+            lanEndpoints: List<LanDiscovery.Endpoint>,
+            externalEndpoint: LanDiscovery.Endpoint?,
+            hasExternalField: Boolean,
+        ) {
+            advertisedLan = lanEndpoints
+            advertisedExt = externalEndpoint
+            hasExternal = hasExternalField
         }
     }
 
     private fun startOneShotServer(
         sslContext: SSLContext,
-        hitFlag: AtomicBoolean,
-        capabilitiesReply: () -> JSONObject,
+        capabilitiesReply: JSONObject,
+        hitFlag: AtomicBoolean? = null,
     ): SSLServerSocket {
         val server = sslContext.serverSocketFactory.createServerSocket(
             0,
@@ -290,7 +213,7 @@ class LanEndpointRoutingTest {
                 val socket = server.accept() as SSLSocket
                 socket.use { s ->
                     s.startHandshake()
-                    hitFlag.set(true)
+                    hitFlag?.set(true)
                     val input = DataInputStream(s.inputStream)
                     val output = DataOutputStream(s.outputStream)
 
@@ -318,7 +241,7 @@ class LanEndpointRoutingTest {
 
                     val body = readFrame()
                     assertEquals("capabilities", body.getString("op"))
-                    writeFrame(capabilitiesReply())
+                    writeFrame(capabilitiesReply)
                 }
             }
         }

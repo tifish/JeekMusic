@@ -64,10 +64,10 @@ class NextAlwaysPlayerTest {
 
     @Test
     fun previousKeepsMedia3RestartThresholdIncludingFirstItemAtZero() {
-        for (position in listOf(3_001L, 30_000L)) {
+        for (position in listOf(3_000L, 3_001L)) {
             val h = Harness().apply { this.position = position }
             h.sessionPlayer.seekToPrevious()
-            assertEquals(1, h.index)
+            assertEquals(if (position == 3_000L) 0 else 1, h.index)
             assertEquals(0L, h.position)
             assertTrue(h.playing)
             assertEquals(listOf("seekToPrevious", "play"), h.calls)
@@ -338,21 +338,14 @@ class NextAlwaysPlayerTest {
         fun testError() = object : PlaybackException("failure", null, ERROR_CODE_UNSPECIFIED, Bundle.EMPTY, 0L) {}
     }
 
-    /** 这就是不能用 Kotlin `by` 委托的原因：Java 默认方法不会被转发。 */
     @Test
-    fun kotlinDelegationDropsJavaDefaultMethods() {
-        val calls = mutableListOf<String>()
+    fun commandsListenerForwardsPlaybackChanges() {
+        val calls = mutableListOf<Boolean>()
         val target = object : Player.Listener {
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                calls += "playing=$isPlaying"
-            }
+            override fun onIsPlayingChanged(isPlaying: Boolean) { calls += isPlaying }
         }
-        val byDelegation = object : Player.Listener by target {}
-        byDelegation.onIsPlayingChanged(true)
-        assertEquals(emptyList<String>(), calls)
-
         CommandsListener(target) { it }.onIsPlayingChanged(true)
-        assertEquals(listOf("playing=true"), calls)
+        assertEquals(listOf(true), calls)
     }
 
     /** 升级 Media3 后 Player.Listener 如果新增了回调，这里会失败，提醒在 CommandsListener 里补上转发。 */

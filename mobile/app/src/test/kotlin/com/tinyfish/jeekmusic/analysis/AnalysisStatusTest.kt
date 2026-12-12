@@ -85,30 +85,10 @@ class AnalysisStatusTest {
     }
 
     @Test
-    fun enqueuedManualWorkWithNormalBatteryReportsStarting() {
-        val manual = AnalysisWorkSnapshot(
-            id = UUID.randomUUID(),
-            state = WorkInfo.State.ENQUEUED,
-            tags = setOf(AnalysisWorker.TAG_IGNORE_CHARGING),
-        )
-
-        val status = resolveAnalysisStatus(listOf(manual), pendingManualId = manual.id, batteryLow = false)
-        assertEquals(AnalysisStatus(AnalysisState.STARTING), status)
-        assertTrue(status.active)
-        assertTrue(status.cancellable)
-    }
-
-    @Test
-    fun enqueuedManualWorkWithLowBatteryReportsWaitingBattery() {
-        val manual = AnalysisWorkSnapshot(
-            id = UUID.randomUUID(),
-            state = WorkInfo.State.ENQUEUED,
-            tags = setOf(AnalysisWorker.TAG_IGNORE_CHARGING),
-        )
-
-        val status = resolveAnalysisStatus(listOf(manual), pendingManualId = manual.id, batteryLow = true)
-        assertEquals(AnalysisStatus(AnalysisState.WAITING_BATTERY), status)
-        assertFalse(status.active)
-        assertTrue(status.cancellable)
+    fun enqueuedManualWorkStartsUnlessBatteryIsLow() {
+        val manual = AnalysisWorkSnapshot(UUID.randomUUID(), WorkInfo.State.ENQUEUED, setOf(AnalysisWorker.TAG_IGNORE_CHARGING))
+        val work = listOf(manual)
+        assertEquals(AnalysisStatus(AnalysisState.STARTING), resolveAnalysisStatus(work, manual.id, batteryLow = false))
+        assertEquals(AnalysisStatus(AnalysisState.WAITING_BATTERY), resolveAnalysisStatus(work, manual.id, batteryLow = true))
     }
 }

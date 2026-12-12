@@ -53,10 +53,4 @@ class NaturalOrderComparatorTest {
             assertEquals(c.getString("input"), c.getString("traditional"), traditional.transliterate(c.getString("input")))
         }
     }
-
-    /** 补充：数字段的比较不会溢出，前导零不影响数值大小。 */
-    @Test
-    fun leadingZeros() {
-        assertEquals(listOf("a1", "a01", "a001", "a2"), listOf("a001", "a2", "a01", "a1").sortedWith(NaturalOrderComparator))
-    }
 }

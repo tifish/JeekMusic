@@ -10,8 +10,11 @@ class SafeTagWriterTest {
     private val lyric = File(assets, "lyrics-after.lrc").readText()
     private val cover = File(assets, "front.jpg").readBytes()
 
+    private val supported = listOf("id3v23.mp3", "id3v24.mp3", "untagged.mp3", "native.flac", "native.ogg", "native.opus", "native.m4a", "untagged.m4a")
+    private val changes = listOf(TagEdit(cover = cover), TagEdit(lyrics = lyric), TagEdit(cover, lyric))
+
     @Test fun fileTagsPreserveUntouchedFieldsAndClearOnlySelectedValues() {
-        for (name in listOf("id3v23.mp3", "id3v24.mp3", "untagged.mp3", "native.flac", "native.ogg", "native.opus", "native.m4a", "untagged.m4a")) {
+        for (name in supported) {
             withFile(name) { file ->
                 val fields = FileTag.entries.associateWith {
                     when (it) {
@@ -44,9 +47,9 @@ class SafeTagWriterTest {
     }
 
     @Test fun sharedNativeCorpus() {
-        for (name in listOf("id3v23.mp3", "id3v24.mp3", "untagged.mp3", "native.flac", "native.ogg", "native.opus", "native.m4a", "untagged.m4a") +
+        for (name in supported + "../review-boundaries/safe-opaque.m4a" +
             listOf("private-v23.mp3", "private-v24.mp3", "private.flac", "private.ogg", "private.opus", "faststart-padded.m4a", "large.ogg", "large.opus").map { "../boundaries/$it" }) {
-            for (change in listOf(TagEdit(cover = cover), TagEdit(lyrics = lyric), TagEdit(cover, lyric))) {
+            for (change in changes) {
                 withFile(name) { file ->
                     val before = file.readBytes()
                     SafeTagWriter.write(file, change)
@@ -77,9 +80,6 @@ class SafeTagWriterTest {
             }
         }
     }
-    @Test fun coverPreservesMultipleLyricSlots() = withFile("multiple-lyrics.mp3") { file ->
-        SafeTagWriter.write(file, TagEdit(cover = cover))
-    }
     @Test fun exactTextAndVersionEncoding() {
         val text = "[offset:-123]\r\n\r\n[00:01.234]中文? Café Ελληνικά العربية 𠮷😀\r\n[00:01.234]Translation\r\n"
         for (name in listOf("id3v23.mp3", "id3v24.mp3", "untagged.mp3")) withFile(name) { file ->
@@ -90,9 +90,16 @@ class SafeTagWriterTest {
         }
     }
     @Test fun allPrivateMultivalueAndDateFramesRemainByteExact() = withFile("id3v23.mp3") { file ->
-        val before = id3Frames(file.readBytes()).filter { it.first !in setOf("APIC", "USLT") }
-        SafeTagWriter.write(file, TagEdit(cover, lyric))
-        val after = id3Frames(file.readBytes()).filter { it.first !in setOf("APIC", "USLT") }
+        assertUntouchedFrames(file, TagEdit(cover, lyric), setOf("APIC", "USLT"))
+    }
+    @Test fun coverPreservesMultipleLyricSlots() = withFile("multiple-lyrics.mp3") { file ->
+        assertUntouchedFrames(file, TagEdit(cover = cover), setOf("APIC"))
+    }
+    private fun assertUntouchedFrames(file: File, edit: TagEdit, changed: Set<String>) {
+        fun untouched() = id3Frames(file.readBytes()).filter { it.first !in changed }
+        val before = untouched()
+        SafeTagWriter.write(file, edit)
+        val after = untouched()
         assertEquals(before.map { it.first }, after.map { it.first })
         before.zip(after).forEach { (a, b) -> assertArrayEquals(a.first, a.second, b.second) }
     }
@@ -118,16 +125,13 @@ class SafeTagWriterTest {
     @Test fun structuralLocationsAndInvalidatedUnknownFramesAreRefused() {
         val names = listOf("unsafe-alter-v23.mp3", "unsafe-alter-v24.mp3") +
             listOf("udta", "movie", "top").flatMap { listOf("unsafe-iloc-$it.m4a", "unsafe-uuid-$it.m4a") }
-        for (name in names) for (change in listOf(TagEdit(cover = cover), TagEdit(lyrics = lyric), TagEdit(cover, lyric))) {
+        for (name in names) for (change in changes) {
             withFile("../review-boundaries/$name") { file ->
                 val before = file.readBytes()
                 assertTrue("Must refuse $name", runCatching { SafeTagWriter.write(file, change) }.isFailure)
                 assertArrayEquals(name, before, file.readBytes())
             }
         }
-    }
-    @Test fun opaqueMp4PayloadIsNotSearchedForBoxNames() = withFile("../review-boundaries/safe-opaque.m4a") { file ->
-        SafeTagWriter.write(file, TagEdit(cover, lyric))
     }
     private fun hasV1(bytes: ByteArray) = bytes.size >= 128 && bytes.copyOfRange(bytes.size - 128, bytes.size - 125).contentEquals(ascii("TAG"))
     private fun id3Frames(bytes: ByteArray): List<Pair<String, ByteArray>> {

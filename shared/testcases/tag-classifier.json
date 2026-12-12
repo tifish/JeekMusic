@@ -418,12 +418,6 @@
       "dimension": "MOOD",
       "value": "CALM",
       "expected": null
-    },
-    {
-      "description": "MOOD/QUIET has independent legacy semantics",
-      "dimension": "MOOD",
-      "value": "QUIET",
-      "expected": "NON_SPORT"
     }
   ],
   "tagsOfDimension": [

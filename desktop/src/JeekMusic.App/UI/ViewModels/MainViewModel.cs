@@ -165,7 +165,7 @@ public sealed partial class MainViewModel : ObservableObject
         var node = new NavNode
         {
             Kind = NavKind.Folder, Title = dir.Name, Icon = dir.Dir.Length == 0 ? Icons.Music : Icons.Folder,
-            FolderId = dir.Folder.Id, Dir = dir.Dir, CountText = count.ToString("N0"),
+            Folder = dir, FolderId = dir.Folder.Id, Dir = dir.Dir, CountText = count.ToString("N0"),
             FolderExpansionKey = FolderExpansionState.DirectoryKey(dir.Folder, dir.Dir),
         };
         foreach (var c in dir.Children)
@@ -267,6 +267,7 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] private bool _isFolderView;
     [ObservableProperty] private bool _isAlbumView;
     [ObservableProperty] private ArtistInfo? _headerArtist;
+    [ObservableProperty] private DirNode? _headerFolder;
     [ObservableProperty] private string _albumInfo = "";
     [ObservableProperty] private IReadOnlyList<ArtistInfo> _searchArtists = [];
     [ObservableProperty] private string _scanText = "";
@@ -402,6 +403,7 @@ public sealed partial class MainViewModel : ObservableObject
         RowsGeneration++;
         ComputingRows = false;
         RowsInvalidated?.Invoke();
+        HeaderFolder = Current is NavTarget.Folder folder ? Snapshot.Node(folder.FolderId, folder.Dir) : null;
         if (Snapshot.Folders.Count == 0 && Current is not NavTarget.TemporaryFolder) { Show(ContentKind.Welcome, "", ""); return; }
         var target = Current;
         if (target is null) return;
@@ -423,7 +425,7 @@ public sealed partial class MainViewModel : ObservableObject
                 source = new QueueSource.TemporaryFolder(f.Path);
                 break;
             case NavTarget.Folder f:
-                var node = Snapshot.Node(f.FolderId, f.Dir);
+                var node = HeaderFolder;
                 title = node is null ? L.T("文件夹") : (f.Dir.Length == 0 ? node.Name : node.Folder.DisplayName + "\\" + f.Dir.TrimEnd('\\'));
                 source = new QueueSource.Folder(f.FolderId, f.Dir, IncludeSubfolders);
                 break;

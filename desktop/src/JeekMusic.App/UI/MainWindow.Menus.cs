@@ -37,6 +37,8 @@ public partial class MainWindow
             var t = tracks[0];
             Add(L.T("查看艺术家"), () => GoToArtist(t), t.Artists.Count > 0);
             if (rows.Count == 1 && ArtistCoverItem(t) is { } cover) menu.Items.Add(cover);
+            if (rows.Count == 1 && (_vm.HeaderFolder ?? _app.Library.Snapshot.Node(t.FolderId, t.Dir)) is { } folder)
+                Add(L.T("设为文件夹封面"), async () => await SaveFolderCover(folder, t.Id));
             var artists = t.Artists.Select(name => (Name: name, Key: ArtistSplitter.NameKey(name)))
                 .Where(a => a.Key.Length > 0).DistinctBy(a => a.Key).ToList();
             if (artists.Count == 1) menu.Items.Add(ArtistPinItem(artists[0].Key));
@@ -123,6 +125,7 @@ public partial class MainWindow
         }
         Add(L.T("全部添加到队列"), () => _app.Player.AddToQueue(_vm.Rows.Where(r => r.Track is not null).Select(r => r.Track!.Id).ToList()), any);
         Add(L.T("全选"), () => Table.SelectAll(), any);
+        if (_vm.HeaderFolder is { } folder) Add(L.T("选择文件夹封面"), async () => await ChooseFolderCover(folder));
         switch (_vm.Current)
         {
             case NavTarget.Playlist p:

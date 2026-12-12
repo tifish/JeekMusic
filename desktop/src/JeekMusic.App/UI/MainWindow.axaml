@@ -128,7 +128,13 @@
                     <TreeView.ItemTemplate>
                         <TreeDataTemplate x:DataType="vm:NavNode" ItemsSource="{Binding Children}">
                             <Grid ColumnDefinitions="Auto,*,Auto" Background="Transparent">
-                                <TextBlock Classes="glyph nav-icon" Classes.group="{Binding IsTopLevel}" Text="{Binding Icon}" FontSize="14" ToolTip.Tip="{Binding Title}" />
+                                <TextBlock Classes="glyph nav-icon" Classes.group="{Binding IsTopLevel}" Text="{Binding Icon}" FontSize="14"
+                                           Classes.covered="{Binding #FolderNavImage.Source, Converter={x:Static ObjectConverters.IsNotNull}}" ToolTip.Tip="{Binding Title}" />
+                                <Border Width="24" Height="24" Margin="0,0,8,0" HorizontalAlignment="Left" CornerRadius="5"
+                                        ClipToBounds="True" IsHitTestVisible="False" IsVisible="{Binding Folder, Converter={x:Static ObjectConverters.IsNotNull}}">
+                                    <Image x:Name="FolderNavImage" Stretch="UniformToFill" EffectiveViewportChanged="OnFolderViewportChanged"
+                                           Loaded="OnCoverImageLoaded" Unloaded="OnCoverImageUnloaded" DataContextChanged="OnCoverImageDataContextChanged" />
+                                </Border>
                                 <TextBlock Grid.Column="1" Classes="navtitle nav-name" Classes.group="{Binding IsTopLevel}" Text="{Binding Title}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                                 <TextBlock Grid.Column="2" Classes="secondary navtitle nav-count" Text="{Binding CountText}" FontSize="11" Margin="8,0,6,0" VerticalAlignment="Center" />
                             </Grid>
@@ -185,8 +191,8 @@
                                                 <TextBlock Text="{Binding AvatarText}" FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource ArtistAccentBrush}"
                                                            HorizontalAlignment="Center" VerticalAlignment="Center" />
                                                 <Border CornerRadius="18" ClipToBounds="True">
-                                                    <Image x:Name="ArtistAvatarImage" Stretch="UniformToFill" Loaded="OnArtistAvatarLoaded" Unloaded="OnArtistAvatarUnloaded"
-                                                           DataContextChanged="OnArtistAvatarDataContextChanged" />
+                                                    <Image x:Name="ArtistAvatarImage" Stretch="UniformToFill" Loaded="OnCoverImageLoaded" Unloaded="OnCoverImageUnloaded"
+                                                           DataContextChanged="OnCoverImageDataContextChanged" />
                                                 </Border>
                                             </Panel>
                                         </Button>
@@ -244,6 +250,22 @@
                                         BoxShadow="0 4 14 0 #26000000">
                                     <Image Source="{Binding AlbumCover}" Stretch="UniformToFill" />
                                 </Border>
+                                <Border Grid.RowSpan="2" x:Name="FolderHeaderCover" Width="88" Height="88" Margin="0,0,14,0"
+                                        Classes.hidden="{Binding HeaderFolder, Converter={x:Static ObjectConverters.IsNull}}"
+                                        CornerRadius="10" ClipToBounds="True" Background="#25FFFFFF">
+                                    <Button Click="OnChooseFolderCover" Cursor="Hand"
+                                            ToolTip.Tip="{ui:Tr &apos;选择文件夹封面&apos;}" AutomationProperties.Name="{ui:Tr &apos;选择文件夹封面&apos;}"
+                                            HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Padding="0" Background="Transparent"
+                                            HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" BorderThickness="0">
+                                        <Panel>
+                                            <TextBlock Classes="glyph" Text="{x:Static ui:Icons.Folder}" FontSize="32" Foreground="White"
+                                                       IsVisible="{Binding #FolderHeaderImage.Source, Converter={x:Static ObjectConverters.IsNull}}"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                            <Image x:Name="FolderHeaderImage" DataContext="{Binding HeaderFolder}" Stretch="UniformToFill"
+                                                   Loaded="OnCoverImageLoaded" Unloaded="OnCoverImageUnloaded" DataContextChanged="OnCoverImageDataContextChanged" />
+                                        </Panel>
+                                    </Button>
+                                </Border>
                                 <Border Grid.RowSpan="2" x:Name="ArtistHeaderCover" Width="88" Height="88" Margin="0,0,14,0"
                                         Classes.hidden="{Binding HeaderArtist, Converter={x:Static ObjectConverters.IsNull}}"
                                         CornerRadius="44" ClipToBounds="True" Background="#25FFFFFF">
@@ -254,8 +276,8 @@
                                         <Panel x:DataType="lib:ArtistInfo">
                                             <TextBlock Text="{Binding AvatarText}" FontSize="32" FontWeight="SemiBold" Foreground="White"
                                                        HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                            <Image x:Name="ArtistHeaderImage" Stretch="UniformToFill" Loaded="OnArtistAvatarLoaded"
-                                                   Unloaded="OnArtistAvatarUnloaded" DataContextChanged="OnArtistAvatarDataContextChanged" />
+                                            <Image x:Name="ArtistHeaderImage" Stretch="UniformToFill" Loaded="OnCoverImageLoaded"
+                                                   Unloaded="OnCoverImageUnloaded" DataContextChanged="OnCoverImageDataContextChanged" />
                                         </Panel>
                                     </Button>
                                 </Border>
@@ -318,8 +340,9 @@
                                                     Background="{DynamicResource SubtleBadgeBackgroundBrush}"
                                                     BorderThickness="1" BorderBrush="{DynamicResource SurfaceBorderSubtleBrush}">
                                                 <Panel>
-                                                    <ui:RecordSleeve TrackTitle="{Binding Title}" IsVisible="{Binding Cover, Converter={x:Static ObjectConverters.IsNull}}" IsHitTestVisible="False" />
-                                                    <Image Source="{Binding Cover}" Stretch="UniformToFill" />
+                                                    <ui:RecordSleeve TrackTitle="{Binding Title}" IsVisible="{Binding #SongCoverImage.Source, Converter={x:Static ObjectConverters.IsNull}}" IsHitTestVisible="False" />
+                                                    <Image x:Name="SongCoverImage" Stretch="UniformToFill" Loaded="OnCoverImageLoaded"
+                                                           Unloaded="OnCoverImageUnloaded" DataContextChanged="OnCoverImageDataContextChanged" />
                                                 </Panel>
                                             </Border>
                                             <TextBlock Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center"

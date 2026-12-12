@@ -27,7 +27,6 @@ public sealed partial class SongRow : ObservableObject
 
     [ObservableProperty] private bool _isCurrent;
     [ObservableProperty] private bool _isPlaying;
-    [ObservableProperty] private Avalonia.Media.Imaging.Bitmap? _cover;
 
     public bool Available => Track is not null;
 

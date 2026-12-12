@@ -10,13 +10,7 @@ internal sealed class FolderExpansionState
     const string GroupKey = "folders:v1";
     readonly HashSet<string> _collapsed = new(StringComparer.OrdinalIgnoreCase);
 
-    // 卷身份 + 卷内绝对目录：不依赖显示名、盘符或数据库行号；长度前缀隔开卷和路径。
-    internal static string DirectoryKey(LibraryFolder folder, string dir)
-    {
-        var volume = folder.VolumeId.ToUpperInvariant();
-        var path = (folder.PathInVolume.Replace('/', '\\').TrimEnd('\\') + "\\" + dir.Replace('/', '\\').Trim('\\')).TrimEnd('\\').ToUpperInvariant();
-        return $"folder:v1:{volume.Length}:{volume}:{path}";
-    }
+    internal static string DirectoryKey(LibraryFolder folder, string dir) => folder.DirectoryKey(dir);
 
     static string? Key(NavNode node) => node.Kind == NavKind.Folders ? GroupKey : node.FolderExpansionKey;
 

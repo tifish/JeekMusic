@@ -208,7 +208,9 @@ public partial class MainWindow
             var name = row is null ? sampleName : Part(row, "nav-name") ?? sampleName;
             var count = row is null ? sampleCount : Part(row, "nav-count") ?? sampleCount;
             var icon = row is null ? sampleIcon : Part(row, "nav-icon") ?? sampleIcon;
-            widest = Math.Max(widest, chrome + depth * indent + TextWidth(node.Icon, icon) + icon.Margin.Left + icon.Margin.Right +
+            var iconWidth = TextWidth(node.Icon, icon) + icon.Margin.Left + icon.Margin.Right;
+            if (node.Folder is not null) iconWidth = Math.Max(iconWidth, 24 + 8);
+            widest = Math.Max(widest, chrome + depth * indent + iconWidth +
                 TextWidth(node.Title, name) + name.Margin.Left + name.Margin.Right +
                 TextWidth(node.CountText, count) + count.Margin.Left + count.Margin.Right);
         }

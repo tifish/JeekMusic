@@ -86,4 +86,12 @@ public sealed class LibraryFolder
     public required string DisplayName { get; init; }
     public bool Available { get; set; } = true;
     public long AddedAt { get; init; }
+
+    // 卷身份 + 卷内绝对目录：不依赖显示名、盘符或数据库行号；长度前缀隔开卷和路径。
+    internal string DirectoryKey(string dir)
+    {
+        var volume = VolumeId.ToUpperInvariant();
+        var path = (PathInVolume.Replace('/', '\\').TrimEnd('\\') + "\\" + dir.Replace('/', '\\').Trim('\\')).TrimEnd('\\').ToUpperInvariant();
+        return $"folder:v1:{volume.Length}:{volume}:{path}";
+    }
 }

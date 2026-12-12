@@ -2,7 +2,7 @@
 
 ## 对等网状同步与自动传递授权
 
-同步架构已升级为参考 Syncthing 的**去中心化对等网状同步**（详见[对等网状同步设计](../../docs/mesh-sync.md)）：默认直接采用对等网状模式，移除“同步组 / 主 PC / 协调者”及全局对等同步开关，所有参与同步的机器默认共享同一套数据；接入网络中任意一台设备即自动获得全网所有设备的授权与连接能力，同时每台设备可独立开启或关闭与指定对端的同步开关。移除已退役的 `sync_groups` 兼容包装后，含外观读写在内的完整工具集为 **58 个**（开发版与正式 NativeAOT 一致）。
+同步架构已升级为参考 Syncthing 的**去中心化对等网状同步**（详见[对等网状同步设计](../../docs/mesh-sync.md)）：默认直接采用对等网状模式，移除“同步组 / 主 PC / 协调者”及全局对等同步开关，所有参与同步的机器默认共享同一套数据；接入网络中任意一台设备即自动获得全网所有设备的授权与连接能力，同时每台设备可独立开启或关闭与指定对端的同步开关。移除已退役的 `sync_groups` 兼容包装后，含文件夹封面在内的完整工具集为 **59 个**（开发版与正式 NativeAOT 一致）。
 
 ## 外观和主题色
 
@@ -301,6 +301,7 @@ Windows 客户端内置 MCP 服务，Debug、Release 和 Native AOT 发布包使
 | `get_playlist` | `playlistId`，支持分页。按手动顺序返回条目，保留不可用条目 |
 | `edit_playlist` | `action`：`create` 需 `name`；其余需 `playlistId`。`rename` 需 `name`，`delete` 删除列表，`add` 需 `trackIds`，`remove` 需 `positions`，`move` 需 `positions` 和 `target`（移动前的目标位置，可等于条目数）。触发正常持久化及同步事件，不删除音频文件 |
 | `open_files` | `paths` 为 1–1000 个现存绝对音频路径；先播放，再异步显示第一个成功打开文件所在的临时目录。不注册曲库，返回仅表示排队；状态见 `get_diagnostics.externalFiles` |
+| `folder_cover` | 按曲库根 ID 和相对子目录查询、指定或恢复文件夹封面，详见[文件夹封面](#文件夹封面) |
 | `list_folders` | 无参数。曲库文件夹 ID、名称、完整路径和可用状态（不含临时目录） |
 | `add_folder` | `path` 为存在的绝对目录；如果包含已添加的子目录，需显式提供 `replaceChildren: true` 才会替换。添加后排队扫描 |
 | `remove_folder` | `folderId`。排队移出曲库，保留音频文件 |
@@ -839,6 +840,17 @@ responsesSent 表示已完成 TLS 响应写入，不能代替 Android 已导入�
 
 
 Android 语言结果显示与后台交换：新版本后台同步在文件检查后额外执行元数据交换，文件检查点未变化也执行；不重读音频、不运行识别或标签学习。遵守现有配对、同步开关、网络策略、取消和 Android 后台调度。手机筛选面板根据当前签名的实际缓存显示覆盖率，明确语种/纯音乐/未知计数与本机任务进度分开。可用 metadataSync 的请求、下发和下一轮手机导出数量辅助诊断，仍须以手机导入日志或缓存状态确认落库。
+
+## 文件夹封面
+
+`folder_cover` 与左侧文件夹树、列表页头和歌曲菜单共用封面服务。使用 `list_folders` 的 `id` 作为 `folderId`，或使用 `search_tracks` 的 `folderId` 和新增返回字段 `dir`。省略 `dir` 或传空字符串表示根目录，子目录使用相对路径，支持正斜杠和反斜杠。仅适用于可用的曲库目录，不含临时打开的目录。
+
+- `{"action":"status","folderId":1}` 查询根目录的选择和显示状态。
+- `{"action":"set","folderId":1,"dir":"Rock/Live","trackId":42}` 选择本目录或其子目录中的歌曲。没有封面或不属于该目录时保留原选择。
+- `{"action":"set","folderId":1,"imagePath":"D:/Pictures/cover.jpg"}` 导入本地 JPEG、PNG 或 WebP，最大 20 MiB。只保留缩略图，源图移动后仍可使用。仅 set 操作接受且必须指定 `trackId` 或 `imagePath` 之一。
+- `{"action":"reset","folderId":1}` 清除根目录手动选择，恢复自动。
+
+结果包括 `mode`（`auto`、`track`、`image`）、`automatic`、指定的 `selectedTrackId`、实际使用的 `effectiveTrackId` 和 `hasCover`。没有对应歌曲时 ID 为空。自动模式优先使用当前目录的歌曲，再按子目录顺序查找，同专辑共用封面。指定的歌曲不可用时保留选择并暂用自动封面，无图时显示图标。偏好按卷和目录保存在本机，不同步、不下载、不修改歌曲文件。
 
 ## 艺术家封面
 

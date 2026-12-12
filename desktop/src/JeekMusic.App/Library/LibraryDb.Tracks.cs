@@ -244,6 +244,7 @@ public sealed partial class LibraryDb
     /// <summary>track_key 变了：播放列表、手动修正、分析结果、歌词偏移、队列跟着改。</summary>
     public void RekeyReferences(SqliteTransaction tx, string oldKey, string newKey)
     {
+        Exec("UPDATE kv SET value = $new WHERE key GLOB 'folder-cover:*' AND value = $old", tx, ("$new", newKey), ("$old", oldKey));
         foreach (var table in new[] { "playlist_item", "tag_override", "tag_review", "track_tag", "track_features", "lyrics_offset", "lyrics_cache", "queue_item" })
             Exec($"UPDATE OR REPLACE {table} SET track_key = $new WHERE track_key = $old", tx, ("$new", newKey), ("$old", oldKey));
     }

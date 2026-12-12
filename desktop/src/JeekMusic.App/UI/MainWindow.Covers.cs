@@ -1,5 +1,7 @@
 using Avalonia.Controls;
 using Avalonia.VisualTree;
+using Avalonia.Interactivity;
+using JeekMusic.Library;
 using JeekMusic.Covers;
 using JeekMusic.Infrastructure;
 using JeekMusic.UI.ViewModels;
@@ -9,7 +11,6 @@ namespace JeekMusic.UI;
 public partial class MainWindow
 {
     CoverService? _covers;
-    readonly Dictionary<DataGridRow, CancellationTokenSource> _rowCoverRequests = new();
     readonly SemaphoreSlim _rowCoverSlots = new(4);
 
     /// <summary>只给表格已实现的行加载封面，滚出屏幕时取消并释放行持有的图片。</summary>
@@ -18,62 +19,100 @@ public partial class MainWindow
         void Detach()
         {
             if (_covers is null) return;
-            _covers.Changed -= RefreshRowCovers;
+            _covers.Changed -= RefreshCovers;
             _covers.ArtistCoverChanged -= RefreshArtistAvatars;
+            _covers.FolderCoverChanged -= RefreshFolderCovers;
         }
         if (_covers is not null) Detach();
         else Closed += (_, _) =>
         {
             Detach();
-            foreach (var container in _rowCoverRequests.Keys.ToList()) CancelRowCover(container);
-            foreach (var image in _artistAvatarRequests.Keys.ToList()) CancelArtistAvatar(image);
+            foreach (var image in _coverRequests.Keys.ToList()) CancelCoverImage(image);
         };
         _covers = covers;
-        _covers.Changed += RefreshRowCovers;
+        _covers.Changed += RefreshCovers;
         _covers.ArtistCoverChanged += RefreshArtistAvatars;
-        RefreshRowCovers(null);
+        _covers.FolderCoverChanged += RefreshFolderCovers;
+        RefreshCovers(null);
     }
 
-    void RefreshRowCovers(string? key)
+    void RefreshCovers(string? key)
     {
         RefreshArtistAvatars();
-        foreach (var container in Table.GetVisualDescendants().OfType<DataGridRow>())
-            if (container.Tag is SongRow { Track: { } track } row && (key is null || CoverService.CacheKey(track) == key))
-                LoadRowCover(container, row);
+        RefreshFolderCovers();
+        foreach (var image in Table.GetVisualDescendants().OfType<Image>())
+            if (image.DataContext is SongRow { Track: { } track } && (key is null || CoverService.CacheKey(track) == key))
+                LoadCoverImage(image);
     }
 
-    void CancelRowCover(DataGridRow container)
+    // 艺术家和文件夹可能需要尝试多张专辑，不占用歌曲表格的加载名额。
+    readonly SemaphoreSlim _avatarSlots = new(4);
+    readonly Dictionary<Image, CancellationTokenSource> _coverRequests = new();
+
+    void OnCoverImageLoaded(object? sender, RoutedEventArgs e)
     {
-        if (!_rowCoverRequests.Remove(container, out var request)) return;
-        request.Cancel();
-        request.Dispose();
+        if (sender is Image image) LoadCoverImage(image);
     }
 
-    async void LoadRowCover(DataGridRow container, SongRow row)
+    void OnCoverImageUnloaded(object? sender, RoutedEventArgs e)
     {
-        CancelRowCover(container);
-        row.Cover = null;
-        if (_covers is not { } covers || row.Track is not { } track) return;
+        if (sender is not Image image) return;
+        _visibleFolderImages.Remove(image);
+        CancelCoverImage(image);
+    }
+
+    void OnCoverImageDataContextChanged(object? sender, EventArgs e)
+    {
+        if (sender is Image image) LoadCoverImage(image);
+    }
+
+    void CancelCoverImage(Image image)
+    {
+        if (_coverRequests.Remove(image, out var request))
+        {
+            request.Cancel();
+            request.Dispose();
+        }
+        image.Source = null;
+    }
+
+    // DataGrid 的测量行和显示行可绑定同一个 SongRow。图片归实际控件持有，
+    // 以免测量行卸载时把已显示的封面一同清空。
+    async void LoadCoverImage(Image image)
+    {
+        CancelCoverImage(image);
+        if (!image.IsLoaded || _covers is not { } covers) return;
+        var context = image.DataContext;
+        var folder = context is NavNode nav && _visibleFolderImages.Contains(image) ? nav.Folder : context as DirNode;
+        var song = (context as SongRow)?.Track;
+        if (folder is null && context is not ArtistInfo && song is null) return;
+        var slots = song is null ? _avatarSlots : _rowCoverSlots;
         var request = new CancellationTokenSource();
         var ct = request.Token;
-        _rowCoverRequests[container] = request;
+        _coverRequests[image] = request;
         try
         {
-            await _rowCoverSlots.WaitAsync(ct);
+            await slots.WaitAsync(ct);
             try
             {
-                var bitmap = await covers.BitmapAsync(track, large: false, ct);
-                if (!ct.IsCancellationRequested && ReferenceEquals(container.Tag, row)) row.Cover = bitmap;
+                var bitmap = context switch
+                {
+                    ArtistInfo artist => (await covers.ArtistCoverAsync(artist, ct)).Bitmap,
+                    SongRow => await covers.BitmapAsync(song!, large: false, ct),
+                    _ => (await covers.FolderCoverAsync(folder!, ct)).Bitmap,
+                };
+                if (!ct.IsCancellationRequested && ReferenceEquals(image.DataContext, context))
+                    image.Source = bitmap;
             }
-            finally { _rowCoverSlots.Release(); }
+            finally { slots.Release(); }
         }
         catch (OperationCanceledException) { }
-        catch (Exception e) { Log.Warn("cover", "加载歌曲列表封面失败", e); }
+        catch (Exception e) { Log.Warn("cover", "加载封面失败", e); }
         finally
         {
-            if (_rowCoverRequests.TryGetValue(container, out var active) && ReferenceEquals(active, request))
+            if (_coverRequests.TryGetValue(image, out var active) && ReferenceEquals(active, request))
             {
-                _rowCoverRequests.Remove(container);
+                _coverRequests.Remove(image);
                 request.Dispose();
             }
         }

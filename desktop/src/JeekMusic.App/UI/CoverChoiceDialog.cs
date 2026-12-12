@@ -4,30 +4,33 @@ using Avalonia.Controls.Templates;
 using Avalonia.Layout;
 using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
+using Avalonia.Platform.Storage;
 using JeekMusic.Covers;
 using JeekMusic.Infrastructure;
 using JeekMusic.Library;
 
 namespace JeekMusic.UI;
 
-internal static class ArtistCoverDialog
+internal static class CoverChoiceDialog
 {
-    internal sealed record Selection(long? TrackId);
+    internal sealed record Selection(long? TrackId, string? ImagePath = null);
 
-    internal static async Task<Selection?> Show(Window owner, ArtistInfo artist, CoverService covers)
+    internal static Task<Selection?> Show(Window owner, ArtistInfo artist, CoverService covers) =>
+        Show(owner, L.T("选择艺术家封面"), artist.DisplayName, covers, covers.ArtistChoice(artist), covers.ArtistCandidates(artist).ToList());
+
+    internal static async Task<Selection?> Show(Window owner, string title, string name, CoverService covers,
+        string? choice, List<Track> candidates, bool allowImage = false)
     {
-        var choice = covers.ArtistChoice(artist);
-        var candidates = covers.ArtistCandidates(artist).ToList();
         var window = new Window
         {
-            Title = L.T("选择艺术家封面"), Width = 420, Height = 152 + 88 * Math.Min(5, candidates.Count),
+            Title = title, Width = 420, Height = 152 + 88 * Math.Min(5, candidates.Count),
             MinWidth = 320, MinHeight = 260, Background = owner.Background,
             ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.CenterOwner,
         };
         var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto"), Margin = new Thickness(16) };
         root.Children.Add(new TextBlock
         {
-            Text = artist.DisplayName, FontSize = 19, FontWeight = FontWeight.SemiBold,
+            Text = name, FontSize = 19, FontWeight = FontWeight.SemiBold,
             TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 0, 0, 12),
         });
         var list = new ListBox { ItemsSource = candidates, CornerRadius = new CornerRadius(10) };
@@ -93,6 +96,20 @@ internal static class ArtistCoverDialog
             Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
             Spacing = 8, Margin = new Thickness(0, 12, 0, 0), Children = { auto, cancel },
         };
+        if (allowImage)
+        {
+            var local = new Button { Content = L.T("本地图片…") };
+            local.Click += async (_, _) =>
+            {
+                var files = await window.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+                {
+                    Title = title,
+                    FileTypeFilter = [new FilePickerFileType("JPEG, PNG, WebP") { Patterns = ["*.jpg", "*.jpeg", "*.png", "*.webp"] }],
+                });
+                if (files.FirstOrDefault()?.TryGetLocalPath() is { } path) window.Close(new Selection(null, path));
+            };
+            actions.Children.Insert(0, local);
+        }
         Grid.SetRow(actions, 2);
         root.Children.Add(actions);
         window.Content = root;

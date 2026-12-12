@@ -10,11 +10,17 @@ public static class CoverImages
 
     /// <summary>缩放到最长边不超过 <paramref name="size"/>，编码成 JPEG；不是图片时返回 null。</summary>
     public static byte[]? Scaled(byte[] bytes, int size, int quality = 90)
+        => Scaled(bytes, size, SKEncodedImageFormat.Jpeg, quality);
+
+    // 用户导入的图标可能有透明区域，保留透明度以便直接叠在主题背景上。
+    internal static byte[]? FolderThumbnail(byte[] bytes) => Scaled(bytes, 320, SKEncodedImageFormat.Webp, 90);
+
+    static byte[]? Scaled(byte[] bytes, int size, SKEncodedImageFormat format, int quality)
     {
         using var bitmap = DecodeScaled(bytes, size);
         if (bitmap is null) return null;
         using var image = SKImage.FromBitmap(bitmap);
-        using var data = image.Encode(SKEncodedImageFormat.Jpeg, quality);
+        using var data = image.Encode(format, quality);
         return data?.ToArray();
     }
 

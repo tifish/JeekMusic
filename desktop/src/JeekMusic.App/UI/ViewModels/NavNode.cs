@@ -17,6 +17,7 @@ public sealed partial class NavNode : ObservableObject
     public ObservableCollection<NavNode> Children { get; } = new();
 
     /// <summary>文件夹节点：所在的音乐文件夹和目录。</summary>
+    public DirNode? Folder { get; init; }
     public long FolderId { get; init; }
     public string Dir { get; init; } = "";
     /// <summary>本机展开偏好的身份，与选择/曲库业务 Key 分开。</summary>

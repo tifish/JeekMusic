@@ -37,6 +37,21 @@ public sealed class ArtistListTests
     });
 
     [Fact]
+    public Task FolderHeaderUsesTheSameDirectoryAsTheTreeAndClearsOnNavigation() => Run(() =>
+    {
+        using var h = new Harness(["Amber", "Beryl"]);
+        var vm = h.Window.ViewModel;
+        var image = h.Window.FindControl<Image>("FolderHeaderImage")!;
+        vm.Navigate(new NavTarget.Folder(h.FolderId, "")); h.Pump();
+        var node = Assert.Single(vm.Nav.Single(n => n.Kind == NavKind.Folders).Children).Folder!;
+        Assert.Same(node, image.DataContext);
+        Assert.Equal(node.Tracks.OrderBy(t => t.FileName), h.App.CoverArt.FolderOptions(node).Songs);
+        vm.Navigate(new NavTarget.Artists(h.Artists[0].NameKey)); h.Pump();
+        Assert.Null(image.DataContext);
+        Assert.False(image.IsEffectivelyVisible);
+    });
+
+    [Fact]
     public Task ArtistCoverPrefersChosenSongAndFallsBackWhenItLeavesTheArtist() => Run(() =>
     {
         using var h = new Harness(["Amber", "Amber", "Beryl"]);
@@ -69,7 +84,7 @@ public sealed class ArtistListTests
     public Task ArtistCoverDialogRecyclesRowsWhenScrollingBothWays() => Run(() =>
     {
         using var h = new Harness(Enumerable.Repeat("Amber", 40));
-        _ = ArtistCoverDialog.Show(h.Window, h.Artists[0], h.App.CoverArt);
+        _ = CoverChoiceDialog.Show(h.Window, h.Artists[0], h.App.CoverArt);
         var dialog = Assert.Single(h.Window.OwnedWindows);
         h.Pump();
         var list = dialog.GetVisualDescendants().OfType<ListBox>().Single();

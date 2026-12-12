@@ -31,6 +31,54 @@ public sealed class MainWindowLayoutTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public Task LibraryGradientIsSmoothAndRepeatableAfterResize(bool dark) => Run(() =>
+    {
+        var app = Application.Current!;
+        app.RequestedThemeVariant = dark ? ThemeVariant.Dark : ThemeVariant.Light;
+        var fluent = app.Styles.OfType<FluentTheme>().Single();
+        fluent.Palettes[ThemeVariant.Light] = new ColorPaletteResources();
+        fluent.Palettes[ThemeVariant.Dark] = new ColorPaletteResources();
+        ThemePalette.Apply(app, ThemeColor.Pine);
+        using var h = new Harness();
+        // Blank area below the two fixture tracks and above the decorative lines.
+        var crop = new PixelRect(800, 330, 200, 40);
+        byte[] Capture()
+        {
+            h.Pump();
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            using var frame = h.Window.CaptureRenderedFrame();
+            Assert.NotNull(frame);
+            var pixels = new byte[crop.Width * crop.Height * 4];
+            var pin = System.Runtime.InteropServices.GCHandle.Alloc(pixels, System.Runtime.InteropServices.GCHandleType.Pinned);
+            try { frame.CopyPixels(crop, pin.AddrOfPinnedObject(), pixels.Length, crop.Width * 4); }
+            finally { pin.Free(); }
+            return pixels;
+        }
+
+        var first = Capture();
+        h.Window.Width = 1300;
+        h.Pump();
+        Assert.NotEqual(first, Capture());
+        h.Window.Width = 1200;
+        Assert.Equal(first, Capture());
+        // An undithered gradient has long constant runs interrupted by sharp jumps.
+        var changes = 0;
+        for (var i = 4; i < first.Length; i += 4)
+        {
+            if (i % (crop.Width * 4) == 0) continue;
+            for (var c = 0; c < 3; c++)
+            {
+                var delta = Math.Abs(first[i + c] - first[i + c - 4]);
+                Assert.InRange(delta, 0, 1);
+                changes += delta;
+            }
+        }
+        Assert.True(changes > crop.Width * crop.Height * 3 / 5, $"Only {changes} channel changes");
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public Task NavigationDragsBothWaysRepeatedlyWithArtistHiddenOrShown(bool artists) => Run(() =>
     {
         using var h = new Harness();

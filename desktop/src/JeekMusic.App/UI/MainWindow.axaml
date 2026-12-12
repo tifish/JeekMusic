@@ -44,7 +44,8 @@
             <Setter Property="Cursor" Value="Hand" />
         </Style>
     </Window.Styles>
-    <Grid RowDefinitions="Auto,Auto,*,Auto" Background="{DynamicResource LibraryField}">
+    <ui:GradientBackdrop x:Name="LibraryBackdrop" Field="{DynamicResource LibraryField}">
+    <Grid RowDefinitions="Auto,Auto,*,Auto">
         <!-- 工具栏：后退 / 前进、搜索、筛选 -->
         <!-- 标题栏（需求 W-7）：工具栏放在标题栏里，空白处可以拖动窗口；右边留出系统的最小化 / 最大化 / 关闭按钮 -->
         <Grid Grid.Row="0" x:Name="TitleBar" ColumnDefinitions="Auto,*,Auto,Auto,150" Margin="14,8,0,8" Background="Transparent" MinHeight="40" WindowDecorationProperties.ElementRole="TitleBar">
@@ -148,7 +149,7 @@
             <GridSplitter Grid.Column="1" x:Name="NavSplitter" Classes="pane-splitter" Width="6" Cursor="SizeWestEast"
                           HorizontalAlignment="Stretch" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" />
 
-            <Grid Grid.Column="2" x:Name="RightArea" ColumnDefinitions="Auto,*,Auto,Auto" ClipToBounds="True" Background="{DynamicResource LibraryGlow}">
+            <Grid Grid.Column="2" x:Name="RightArea" ColumnDefinitions="Auto,*,Auto,Auto" ClipToBounds="True" Background="Transparent">
 
             <!-- 艺术家栏：只在选中"艺术家"时出现（需求 W-4） -->
             <Border Grid.Column="0" x:Name="ArtistPane" IsVisible="{Binding ShowArtistPane}" ClipToBounds="True"
@@ -436,7 +437,8 @@
         </Grid>
 
         <!-- 播放栏（需求 W-5） -->
-        <Border Grid.Row="3" x:Name="PlayerBar" Padding="16,10,16,6" Background="{DynamicResource PlayerField}"
+        <ui:GradientBackdrop Grid.Row="3" x:Name="PlayerBackdrop" Field="{DynamicResource PlayerField}">
+        <Border x:Name="PlayerBar" Padding="16,10,16,6" Background="Transparent"
                 BorderThickness="0,1,0,0" BorderBrush="{DynamicResource SurfaceBorderSubtleBrush}">
             <Grid x:Name="PlayerLayout" ColumnDefinitions="288,*,348" DataContext="{Binding Player}" x:DataType="vm:PlayerViewModel">
                 <!-- 封面、标题、艺术家 -->
@@ -502,6 +504,7 @@
                 </StackPanel>
             </Grid>
         </Border>
+        </ui:GradientBackdrop>
 
         <!-- 提示 -->
         <Border Grid.Row="2" VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="0,0,0,18" Padding="18,9" CornerRadius="20"
@@ -510,4 +513,5 @@
             <TextBlock Text="{Binding Toast}" Foreground="{DynamicResource ToastForegroundBrush}" FontSize="13" TextWrapping="Wrap" MaxWidth="560" />
         </Border>
     </Grid>
+    </ui:GradientBackdrop>
 </Window>

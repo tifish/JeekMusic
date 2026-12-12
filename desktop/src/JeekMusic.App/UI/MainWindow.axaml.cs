@@ -32,6 +32,18 @@ public partial class MainWindow : Window
         _vm = new MainViewModel(app);
         DataContext = _vm;
         InitializeComponent();
+        LibraryBackdrop.GlowTarget = RightArea;
+        MainArea.PropertyChanged += UpdateGlow;
+        RightArea.PropertyChanged += UpdateGlow;
+        void UpdateGlow(object? sender, AvaloniaPropertyChangedEventArgs args)
+        {
+            if (args.Property == BoundsProperty) LibraryBackdrop.InvalidateVisual();
+        }
+        ScalingChanged += (_, _) =>
+        {
+            LibraryBackdrop.InvalidateVisual();
+            PlayerBackdrop.InvalidateVisual();
+        };
         InitSyncConflicts();
 
         Table.DoubleTapped += (_, e) => { if (e.Source is not DataGridColumnHeader && !((e.Source as Visual)?.GetSelfAndVisualAncestors().OfType<Button>().Any(b => b.Classes.Contains("tag-cell")) ?? false)) PlaySelected(); };

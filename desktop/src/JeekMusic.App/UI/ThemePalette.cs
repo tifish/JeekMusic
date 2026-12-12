@@ -56,27 +56,11 @@ internal sealed record ThemePalette(ThemeColor Id, string Label, Color Light, Co
         Put("NavSelectionBrush", Tint("#FFFFFF", "#14151A", .18));
         Put("SurfaceCardBrush", card);
         // Keep the full-window washes separate from the opaque cards and dialogs.
-        resources["LibraryField"] = new LinearGradientBrush
-        {
-            StartPoint = RelativePoint.TopLeft, EndPoint = new RelativePoint(.2, 1, RelativeUnit.Relative),
-            GradientStops =
-            {
-                new GradientStop(Mix(canvas, accent, .105), 0),
-                new GradientStop(canvas, .48),
-                new GradientStop(Tint("#EFF3FB", "#131A28", .035), 1)
-            }
-        }.ToImmutable();
-        var glow = new RelativePoint(.9, 1, RelativeUnit.Relative);
-        resources["LibraryGlow"] = new RadialGradientBrush
-        {
-            Center = glow, GradientOrigin = glow,
-            RadiusX = new RelativeScalar(.76, RelativeUnit.Relative),
-            RadiusY = new RelativeScalar(.78, RelativeUnit.Relative),
-            GradientStops = { new GradientStop(Alpha(accent, 42), 0), new GradientStop(Alpha(accent, 0), 1) }
-        }.ToImmutable();
+        resources["LibraryField"] = new GradientField(Mix(canvas, accent, .105), canvas,
+            Tint("#EFF3FB", "#131A28", .035), .48f, .2f, 1, Alpha(accent, 42));
         resources["LibraryWaves"] = RecordSleeve.Gradient(Alpha(accent, 0), Alpha(accent, 9), Alpha(accent, 30));
         Put("LibraryPaneBrush", Alpha(panel, 142));
-        resources["PlayerField"] = RecordSleeve.Gradient(Mix(card, accent, .10), card, Mix(card, accent, .05));
+        resources["PlayerField"] = new GradientField(Mix(card, accent, .10), card, Mix(card, accent, .05), .5f, 1, .65f);
         Put("SurfaceCardHoverBrush", Tint("#F6F6F7", "#222327", .085));
         Put("SurfaceInputBrush", dark ? Tint("#FFFFFF", "#222327", .07) : Colors.White);
         Put("SurfaceInputHoverBrush", dark ? Tint("#FFFFFF", "#2A2B30", .1) : Colors.White);

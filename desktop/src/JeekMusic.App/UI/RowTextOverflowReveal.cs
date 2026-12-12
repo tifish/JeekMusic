@@ -300,9 +300,8 @@ internal sealed class RowTextOverflowReveal : IDisposable
             var brush = BackgroundBrush(visual);
             if (brush is ISolidColorBrush solid)
                 background = Composite(WithOpacity(BrushColor(solid), EffectiveOpacity(visual)), background);
-            else if (brush is IGradientBrush gradient && _window.TranslatePoint(_visibleRect.Center, visual) is { } point)
-                background = Composite(WithOpacity(SampleBackdrop(gradient, visual.Bounds.Size, point),
-                    gradient.Opacity * EffectiveOpacity(visual)), background);
+            else if (visual is GradientBackdrop backdrop && _window.TranslatePoint(_visibleRect.Center, backdrop) is { } point)
+                background = Composite(WithOpacity(backdrop.Sample(point), EffectiveOpacity(backdrop)), background);
             // DataGrid paints row state in a sibling Rectangle, outside the text's
             // ancestor chain. Its actual opacity differs for hover/selection/focus.
             if (ReferenceEquals(visual, _row) && _row is DataGridRow && _rowBackground is { } painted &&
@@ -326,36 +325,6 @@ internal sealed class RowTextOverflowReveal : IDisposable
 
         Color ResourceColor(string key, Color alternative) => _host.TryFindResource(key, theme, out var resource) && resource is ISolidColorBrush solid
             ? Composite(BrushColor(solid), fallback) : alternative;
-    }
-
-    // The reveal must be opaque. Match the library's untransformed, padded
-    // gradients at the clipped text without capturing the window on hover.
-    static Color SampleBackdrop(IGradientBrush brush, Size size, Point point)
-    {
-        double offset;
-        if (brush is ILinearGradientBrush line)
-        {
-            var start = line.StartPoint.ToPixels(size);
-            Vector axis = line.EndPoint.ToPixels(size) - start;
-            offset = Vector.Dot(point - start, axis) / axis.SquaredLength;
-        }
-        else if (brush is IRadialGradientBrush glow)
-        {
-            var delta = point - glow.Center.ToPixels(size);
-            offset = new Vector(delta.X / glow.RadiusX.ToValue(size.Width), delta.Y / glow.RadiusY.ToValue(size.Height)).Length;
-        }
-        else return Colors.Transparent;
-
-        var stops = brush.GradientStops;
-        if (stops.Count == 0 || !double.IsFinite(offset)) return Colors.Transparent;
-        if (offset <= stops[0].Offset) return stops[0].Color;
-        for (var i = 1; i < stops.Count; i++)
-        {
-            var a = stops[i - 1];
-            var b = stops[i];
-            if (offset <= b.Offset) return ThemePalette.Mix(a.Color, b.Color, (offset - a.Offset) / (b.Offset - a.Offset));
-        }
-        return stops[^1].Color;
     }
 
     double EffectiveOpacity(Visual visual)

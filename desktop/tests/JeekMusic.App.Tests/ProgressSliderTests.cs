@@ -103,6 +103,11 @@ public sealed class ProgressSliderTests
             progress.Value = 40;
             h.Pump();
             var thumbCenter = thumb.TranslatePoint(new Point(thumb.Bounds.Width / 2, localY), h.Window)!.Value;
+            // Approach the thumb after the previous drag, including the hover render
+            // before checking that the edges remain interactive.
+            h.Window.MouseMove(thumbCenter);
+            h.Pump();
+            Assert.Equal(40, progress.Value, 1);
             Assert.True(IsInside(h.Window.InputHitTest(thumbCenter), thumb), $"localY={localY} at thumb X should hit Thumb");
             var dragTarget = new Point(origin.X + progress.Bounds.Width * 0.70, origin.Y + 16);
             h.Window.MouseDown(thumbCenter, MouseButton.Left);

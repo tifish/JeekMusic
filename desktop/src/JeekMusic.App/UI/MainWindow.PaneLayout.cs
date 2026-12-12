@@ -31,6 +31,18 @@ public partial class MainWindow
     void InitMainLayout()
     {
         _layoutReady = true;
+        LibraryHeader.SizeChanged += (_, e) =>
+        {
+            LibraryHeader.Classes.Set("compact", e.NewSize.Width < 440);
+        };
+        PlayerLayout.SizeChanged += (_, e) =>
+        {
+            var compact = e.NewSize.Width < 950;
+            Wordmark.IsVisible = !compact;
+            VolumePanel.Width = compact ? 56 : 92;
+            PlayerLayout.ColumnDefinitions[0].Width = new GridLength(Math.Clamp(e.NewSize.Width - (compact ? 555 : 605), 150, 288));
+            PlayerLayout.ColumnDefinitions[2].Width = new GridLength(compact ? 300 : 348);
+        };
         _navigationOverflow = new RowTextOverflowReveal(this, NavTree, () => _navCollapsed);
         _songOverflow = new RowTextOverflowReveal(this, Table, () => !Table.IsEffectivelyVisible);
         MainArea.SizeChanged += (_, _) => RefreshLayoutBudget();
@@ -219,6 +231,9 @@ public partial class MainWindow
         ["navigationWidth"] = NavPanel.Bounds.Width, ["navigationVisible"] = NavPanel.IsEffectivelyVisible,
         ["navigationCollapsed"] = _navCollapsed, ["preferredNavigationWidth"] = _navWidth,
         ["navigationMinWidth"] = MainArea.ColumnDefinitions[0].MinWidth, ["navigationMaxWidth"] = MainArea.ColumnDefinitions[0].MaxWidth,
+        ["libraryHeaderVisible"] = LibraryHeader.IsEffectivelyVisible,
+        ["libraryHeaderCompact"] = LibraryHeader.IsEffectivelyVisible && LibraryHeader.Classes.Contains("compact"),
+        ["libraryAddFolderVisible"] = LibraryAddFolder.IsEffectivelyVisible,
         ["contentWidth"] = RightArea.Bounds.Width, ["songPanelWidth"] = SongPanel.Bounds.Width,
         ["songPanelVisible"] = SongPanel.IsEffectivelyVisible, ["songMinimumWidth"] = SongMinimum - 16,
         ["artistPanelWidth"] = ArtistPane.Bounds.Width, ["artistPanelVisible"] = ArtistPane.IsEffectivelyVisible && ArtistPane.Bounds.Width > 0,

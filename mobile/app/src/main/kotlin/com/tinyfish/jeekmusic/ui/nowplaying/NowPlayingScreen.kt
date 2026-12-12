@@ -105,8 +105,8 @@ fun NowPlayingScreen(viewModel: PlayerViewModel, onCollapse: () -> Unit) {
 
     val backdrop = Brush.verticalGradient(
         colors = listOf(
-            MaterialTheme.colorScheme.surfaceContainerHigh,
-            MaterialTheme.colorScheme.surface,
+            MaterialTheme.colorScheme.primaryContainer,
+            MaterialTheme.colorScheme.surfaceContainerLow,
             MaterialTheme.colorScheme.surface,
         ),
     )
@@ -253,15 +253,15 @@ fun NowPlayingScreen(viewModel: PlayerViewModel, onCollapse: () -> Unit) {
             ) {
                 Artwork(
                     nowPlaying?.artworkUri,
-                    size = 320.dp,
+                    size = 360.dp,
                     modifier = Modifier
                         .weight(1f, fill = false)
                         .padding(vertical = 12.dp)
                         .aspectRatio(1f)
-                        .shadow(14.dp, RoundedCornerShape(20.dp), clip = false)
+                        .shadow(20.dp, RoundedCornerShape(28.dp), clip = false)
                         .tapToToggle { manualLyrics = true }
                         .testTag("now_playing_cover"),
-                    cornerRadius = 20.dp,
+                    cornerRadius = 28.dp,
                 )
                 Spacer(Modifier.height(16.dp))
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -309,7 +309,9 @@ fun NowPlayingScreen(viewModel: PlayerViewModel, onCollapse: () -> Unit) {
                 contentDescription = stringResource(R.string.menu_sleep_timer),
                 modifier = Modifier.testTag("sleep_timer"),
             )
-            SleepTimerLabel(state.sleepTimer, Modifier.weight(1f).padding(start = 6.dp))
+            Box(Modifier.weight(1f).padding(start = 6.dp)) {
+                SleepTimerLabel(state.sleepTimer)
+            }
             IconButton(onClick = { showQueue = true }, modifier = Modifier.testTag("open_queue")) {
                 Icon(painterResource(R.drawable.ic_queue), contentDescription = stringResource(R.string.action_queue))
             }
@@ -344,7 +346,7 @@ private fun ViewModeSwitch(showLyrics: Boolean, onSelect: (Boolean) -> Unit, mod
     Surface(
         modifier = modifier,
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
         border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
     ) {
         Row(Modifier.padding(3.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -369,7 +371,7 @@ private fun ModePill(label: String, selected: Boolean, onClick: () -> Unit) {
             .clip(CircleShape)
             .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 5.dp),
+            .padding(horizontal = 17.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -393,7 +395,7 @@ private fun SeekBar(viewModel: PlayerViewModel, state: PlayerUiState) {
     val shown = if (dragging || seek.pending != null) (fraction * duration).toLong() else position
 
     val activeColor = MaterialTheme.colorScheme.primary
-    val inactiveColor = activeColor.copy(alpha = 0.2f)
+    val inactiveColor = activeColor.copy(alpha = 0.15f)
     val onDrag = rememberUpdatedState<(Float) -> Unit> { seek.dragging = it }
     val onRelease = rememberUpdatedState { seek.release()?.let { viewModel.seekTo((it * duration).toLong()) } }
     val onCancel = rememberUpdatedState { seek.cancel() }

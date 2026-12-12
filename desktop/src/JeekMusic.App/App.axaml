@@ -8,7 +8,12 @@
         <FontFamily x:Key="ContentControlThemeFontFamily">$Default</FontFamily>
     </Application.Resources>
     <Application.Styles>
-        <FluentTheme />
+        <FluentTheme>
+            <FluentTheme.Palettes>
+                <ColorPaletteResources x:Key="Light" Accent="#007561" />
+                <ColorPaletteResources x:Key="Dark" Accent="#64E1BE" />
+            </FluentTheme.Palettes>
+        </FluentTheme>
         <StyleInclude Source="avares://Avalonia.Controls.DataGrid/Themes/Fluent.xaml" />
         <StyleInclude Source="avares://JeekMusic/UI/Styles.axaml" />
     </Application.Styles>

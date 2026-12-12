@@ -106,10 +106,16 @@ public sealed class MainWindowLayoutTests
         using (var h = new Harness(state: new UiState { NavWidth = 500 }))
         {
             Assert.Equal(500, h.NavWidth, 1);
+            Assert.True(h.D["libraryAddFolderVisible"]!.GetValue<bool>());
+            Assert.True(h.D["libraryHeaderVisible"]!.GetValue<bool>());
+            Assert.False(h.D["libraryHeaderCompact"]!.GetValue<bool>());
             h.Window.Width = 760; h.Pump(); h.AssertBudget();
+            Assert.True(h.D["libraryHeaderCompact"]!.GetValue<bool>());
+            Assert.True(h.Control<DataGrid>("Table").Columns[0].ActualWidth >= 180);
             h.Window.Width = 1200; h.Pump(); Assert.Equal(500, h.NavWidth, 1);
             h.Click(h.Control<Button>("NavCollapse")); Assert.Equal(56, h.NavWidth, 1);
             Assert.False(h.Control<GridSplitter>("NavSplitter").IsVisible);
+            Assert.False(h.D["libraryAddFolderVisible"]!.GetValue<bool>());
             state = RoundTrip(h.Save()); Assert.Equal(500, state.NavWidth, 1);
             h.Click(h.Control<Button>("NavCollapse")); Assert.Equal(500, h.NavWidth, 1);
         }

@@ -2,35 +2,46 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <Styles.Resources>
       <ResourceDictionary>
-        <!-- Playback identity deliberately has its own warm palette, independent of
-             the system accent used by selection, navigation and other controls. -->
+        <!-- A warmer cue distinguishes playback from the green selection. -->
         <ResourceDictionary.ThemeDictionaries>
             <ResourceDictionary x:Key="Default">
-                <SolidColorBrush x:Key="CurrentTrackBackgroundBrush" Color="#FFF1D6" />
-                <SolidColorBrush x:Key="CurrentTrackHoveredBackgroundBrush" Color="#FFE6B5" />
-                <SolidColorBrush x:Key="CurrentTrackBorderBrush" Color="#A5650D" />
-                <SolidColorBrush x:Key="SurfacePanelBrush" Color="#F5F6F9" />
-                <SolidColorBrush x:Key="SurfaceCardBrush" Color="#F8F9FC" />
-                <SolidColorBrush x:Key="SurfaceCardHoverBrush" Color="#EEF1F6" />
+                <SolidColorBrush x:Key="CanvasBrush" Color="#F9FBFA" />
+                <SolidColorBrush x:Key="AccentBrush" Color="#006F5D" />
+                <SolidColorBrush x:Key="OnAccentBrush" Color="#FFFFFF" />
+                <SolidColorBrush x:Key="AccentHoverBrush" Color="#005A4C" />
+                <SolidColorBrush x:Key="AccentPressedBrush" Color="#00483C" />
+                <SolidColorBrush x:Key="CurrentTrackBackgroundBrush" Color="#FFF3DD" />
+                <SolidColorBrush x:Key="CurrentTrackHoveredBackgroundBrush" Color="#FFEABD" />
+                <SolidColorBrush x:Key="CurrentTrackBorderBrush" Color="#AC6818" />
+                <SolidColorBrush x:Key="SurfacePanelBrush" Color="#EDF4F1" />
+                <SolidColorBrush x:Key="NavSelectionBrush" Color="#CDE5DF" />
+                <SolidColorBrush x:Key="SurfaceCardBrush" Color="#FFFFFF" />
+                <SolidColorBrush x:Key="SurfaceCardHoverBrush" Color="#E3F0EC" />
                 <SolidColorBrush x:Key="SurfaceInputBrush" Color="#FFFFFF" />
                 <SolidColorBrush x:Key="SurfaceInputHoverBrush" Color="#FFFFFF" />
-                <SolidColorBrush x:Key="SurfaceBorderSubtleBrush" Color="#1A000000" />
-                <SolidColorBrush x:Key="SubtleBadgeBackgroundBrush" Color="#0F000000" />
-                <SolidColorBrush x:Key="SubtleHoverBrush" Color="#12000000" />
-                <SolidColorBrush x:Key="RowHoverBrush" Color="#0A000000" />
+                <SolidColorBrush x:Key="SurfaceBorderSubtleBrush" Color="#1920433D" />
+                <SolidColorBrush x:Key="SubtleBadgeBackgroundBrush" Color="#10246455" />
+                <SolidColorBrush x:Key="SubtleHoverBrush" Color="#17246455" />
+                <SolidColorBrush x:Key="RowHoverBrush" Color="#0D007561" />
                 <SolidColorBrush x:Key="ToastBackgroundBrush" Color="#EB1E2025" />
                 <SolidColorBrush x:Key="ToastForegroundBrush" Color="#FFFFFF" />
                 <SolidColorBrush x:Key="SliderTrackBrush" Color="#24000000" />
             </ResourceDictionary>
             <ResourceDictionary x:Key="Dark">
-                <SolidColorBrush x:Key="CurrentTrackBackgroundBrush" Color="#3F321E" />
-                <SolidColorBrush x:Key="CurrentTrackHoveredBackgroundBrush" Color="#514027" />
-                <SolidColorBrush x:Key="CurrentTrackBorderBrush" Color="#DBA650" />
-                <SolidColorBrush x:Key="SurfacePanelBrush" Color="#1A1C21" />
-                <SolidColorBrush x:Key="SurfaceCardBrush" Color="#1F2228" />
-                <SolidColorBrush x:Key="SurfaceCardHoverBrush" Color="#2A2E37" />
-                <SolidColorBrush x:Key="SurfaceInputBrush" Color="#262930" />
-                <SolidColorBrush x:Key="SurfaceInputHoverBrush" Color="#2F343E" />
+                <SolidColorBrush x:Key="CanvasBrush" Color="#0D1718" />
+                <SolidColorBrush x:Key="AccentBrush" Color="#67E3C0" />
+                <SolidColorBrush x:Key="OnAccentBrush" Color="#00382E" />
+                <SolidColorBrush x:Key="AccentHoverBrush" Color="#8AF1D3" />
+                <SolidColorBrush x:Key="AccentPressedBrush" Color="#45CBA7" />
+                <SolidColorBrush x:Key="CurrentTrackBackgroundBrush" Color="#403323" />
+                <SolidColorBrush x:Key="CurrentTrackHoveredBackgroundBrush" Color="#54402A" />
+                <SolidColorBrush x:Key="CurrentTrackBorderBrush" Color="#F8BD6E" />
+                <SolidColorBrush x:Key="SurfacePanelBrush" Color="#101C1C" />
+                <SolidColorBrush x:Key="NavSelectionBrush" Color="#1C3834" />
+                <SolidColorBrush x:Key="SurfaceCardBrush" Color="#182726" />
+                <SolidColorBrush x:Key="SurfaceCardHoverBrush" Color="#223632" />
+                <SolidColorBrush x:Key="SurfaceInputBrush" Color="#1D302F" />
+                <SolidColorBrush x:Key="SurfaceInputHoverBrush" Color="#263B39" />
                 <SolidColorBrush x:Key="SurfaceBorderSubtleBrush" Color="#1FFFFFFF" />
                 <SolidColorBrush x:Key="SubtleBadgeBackgroundBrush" Color="#16FFFFFF" />
                 <SolidColorBrush x:Key="SubtleHoverBrush" Color="#18FFFFFF" />
@@ -145,28 +156,28 @@
     </Style>
     <!-- 播放 / 暂停主控圆钮 -->
     <Style Selector="Button.play-primary">
-        <Setter Property="Width" Value="38" />
-        <Setter Property="Height" Value="38" />
+        <Setter Property="Width" Value="44" />
+        <Setter Property="Height" Value="44" />
         <Setter Property="Padding" Value="0" />
-        <Setter Property="CornerRadius" Value="19" />
+        <Setter Property="CornerRadius" Value="22" />
         <Setter Property="FontSize" Value="16" />
         <Setter Property="HorizontalContentAlignment" Value="Center" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
-        <Setter Property="Background" Value="{DynamicResource SystemAccentColor}" />
-        <Setter Property="Foreground" Value="White" />
+        <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource OnAccentBrush}" />
     </Style>
     <Style Selector="Button.play-primary /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource SystemAccentColor}" />
-        <Setter Property="Foreground" Value="White" />
-        <Setter Property="CornerRadius" Value="19" />
+        <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource OnAccentBrush}" />
+        <Setter Property="CornerRadius" Value="22" />
     </Style>
     <Style Selector="Button.play-primary:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource SystemAccentColorLight1}" />
-        <Setter Property="Foreground" Value="White" />
+        <Setter Property="Background" Value="{DynamicResource AccentHoverBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource OnAccentBrush}" />
     </Style>
     <Style Selector="Button.play-primary:pressed /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource SystemAccentColorDark1}" />
-        <Setter Property="Foreground" Value="White" />
+        <Setter Property="Background" Value="{DynamicResource AccentPressedBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource OnAccentBrush}" />
     </Style>
     <Style Selector="Button.play-primary.mini">
         <Setter Property="Width" Value="32" />
@@ -180,8 +191,8 @@
 
     <!-- 打开的开关按钮：主题色实心圆底、反色图标（同移动端 U-11：只改颜色看不出来） -->
     <Style Selector="ToggleButton.icon:checked /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource SystemAccentColor}" />
-        <Setter Property="Foreground" Value="White" />
+        <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource OnAccentBrush}" />
     </Style>
 
     <!-- 胶囊操作按钮（播放全部 / 随机播放 / 筛选） -->
@@ -191,17 +202,17 @@
         <Setter Property="BorderThickness" Value="0" />
         <Setter Property="FontSize" Value="12.5" />
         <Setter Property="FontWeight" Value="SemiBold" />
-        <Setter Property="Background" Value="{DynamicResource SystemAccentColor}" />
-        <Setter Property="Foreground" Value="White" />
+        <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource OnAccentBrush}" />
         <Setter Property="Cursor" Value="Hand" />
     </Style>
     <Style Selector="Button.pill-accent /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource SystemAccentColor}" />
-        <Setter Property="Foreground" Value="White" />
+        <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource OnAccentBrush}" />
     </Style>
     <Style Selector="Button.pill-accent:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource SystemAccentColorLight1}" />
-        <Setter Property="Foreground" Value="White" />
+        <Setter Property="Background" Value="{DynamicResource AccentHoverBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource OnAccentBrush}" />
     </Style>
     <Style Selector="Button.pill-subtle">
         <Setter Property="CornerRadius" Value="16" />
@@ -230,21 +241,22 @@
         <Setter Property="Background" Value="{DynamicResource SubtleHoverBrush}" />
     </Style>
     <Style Selector="Button.filter-btn.active /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource SystemAccentColor}" />
-        <Setter Property="Foreground" Value="White" />
+        <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource OnAccentBrush}" />
     </Style>
     <Style Selector="Button.filter-btn.active">
         <Setter Property="BorderBrush" Value="Transparent" />
-        <Setter Property="Foreground" Value="White" />
+        <Setter Property="Foreground" Value="{DynamicResource OnAccentBrush}" />
     </Style>
 
     <!-- 顶栏圆角搜索框 -->
     <Style Selector="TextBox.search-box">
-        <Setter Property="CornerRadius" Value="16" />
-        <Setter Property="MinHeight" Value="32" />
-        <Setter Property="Height" Value="32" />
+        <Setter Property="CornerRadius" Value="18" />
+        <Setter Property="MinHeight" Value="36" />
+        <Setter Property="Height" Value="36" />
         <Setter Property="Padding" Value="8,4" />
         <Setter Property="FontSize" Value="13" />
+        <Setter Property="PlaceholderForeground" Value="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
         <Setter Property="Background" Value="{DynamicResource SurfaceInputBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource SurfaceBorderSubtleBrush}" />
         <Setter Property="BorderThickness" Value="1" />
@@ -255,7 +267,7 @@
     </Style>
     <Style Selector="TextBox.search-box:focus /template/ Border#PART_BorderElement">
         <Setter Property="Background" Value="{DynamicResource SurfaceInputHoverBrush}" />
-        <Setter Property="BorderBrush" Value="{DynamicResource SystemAccentColor}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
         <Setter Property="BorderThickness" Value="1.5" />
     </Style>
 
@@ -347,7 +359,8 @@
                                 </RepeatButton.Template>
                             </RepeatButton>
                         </Track.IncreaseButton>
-                        <Thumb Name="thumb"
+                        <!-- Keep the full thumb hit area above both track buttons while dragging. -->
+                        <Thumb Name="thumb" ZIndex="1"
                                Width="13"
                                Height="32"
                                VerticalAlignment="Center"
@@ -420,7 +433,7 @@
         <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
 
-    <!-- 歌曲表格：表头、行背景透明，让窗口的 Mica 透出来（tech-spike.md：默认表头是不透明的） -->
+    <!-- Transparent rows keep hover and playback highlights on one layer. -->
     <Style Selector="DataGrid">
         <Setter Property="Background" Value="Transparent" />
         <Setter Property="RowBackground" Value="Transparent" />
@@ -445,7 +458,7 @@
         <Setter Property="Foreground" Value="{DynamicResource SystemControlForegroundBaseHighBrush}" />
     </Style>
     <Style Selector="DataGridCell">
-        <Setter Property="FontSize" Value="13" />
+        <Setter Property="FontSize" Value="13.5" />
     </Style>
     <Style Selector="DataGridCell:current /template/ Rectangle#FocusVisual">
         <Setter Property="Stroke" Value="{DynamicResource ArtistAccentBrush}" />
@@ -487,13 +500,26 @@
         <Setter Property="Background" Value="{DynamicResource SystemAccentColorDark2}" />
     </Style>
     <Style Selector="TreeViewItem">
-        <Setter Property="MinHeight" Value="34" />
+        <Setter Property="MinHeight" Value="40" />
     </Style>
     <Style Selector="TreeView#NavTree TreeViewItem /template/ Border#PART_LayoutRoot">
-        <Setter Property="CornerRadius" Value="6" />
-        <Setter Property="Margin" Value="4,1" />
+        <Setter Property="CornerRadius" Value="10" />
+        <Setter Property="Margin" Value="4,2" />
     </Style>
 
+    <Style Selector="TreeView#NavTree TreeViewItem:selected /template/ Border#PART_LayoutRoot">
+        <Setter Property="Background" Value="{DynamicResource NavSelectionBrush}" />
+        <Setter Property="CornerRadius" Value="10" />
+    </Style>
+    <Style Selector="TreeView.collapsed">
+        <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+    </Style>
+    <Style Selector="TreeView.collapsed TreeViewItem /template/ :is(Panel)#PART_ExpandCollapseChevronContainer">
+        <Setter Property="IsVisible" Value="False" />
+    </Style>
+    <Style Selector="TreeView.collapsed TreeViewItem">
+        <Setter Property="Padding" Value="0" />
+    </Style>
     <!-- 设置与弹窗卡片 / 侧栏样式 -->
     <Style Selector="ListBox.settings-nav > ListBoxItem">
         <Setter Property="CornerRadius" Value="6" />
@@ -515,7 +541,47 @@
         <Setter Property="Background" Value="{DynamicResource SurfaceCardBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource SurfaceBorderSubtleBrush}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="CornerRadius" Value="8" />
-        <Setter Property="Padding" Value="14,12" />
+        <Setter Property="CornerRadius" Value="14" />
+        <Setter Property="Padding" Value="16,14" />
+    </Style>
+    <Style Selector="TextBlock.nav-icon">
+        <Setter Property="Margin" Value="0,0,10,0" />
+        <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+    </Style>
+    <Style Selector="TreeView.collapsed TextBlock.nav-icon">
+        <Setter Property="Margin" Value="0" />
+    </Style>
+    <Style Selector="TreeView.collapsed TextBlock.nav-icon.group">
+        <Setter Property="Margin" Value="14,0,0,0" />
+    </Style>
+    <Style Selector="TextBlock.nav-name.group">
+        <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+
+    <Style Selector="Border.sleeve.compact TextBlock.action-label, Border.sleeve.compact Border#HeaderCover, Border#HeaderCover.hidden">
+        <Setter Property="IsVisible" Value="False" />
+    </Style>
+    <!-- Keep the artwork and its controls on the same dark surface in both themes. -->
+    <Style Selector="Border.sleeve Button, Border.sleeve CheckBox">
+        <Setter Property="Foreground" Value="White" />
+    </Style>
+    <Style Selector="Border.sleeve Button /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Foreground" Value="White" />
+        <Setter Property="Background" Value="#22FFFFFF" />
+        <Setter Property="BorderBrush" Value="#28FFFFFF" />
+        <Setter Property="CornerRadius" Value="18" />
+    </Style>
+    <Style Selector="Border.sleeve Button:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="#45FFFFFF" />
+    </Style>
+    <Style Selector="Border.sleeve Button.pill-accent /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="#86F4CE" />
+        <Setter Property="Foreground" Value="#073B31" />
+    </Style>
+    <Style Selector="Border.sleeve Button.pill-accent:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="#B2FFE3" />
+    </Style>
+    <Style Selector="Border.sleeve Button:pressed /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Opacity" Value="0.75" />
     </Style>
 </Styles>

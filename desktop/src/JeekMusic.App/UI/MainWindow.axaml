@@ -7,7 +7,7 @@
         x:DataType="vm:MainViewModel"
         Title="Jeek Music" Width="1200" Height="760" MinWidth="760" MinHeight="480"
         Icon="avares://JeekMusic/Assets/JeekMusic.ico"
-        TransparencyLevelHint="Mica" Background="Transparent"
+        Background="{DynamicResource CanvasBrush}"
         ExtendClientAreaToDecorationsHint="True" ExtendClientAreaTitleBarHeightHint="48">
     <Window.Resources>
         <SolidColorBrush x:Key="TitleBarBackgroundBrush" Color="Transparent" />
@@ -47,12 +47,17 @@
     <Grid RowDefinitions="Auto,Auto,*,Auto">
         <!-- 工具栏：后退 / 前进、搜索、筛选 -->
         <!-- 标题栏（需求 W-7）：工具栏放在标题栏里，空白处可以拖动窗口；右边留出系统的最小化 / 最大化 / 关闭按钮 -->
-        <Grid Grid.Row="0" x:Name="TitleBar" ColumnDefinitions="Auto,*,Auto,Auto,150" Margin="10,6,0,6" Background="Transparent" MinHeight="40" WindowDecorationProperties.ElementRole="TitleBar">
+        <Grid Grid.Row="0" x:Name="TitleBar" ColumnDefinitions="Auto,*,Auto,Auto,150" Margin="14,8,0,8" Background="Transparent" MinHeight="40" WindowDecorationProperties.ElementRole="TitleBar">
             <!-- 最后一列专门留给系统窗口按钮，中间的搜索区域可收缩。 -->
             <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
-                <Border Width="24" Height="24" CornerRadius="6" ClipToBounds="True" Margin="2,0,8,0" VerticalAlignment="Center" IsHitTestVisible="False">
-                    <Image Source="avares://JeekMusic/Assets/JeekMusic.png" Width="20" Height="20" VerticalAlignment="Center" HorizontalAlignment="Center" IsHitTestVisible="False" />
-                </Border>
+                <StackPanel x:Name="Wordmark" Orientation="Horizontal" Spacing="9" Margin="0,0,22,0" VerticalAlignment="Center" IsHitTestVisible="False">
+                    <Border Width="32" Height="32" CornerRadius="11" Background="{DynamicResource AccentBrush}">
+                        <Path Data="M 0,7 L 0,11 M 4,3 L 4,15 M 8,0 L 8,18 M 12,5 L 12,13 M 16,7 L 16,11"
+                              Stroke="{DynamicResource OnAccentBrush}" StrokeThickness="2.4" StrokeLineCap="Round"
+                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <TextBlock Text="Jeek Music" FontFamily="Segoe UI" FontWeight="Bold" FontSize="18" LetterSpacing="-0.35" VerticalAlignment="Center" />
+                </StackPanel>
                 <Button Classes="icon" Content="{x:Static ui:Icons.Back}" Command="{Binding GoBackCommand}"
                         IsEnabled="{Binding CanGoBack}" AutomationProperties.Name="{ui:Tr &apos;后退（Alt+←）&apos;}" ToolTip.Tip="{ui:Tr &apos;后退（Alt+←）&apos;}" />
                 <Button Classes="icon" Content="{x:Static ui:Icons.Forward}" Command="{Binding GoForwardCommand}"
@@ -93,8 +98,13 @@
         <Button Grid.Row="1" x:Name="SyncConflictNotice" IsVisible="False" Margin="12,4" HorizontalAlignment="Stretch" />
         <Grid Grid.Row="2" x:Name="MainArea" ColumnDefinitions="230,Auto,*" ClipToBounds="True">
             <DockPanel Grid.Column="0" x:Name="NavPanel" Background="{DynamicResource SurfacePanelBrush}" ClipToBounds="True">
-                <Button DockPanel.Dock="Top" x:Name="NavCollapse" Classes="icon" Content="{x:Static ui:Icons.NavPane}" HorizontalAlignment="Left" Margin="8,6,0,4"
+                <Grid DockPanel.Dock="Top" ColumnDefinitions="Auto,*,Auto" Margin="2,6,6,6">
+                    <Button x:Name="NavCollapse" Classes="icon" Content="{x:Static ui:Icons.NavPane}" HorizontalAlignment="Left" Margin="8,0,0,0"
                         AutomationProperties.Name="{ui:Tr &apos;折叠 / 展开导航栏&apos;}" ToolTip.Tip="{ui:Tr &apos;折叠 / 展开导航栏&apos;}" />
+                    <TextBlock Grid.Column="1" x:Name="LibraryHeading" Text="{ui:Tr &apos;曲库&apos;}" FontWeight="SemiBold" FontSize="15" Margin="6,0" VerticalAlignment="Center" />
+                    <Button Grid.Column="2" x:Name="LibraryAddFolder" Classes="icon" Content="{x:Static ui:Icons.Add}"
+                            AutomationProperties.Name="{ui:Tr &apos;添加音乐文件夹&apos;}" ToolTip.Tip="{ui:Tr &apos;添加音乐文件夹&apos;}" />
+                </Grid>
                 <TreeView x:Name="NavTree" ItemsSource="{Binding Nav}" SelectedItem="{Binding SelectedNav}" Margin="2,0,2,6">
                     <TreeView.Styles>
                         <Style Selector="TreeViewItem" x:DataType="vm:NavNode">
@@ -104,8 +114,8 @@
                     <TreeView.ItemTemplate>
                         <TreeDataTemplate x:DataType="vm:NavNode" ItemsSource="{Binding Children}">
                             <Grid ColumnDefinitions="Auto,*,Auto" Background="Transparent">
-                                <TextBlock Classes="glyph nav-icon" Text="{Binding Icon}" FontSize="14" Margin="0,0,10,0" ToolTip.Tip="{Binding Title}" />
-                                <TextBlock Grid.Column="1" Classes="navtitle nav-name" Text="{Binding Title}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                <TextBlock Classes="glyph nav-icon" Classes.group="{Binding IsTopLevel}" Text="{Binding Icon}" FontSize="14" ToolTip.Tip="{Binding Title}" />
+                                <TextBlock Grid.Column="1" Classes="navtitle nav-name" Classes.group="{Binding IsTopLevel}" Text="{Binding Title}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                                 <TextBlock Grid.Column="2" Classes="secondary navtitle nav-count" Text="{Binding CountText}" FontSize="11" Margin="8,0,6,0" VerticalAlignment="Center" />
                             </Grid>
                         </TreeDataTemplate>
@@ -122,13 +132,13 @@
                     Background="{DynamicResource SurfacePanelBrush}"
                     BorderThickness="0,0,1,0" BorderBrush="{DynamicResource SurfaceBorderSubtleBrush}">
             <Grid RowDefinitions="Auto,Auto,*" ColumnDefinitions="*,28">
-                <Grid Grid.ColumnSpan="2" ColumnDefinitions="*,Auto" Margin="14,14,12,10">
+                <Grid Grid.ColumnSpan="2" ColumnDefinitions="*,Auto" Margin="14,9,12,5">
                     <TextBlock Text="{ui:Tr &apos;艺术家&apos;}" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center" />
                     <Border Grid.Column="1" Background="{DynamicResource SubtleBadgeBackgroundBrush}" CornerRadius="10" Padding="8,3" VerticalAlignment="Center">
                         <TextBlock Text="{Binding Artists.Count}" FontSize="11" FontWeight="SemiBold" />
                     </Border>
                 </Grid>
-                <Border Grid.Row="1" Grid.ColumnSpan="2" Margin="14,0,12,6" Padding="0,3,0,5"
+                <Border Grid.Row="1" Grid.ColumnSpan="2" Margin="14,0,12,4" Padding="0,1,0,3"
                         BorderThickness="0,0,0,1" BorderBrush="{DynamicResource SurfaceBorderSubtleBrush}">
                     <Grid ColumnDefinitions="*,Auto">
                         <TextBlock Text="{ui:Tr &apos;当前字母&apos;}" Classes="secondary" FontSize="11" VerticalAlignment="Center" />
@@ -189,11 +199,10 @@
             <Grid Grid.Column="1" x:Name="SongPanel" Margin="8,0,8,0" ClipToBounds="True">
                 <!-- 首次启动：引导添加音乐文件夹（同移动端 L-4） -->
                 <Border IsVisible="{Binding IsWelcome}" VerticalAlignment="Center" HorizontalAlignment="Center"
-                        Classes="settings-card" CornerRadius="16" Padding="40,36" MaxWidth="440">
+                        Classes="settings-card" CornerRadius="22" Padding="16,16,16,22" MaxWidth="440">
                     <StackPanel Spacing="14" HorizontalAlignment="Center">
-                        <Border Width="88" Height="88" CornerRadius="22" ClipToBounds="True" HorizontalAlignment="Center"
-                                Background="{DynamicResource SubtleBadgeBackgroundBrush}">
-                            <Image Source="avares://JeekMusic/Assets/JeekMusic.png" Width="76" Height="76" />
+                        <Border CornerRadius="16" ClipToBounds="True" Height="130" Margin="0,0,0,8">
+                            <ui:RecordSleeve Classes="standalone" IsHitTestVisible="False" />
                         </Border>
                         <TextBlock Text="{ui:Tr &apos;欢迎使用 Jeek Music&apos;}" Classes="title" HorizontalAlignment="Center" />
                         <TextBlock Text="{ui:Tr &apos;添加存放音乐的文件夹，曲库就围绕这些文件夹组织。&apos;}" Classes="secondary"
@@ -206,49 +215,54 @@
                 <TextBlock IsVisible="{Binding IsHint}" Text="{Binding HintText}" Classes="secondary" TextWrapping="Wrap"
                            VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="420" TextAlignment="Center" FontSize="14" />
 
-                <Grid IsVisible="{Binding IsSongs}" RowDefinitions="Auto,Auto,Auto,*">
-                    <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="4,6,4,2">
-                        <DockPanel>
-                            <Border DockPanel.Dock="Left" Width="88" Height="88" Margin="0,0,14,0" IsVisible="{Binding IsAlbumView}"
-                                    CornerRadius="10" ClipToBounds="True" Background="{DynamicResource SubtleBadgeBackgroundBrush}"
-                                    BorderThickness="1" BorderBrush="{DynamicResource SurfaceBorderSubtleBrush}"
-                                    BoxShadow="0 4 14 0 #26000000">
-                                <Image Source="{Binding AlbumCover}" Stretch="UniformToFill" />
-                            </Border>
-                            <StackPanel VerticalAlignment="Center" Spacing="1">
-                                <TextBlock Text="{Binding ContentTitle}" Classes="title" TextTrimming="CharacterEllipsis" />
-                                <TextBlock Text="{Binding AlbumInfo}" Classes="secondary" FontSize="13" IsVisible="{Binding IsAlbumView}" />
-                                <TextBlock Text="{Binding ContentSubtitle}" Classes="secondary" FontSize="12.5" />
-                            </StackPanel>
-                        </DockPanel>
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
-                            <CheckBox Content="{ui:Tr &apos;包含子文件夹&apos;}" IsChecked="{Binding IncludeSubfolders}" IsVisible="{Binding IsFolderView}"
-                                      VerticalAlignment="Center" Margin="0,0,4,0" />
-                            <Button x:Name="ArtistPinButton" Classes="icon" Content="{Binding ArtistPinIcon}" IsVisible="{Binding CanPinArtist}"
-                                    AutomationProperties.Name="{Binding ArtistPinText}" ToolTip.Tip="{Binding ArtistPinText}" />
-                            <Button x:Name="LocateButton" Classes="icon" Content="{x:Static ui:Icons.Locate}" AutomationProperties.Name="{ui:Tr &apos;定位到正在播放（Ctrl+L）&apos;}" ToolTip.Tip="{ui:Tr &apos;定位到正在播放（Ctrl+L）&apos;}" />
-                            <Button x:Name="ListMoreButton" Classes="icon" Content="{x:Static ui:Icons.More}" AutomationProperties.Name="{ui:Tr &apos;更多&apos;}" ToolTip.Tip="{ui:Tr &apos;更多&apos;}" />
-                        </StackPanel>
-                    </Grid>
-                    <!-- 快捷操作栏：播放全部 / 随机播放 -->
-                    <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8" Margin="4,4,4,6" IsVisible="{Binding HasPlayableRows}">
-                        <Button x:Name="PlayAllButton" Classes="pill-accent" Padding="12,4"
-                                AutomationProperties.Name="{ui:Tr &apos;播放全部&apos;}" ToolTip.Tip="{ui:Tr &apos;播放全部&apos;}">
-                            <StackPanel Orientation="Horizontal" Spacing="6">
-                                <TextBlock Classes="glyph" Text="{x:Static ui:Icons.Play}" FontSize="11.5" />
-                                <TextBlock Text="{ui:Tr &apos;播放全部&apos;}" VerticalAlignment="Center" />
-                            </StackPanel>
-                        </Button>
-                        <Button x:Name="ShuffleAllButton" Classes="pill-subtle" Padding="12,4"
-                                AutomationProperties.Name="{ui:Tr &apos;随机播放&apos;}" ToolTip.Tip="{ui:Tr &apos;随机播放&apos;}">
-                            <StackPanel Orientation="Horizontal" Spacing="6">
-                                <TextBlock Classes="glyph" Text="{x:Static ui:Icons.Shuffle}" FontSize="11.5" />
-                                <TextBlock Text="{ui:Tr &apos;随机播放&apos;}" VerticalAlignment="Center" />
-                            </StackPanel>
-                        </Button>
-                    </StackPanel>
+                <Grid IsVisible="{Binding IsSongs}" RowDefinitions="Auto,Auto,*">
+                    <Border Grid.Row="0" Classes="sleeve" x:Name="LibraryHeader" CornerRadius="18" ClipToBounds="True" Margin="4,2,4,4">
+                        <Panel>
+                            <ui:RecordSleeve IsHitTestVisible="False" />
+                            <Grid ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto" Margin="16,12" RowSpacing="10">
+                                <Border Grid.RowSpan="2" x:Name="HeaderCover" Width="88" Height="88" Margin="0,0,14,0" Classes.hidden="{Binding !IsAlbumView}"
+                                        CornerRadius="10" ClipToBounds="True" Background="{DynamicResource SubtleBadgeBackgroundBrush}"
+                                        BorderThickness="1" BorderBrush="{DynamicResource SurfaceBorderSubtleBrush}"
+                                        BoxShadow="0 4 14 0 #26000000">
+                                    <Image Source="{Binding AlbumCover}" Stretch="UniformToFill" />
+                                </Border>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                    <TextBlock Text="{Binding ContentTitle}" Foreground="White" FontSize="24" FontWeight="Bold" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding ContentTitle}" />
+                                    <TextBlock Text="{Binding AlbumInfo}" Foreground="#D0F7EB" FontSize="13" IsVisible="{Binding IsAlbumView}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="{Binding ContentSubtitle}" Foreground="#C3E8DE" FontSize="12.5" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Top">
+                                    <Button x:Name="ArtistPinButton" Classes="icon" Content="{Binding ArtistPinIcon}" IsVisible="{Binding CanPinArtist}"
+                                            AutomationProperties.Name="{Binding ArtistPinText}" ToolTip.Tip="{Binding ArtistPinText}" />
+                                    <Button x:Name="LocateButton" Classes="icon" Content="{x:Static ui:Icons.Locate}" AutomationProperties.Name="{ui:Tr &apos;定位到正在播放（Ctrl+L）&apos;}" ToolTip.Tip="{ui:Tr &apos;定位到正在播放（Ctrl+L）&apos;}" />
+                                    <Button x:Name="ListMoreButton" Classes="icon" Content="{x:Static ui:Icons.More}" AutomationProperties.Name="{ui:Tr &apos;更多&apos;}" ToolTip.Tip="{ui:Tr &apos;更多&apos;}" />
+                                </StackPanel>
+                                <WrapPanel Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" ItemSpacing="14">
+                                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" IsVisible="{Binding HasPlayableRows}">
+                                        <Button x:Name="PlayAllButton" Classes="pill-accent" Padding="14,6"
+                                                AutomationProperties.Name="{ui:Tr &apos;播放全部&apos;}" ToolTip.Tip="{ui:Tr &apos;播放全部&apos;}">
+                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                <TextBlock Classes="glyph" Text="{x:Static ui:Icons.Play}" FontSize="11.5" />
+                                                <TextBlock Classes="action-label" Text="{ui:Tr &apos;播放全部&apos;}" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+                                        <Button x:Name="ShuffleAllButton" Classes="pill-subtle" Padding="14,6"
+                                                AutomationProperties.Name="{ui:Tr &apos;随机播放&apos;}" ToolTip.Tip="{ui:Tr &apos;随机播放&apos;}">
+                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                <TextBlock Classes="glyph" Text="{x:Static ui:Icons.Shuffle}" FontSize="11.5" />
+                                                <TextBlock Classes="action-label" Text="{ui:Tr &apos;随机播放&apos;}" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+                                    </StackPanel>
+                                    <ThemeVariantScope RequestedThemeVariant="Dark" IsVisible="{Binding IsFolderView}">
+                                        <CheckBox Content="{ui:Tr &apos;包含子文件夹&apos;}" IsChecked="{Binding IncludeSubfolders}" VerticalAlignment="Center" />
+                                    </ThemeVariantScope>
+                                </WrapPanel>
+                            </Grid>
+                        </Panel>
+                    </Border>
                     <!-- 搜索结果里的艺术家 -->
-                    <ItemsControl Grid.Row="2" ItemsSource="{Binding SearchArtists}" Margin="0,0,0,8">
+                    <ItemsControl Grid.Row="1" ItemsSource="{Binding SearchArtists}" Margin="0,0,0,8">
                         <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
                         </ItemsControl.ItemsPanel>
@@ -258,20 +272,20 @@
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
-                    <DataGrid Grid.Row="3" x:Name="Table" ItemsSource="{Binding Rows}" IsReadOnly="True" SelectionMode="Extended"
+                    <DataGrid Grid.Row="2" x:Name="Table" ItemsSource="{Binding Rows}" IsReadOnly="True" SelectionMode="Extended"
                               CanUserSortColumns="True" CanUserResizeColumns="True" CanUserReorderColumns="True">
                         <DataGrid.Columns>
-                            <DataGridTemplateColumn Header="{ui:Tr &apos;标题&apos;}" SortMemberPath="Title" Width="3*" Tag="Title">
+                            <DataGridTemplateColumn Header="{ui:Tr &apos;标题&apos;}" SortMemberPath="Title" Width="3*" MinWidth="180" Tag="Title">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate x:DataType="vm:SongRow">
-                                        <Grid ColumnDefinitions="Auto,*" Margin="4,2">
+                                        <Grid ColumnDefinitions="Auto,*" Margin="8,3">
                                             <Border Width="3" Margin="-4,4,0,4" CornerRadius="2" HorizontalAlignment="Left"
                                                     Background="{DynamicResource CurrentTrackBorderBrush}" IsVisible="{Binding IsCurrent}" />
-                                            <Border Width="32" Height="32" CornerRadius="5" ClipToBounds="True"
+                                            <Border Width="36" Height="36" CornerRadius="9" ClipToBounds="True"
                                                     Background="{DynamicResource SubtleBadgeBackgroundBrush}"
                                                     BorderThickness="1" BorderBrush="{DynamicResource SurfaceBorderSubtleBrush}">
                                                 <Panel>
-                                                    <TextBlock Classes="glyph" Text="{x:Static ui:Icons.Music}" FontSize="14" Opacity="0.45" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                    <ui:RecordSleeve TrackTitle="{Binding Title}" IsVisible="{Binding Cover, Converter={x:Static ObjectConverters.IsNull}}" IsHitTestVisible="False" />
                                                     <Image Source="{Binding Cover}" Stretch="UniformToFill" />
                                                 </Panel>
                                             </Border>
@@ -282,8 +296,8 @@
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
-                            <DataGridTextColumn x:DataType="vm:SongRow" Header="{ui:Tr &apos;艺术家&apos;}" Binding="{Binding Artist}" Width="2*" Tag="Artist" />
-                            <DataGridTextColumn x:DataType="vm:SongRow" Header="{ui:Tr &apos;专辑&apos;}" Binding="{Binding Album}" Width="2*" Tag="Album" />
+                            <DataGridTextColumn x:DataType="vm:SongRow" Header="{ui:Tr &apos;艺术家&apos;}" Binding="{Binding Artist}" Width="2*" MinWidth="104" Tag="Artist" />
+                            <DataGridTextColumn x:DataType="vm:SongRow" Header="{ui:Tr &apos;专辑&apos;}" Binding="{Binding Album}" Width="2*" MinWidth="104" Tag="Album" />
                             <DataGridTextColumn x:DataType="vm:SongRow" Header="{ui:Tr &apos;时长&apos;}" Binding="{Binding Duration}" Width="92" Tag="Duration" />
                             <DataGridTextColumn x:DataType="vm:SongRow" Header="{ui:Tr &apos;文件名&apos;}" Binding="{Binding FileName}" Width="2*" Tag="FileName" />
                             <DataGridTextColumn x:DataType="vm:SongRow" Header="{ui:Tr &apos;修改时间&apos;}" Binding="{Binding Modified}" Width="154" Tag="Modified" />
@@ -364,27 +378,27 @@
         </Grid>
 
         <!-- 播放栏（需求 W-5） -->
-        <Border Grid.Row="3" x:Name="PlayerBar" Padding="16,8,16,6" Background="{DynamicResource SurfaceCardBrush}"
+        <Border Grid.Row="3" x:Name="PlayerBar" Padding="16,10,16,6" Background="{DynamicResource SurfaceCardBrush}"
                 BorderThickness="0,1,0,0" BorderBrush="{DynamicResource SurfaceBorderSubtleBrush}">
-            <Grid ColumnDefinitions="288,*,348" DataContext="{Binding Player}" x:DataType="vm:PlayerViewModel">
+            <Grid x:Name="PlayerLayout" ColumnDefinitions="288,*,348" DataContext="{Binding Player}" x:DataType="vm:PlayerViewModel">
                 <!-- 封面、标题、艺术家 -->
                 <Grid ColumnDefinitions="Auto,*">
-                    <Border x:Name="NowCover" Width="54" Height="54" CornerRadius="8" ClipToBounds="True"
+                    <Border x:Name="NowCover" Width="62" Height="62" CornerRadius="13" ClipToBounds="True"
                             Background="{DynamicResource SubtleBadgeBackgroundBrush}"
                             BorderThickness="1" BorderBrush="{DynamicResource SurfaceBorderSubtleBrush}"
                             Cursor="Hand" ToolTip.Tip="{ui:Tr &apos;展开 / 收起歌词&apos;}">
                         <Panel>
-                            <TextBlock Classes="glyph" Text="{x:Static ui:Icons.Music}" FontSize="22" HorizontalAlignment="Center" Opacity="0.45" />
+                            <ui:RecordSleeve TrackTitle="{Binding Title}" IsVisible="{Binding Cover, Converter={x:Static ObjectConverters.IsNull}}" IsHitTestVisible="False" />
                             <Image Source="{Binding Cover}" Stretch="UniformToFill" />
                         </Panel>
                     </Border>
                     <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center" Spacing="2">
                         <TextBlock x:Name="NowTitle" Text="{Binding Title}" FontSize="16" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Title}" Cursor="Hand" AutomationProperties.HelpText="{Binding PlaybackStatus}" />
-                        <StackPanel Orientation="Horizontal" Spacing="5">
+                        <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="4" IsVisible="{Binding HasTrack}" ClipToBounds="True">
                             <Button x:Name="NowArtist" Classes="link-subtle" Content="{Binding Artist}" FontSize="12" MaxWidth="135" AutomationProperties.Name="{ui:Tr &apos;查看艺术家&apos;}" ToolTip.Tip="{ui:Tr &apos;查看艺术家&apos;}" />
-                            <TextBlock Text="·" Classes="secondary" FontSize="12" VerticalAlignment="Center" IsVisible="{Binding HasArtistAndAlbum}" />
-                            <Button x:Name="NowAlbum" Classes="link-subtle" Content="{Binding Album}" FontSize="12" MaxWidth="135" AutomationProperties.Name="{ui:Tr &apos;查看专辑&apos;}" ToolTip.Tip="{ui:Tr &apos;查看专辑&apos;}" />
-                        </StackPanel>
+                            <TextBlock Grid.Column="1" Text="·" Classes="secondary" FontSize="12" VerticalAlignment="Center" IsVisible="{Binding HasArtistAndAlbum}" />
+                            <Button Grid.Column="2" x:Name="NowAlbum" Classes="link-subtle" Content="{Binding Album}" FontSize="12" MaxWidth="135" AutomationProperties.Name="{ui:Tr &apos;查看专辑&apos;}" ToolTip.Tip="{ui:Tr &apos;查看专辑&apos;}" />
+                        </Grid>
                         <Button x:Name="OutputModeButton" Classes="format-badge" Margin="0,1,0,0"
                                 HorizontalAlignment="Left" HorizontalContentAlignment="Left"
                                 AutomationProperties.Name="{Binding OutputModeTip}" ToolTip.Tip="{Binding OutputModeTip}">
@@ -418,7 +432,7 @@
                         </StackPanel>
                     </Button>
                     <Button Classes="icon" Content="{Binding VolumeIcon}" Command="{Binding ToggleMuteCommand}" AutomationProperties.Name="{ui:Tr &apos;静音&apos;}" ToolTip.Tip="{ui:Tr &apos;仅静音本播放器&apos;}" />
-                    <StackPanel Width="92" VerticalAlignment="Center">
+                    <StackPanel x:Name="VolumePanel" Width="92" VerticalAlignment="Center">
                         <Slider x:Name="VolumeSlider" Classes="player-slider" Minimum="0" Maximum="100" Value="{Binding Volume}" IsEnabled="{Binding VolumeAvailable}"
                                 AutomationProperties.Name="{ui:Tr &apos;当前输出设备主音量&apos;}" ToolTip.Tip="{Binding VolumeTip}" />
                         <TextBlock Text="{Binding VolumeState}" IsVisible="{Binding VolumeState, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"

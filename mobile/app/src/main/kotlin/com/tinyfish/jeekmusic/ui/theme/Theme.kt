@@ -6,11 +6,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -22,8 +22,8 @@ import com.tinyfish.jeekmusic.data.settings.ThemeMode
 private val JeekTypography = Typography(
     headlineSmall = TextStyle(
         fontWeight = FontWeight.SemiBold,
-        fontSize = 23.sp,
-        lineHeight = 30.sp,
+        fontSize = 26.sp,
+        lineHeight = 33.sp,
         letterSpacing = (-0.2).sp,
     ),
     titleLarge = TextStyle(
@@ -46,7 +46,7 @@ private val JeekTypography = Typography(
     ),
     bodyLarge = TextStyle(
         fontWeight = FontWeight.Normal,
-        fontSize = 15.5.sp,
+        fontSize = 16.sp,
         lineHeight = 21.sp,
         letterSpacing = 0.1.sp,
     ),
@@ -58,7 +58,7 @@ private val JeekTypography = Typography(
     ),
     bodySmall = TextStyle(
         fontWeight = FontWeight.Normal,
-        fontSize = 12.5.sp,
+        fontSize = 13.sp,
         lineHeight = 17.sp,
         letterSpacing = 0.2.sp,
     ),
@@ -91,9 +91,42 @@ private val JeekShapes = Shapes(
     extraLarge = RoundedCornerShape(28.dp),
 )
 
-/**
- * minSdk 31，动态取色总是可用。颜色来自系统壁纸，不按封面取色（省电，见需求 U-1）。
- */
+private val Day = lightColorScheme(
+    primary = Color(0xFF006F5D), onPrimary = Color.White,
+    primaryContainer = Color(0xFFBFF4E2), onPrimaryContainer = Color(0xFF004638),
+    secondary = Color(0xFF385D73), onSecondary = Color.White,
+    secondaryContainer = Color(0xFFD9E9F6), onSecondaryContainer = Color(0xFF173C54),
+    tertiary = Color(0xFF8A551C), onTertiary = Color.White,
+    tertiaryContainer = Color(0xFFFFE5C9), onTertiaryContainer = Color(0xFF643908),
+    background = Color(0xFFF8FBFA), onBackground = Color(0xFF102421),
+    surface = Color(0xFFF8FBFA), onSurface = Color(0xFF102421),
+    surfaceVariant = Color(0xFFE1ECE8), onSurfaceVariant = Color(0xFF506761),
+    surfaceContainerLowest = Color.White, surfaceContainerLow = Color(0xFFF1F6F4),
+    surfaceContainer = Color(0xFFEBF2EF), surfaceContainerHigh = Color(0xFFE3EEEA),
+    surfaceContainerHighest = Color(0xFFDCE9E5),
+    outline = Color(0xFF687E77), outlineVariant = Color(0xFFCCDAD5),
+    inverseSurface = Color(0xFF142F2C), inverseOnSurface = Color(0xFFF2FBF7),
+    inversePrimary = Color(0xFF86F4CE), surfaceTint = Color(0xFF006F5D),
+)
+
+private val Night = darkColorScheme(
+    primary = Color(0xFF67E3C0), onPrimary = Color(0xFF00382E),
+    primaryContainer = Color(0xFF124D43), onPrimaryContainer = Color(0xFFAEF5DF),
+    secondary = Color(0xFFADCEE8), onSecondary = Color(0xFF0B3448),
+    secondaryContainer = Color(0xFF23475E), onSecondaryContainer = Color(0xFFD6EDFF),
+    tertiary = Color(0xFFF8BD78), onTertiary = Color(0xFF472804),
+    tertiaryContainer = Color(0xFF59391B), onTertiaryContainer = Color(0xFFFFE5C9),
+    background = Color(0xFF0D1718), onBackground = Color(0xFFE9F4EF),
+    surface = Color(0xFF0D1718), onSurface = Color(0xFFE9F4EF),
+    surfaceVariant = Color(0xFF293C39), onSurfaceVariant = Color(0xFFAFC4BE),
+    surfaceContainerLowest = Color(0xFF0A1112), surfaceContainerLow = Color(0xFF121F20),
+    surfaceContainer = Color(0xFF182726), surfaceContainerHigh = Color(0xFF213331),
+    surfaceContainerHighest = Color(0xFF2A403C),
+    outline = Color(0xFF849F97), outlineVariant = Color(0xFF364C48),
+    inverseSurface = Color(0xFFDFEEE9), inverseOnSurface = Color(0xFF102421),
+    inversePrimary = Color(0xFF006F5D), surfaceTint = Color(0xFF67E3C0),
+)
+
 @Composable
 fun JeekTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -104,8 +137,7 @@ fun JeekTheme(
         ThemeMode.LIGHT -> false
         ThemeMode.DARK -> true
     }
-    val context = LocalContext.current
-    val colorScheme = if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+    val colorScheme = if (dark) Night else Day
 
     // 系统栏图标颜色跟随 App 的主题，而不是系统的深浅色模式
     val view = LocalView.current

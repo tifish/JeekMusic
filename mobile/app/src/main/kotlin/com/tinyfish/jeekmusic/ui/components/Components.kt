@@ -32,7 +32,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyListState
 import kotlin.math.abs
 import androidx.compose.foundation.gestures.scrollBy
@@ -91,12 +92,7 @@ fun Artwork(uri: Uri?, size: Dp, modifier: Modifier = Modifier, cornerRadius: Dp
             .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f), shape),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            painterResource(R.drawable.ic_music_note),
-            contentDescription = null,
-            modifier = Modifier.size(size * 0.46f),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-        )
+        RecordSleeve(Modifier.fillMaxSize(), centered = true, seed = uri?.pathSegments?.getOrNull(1)?.hashCode() ?: 0)
         if (uri != null) {
             // 换过封面的歌曲在 URI 上加版本号，只有这些封面会重新加载（需求 C-3）
             val versions = ArtworkVersions.versions.collectAsState()
@@ -131,7 +127,7 @@ fun TrackRow(
     // 多选时（需求 F-10）点击和长按都是选中 / 取消；平时长按或点击右侧按钮打开"更多"菜单
     val selecting = selection?.active == true
     val selected = selection?.isSelected(track.id) == true
-    val rowShape = RoundedCornerShape(14.dp)
+    val rowShape = RoundedCornerShape(18.dp)
     Row(
         modifier
             .fillMaxWidth()
@@ -165,8 +161,8 @@ fun TrackRow(
         when {
             leading != null -> leading()
             showArtwork -> Box {
-                Artwork(MediaItemMapper.artworkUri(track.id), 48.dp)
-                if (isCurrent) NowPlayingMark(48.dp)
+                Artwork(MediaItemMapper.artworkUri(track.id), 52.dp, cornerRadius = 13.dp)
+                if (isCurrent) NowPlayingMark(52.dp, 13.dp)
             }
         }
         Spacer(Modifier.width(12.dp))
@@ -176,7 +172,7 @@ fun TrackRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 color = highlight,
-                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
                 style = MaterialTheme.typography.bodyLarge,
             )
             Text(
@@ -196,7 +192,7 @@ fun TrackRow(
         if (!selecting) {
             IconButton(
                 onClick = { openMenu(track, selection?.let { s -> { s.start(track) } }) },
-                modifier = Modifier.size(34.dp),
+                modifier = Modifier.size(40.dp),
             ) {
                 Icon(
                     painterResource(R.drawable.ic_more_vert),
@@ -216,29 +212,35 @@ fun PlayShuffleBar(
     onShuffle: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
-        modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    Box(
+        modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).clip(RoundedCornerShape(20.dp)),
     ) {
-        Button(
-            onClick = onPlayAll,
-            modifier = Modifier.weight(1f).height(42.dp),
-            shape = RoundedCornerShape(21.dp),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+        RecordSleeve(Modifier.matchParentSize())
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(painterResource(R.drawable.ic_play), contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(stringResource(R.string.action_play_all), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        FilledTonalButton(
-            onClick = onShuffle,
-            modifier = Modifier.weight(1f).height(42.dp),
-            shape = RoundedCornerShape(21.dp),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-        ) {
-            Icon(painterResource(R.drawable.ic_shuffle), contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(stringResource(R.string.action_shuffle), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Button(
+                onClick = onPlayAll,
+                modifier = Modifier.weight(1f, fill = false).heightIn(min = 44.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Mint, contentColor = Ink),
+                contentPadding = PaddingValues(horizontal = 16.dp),
+            ) {
+                Icon(painterResource(R.drawable.ic_play), contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.action_play_all), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Button(
+                onClick = onShuffle,
+                modifier = Modifier.weight(1f, fill = false).heightIn(min = 44.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF265A52), contentColor = Color.White),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                contentPadding = PaddingValues(horizontal = 14.dp),
+            ) {
+                Icon(painterResource(R.drawable.ic_shuffle), contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.action_shuffle), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
     }
 }
@@ -260,7 +262,7 @@ fun SubScreenHeader(title: String, onBack: () -> Unit, modifier: Modifier = Modi
             Icon(painterResource(R.drawable.ic_arrow_back), contentDescription = stringResource(R.string.action_back))
         }
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (subtitle != null) {
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -446,7 +448,7 @@ private fun LazyListState.isFullyVisible(index: Int): Boolean {
 private const val FOLLOW_PAUSE_MS = 3_000L
 
 /*
- * 选中 / 当前状态的统一样式（需求 U-11）：动态取色下主题色和普通文字的灰色往往很接近，
+ * 选中 / 当前状态的统一样式（需求 U-11）：浅色和深色模式下都要保证辨识度，
  * 只改文字或图标的颜色看不出来，所以选中的按钮、标签用主题色实心填充，正在播放的歌整行加底色。
  */
 

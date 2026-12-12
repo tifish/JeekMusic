@@ -1,6 +1,8 @@
 package com.tinyfish.jeekmusic.ui.nowplaying
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.graphics.Color
+import com.tinyfish.jeekmusic.ui.components.Ink
+import com.tinyfish.jeekmusic.ui.components.Mint
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -72,10 +74,10 @@ fun MiniPlayer(viewModel: PlayerViewModel, onExpand: () -> Unit) {
             .padding(horizontal = 10.dp, vertical = 6.dp),
     ) {
         Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shadowElevation = 6.dp,
-            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+            shape = RoundedCornerShape(24.dp),
+            color = Color(0xFF143C36),
+            contentColor = Color.White,
+            shadowElevation = 5.dp,
             modifier = Modifier.fillMaxWidth().testTag("mini_player"),
         ) {
             // 整个播放条都能左右拖动，按拖动距离相对调整进度（拖满一个屏宽 = 整首歌）；点击仍然打开播放页
@@ -107,7 +109,7 @@ fun MiniPlayer(viewModel: PlayerViewModel, onExpand: () -> Unit) {
                         .padding(start = 12.dp, end = 8.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Artwork(nowPlaying.artworkUri, 44.dp, cornerRadius = 10.dp)
+                    Artwork(nowPlaying.artworkUri, 48.dp, cornerRadius = 14.dp)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                         Text(
@@ -115,7 +117,7 @@ fun MiniPlayer(viewModel: PlayerViewModel, onExpand: () -> Unit) {
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.Medium,
+                            fontWeight = FontWeight.SemiBold,
                         )
                         Text(
                             dragFraction?.let { "${formatDuration((it * duration).toLong())} / ${formatDuration(duration)}" }
@@ -123,7 +125,7 @@ fun MiniPlayer(viewModel: PlayerViewModel, onExpand: () -> Unit) {
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             style = if (dragFraction != null) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodySmall,
-                            color = if (dragFraction != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (dragFraction != null) Mint else Color(0xFFB4D8CE),
                         )
                     }
                     IconButton(onClick = viewModel::previous, modifier = Modifier.size(38.dp)) {
@@ -136,10 +138,10 @@ fun MiniPlayer(viewModel: PlayerViewModel, onExpand: () -> Unit) {
                     Spacer(Modifier.width(2.dp))
                     FilledTonalIconButton(
                         onClick = viewModel::togglePlayPause,
-                        modifier = Modifier.size(40.dp).testTag("mini_play_pause"),
+                        modifier = Modifier.size(44.dp).testTag("mini_play_pause"),
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            containerColor = Mint,
+                            contentColor = Ink,
                         ),
                     ) {
                         Icon(
@@ -177,7 +179,7 @@ private fun SeekStrip(
     onRelease: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    val active = MaterialTheme.colorScheme.primary
+    val active = Mint
     val inactive = active.copy(alpha = 0.2f)
     val currentOnDrag by rememberUpdatedState(onDrag)
     val currentOnRelease by rememberUpdatedState(onRelease)
@@ -226,4 +228,4 @@ private fun SeekStrip(
 }
 
 private val StripHeight = 24.dp
-private val StripInset = 14.dp
+private val StripInset = 20.dp

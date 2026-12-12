@@ -22,7 +22,7 @@ public partial class MainWindow
         {
             var column = Table.Columns.FirstOrDefault(c => c.Tag as string == state.Tag);
             if (column is null) continue;
-            if (state.Width > 20) column.Width = new DataGridLength(state.Width);
+            if (state.Width > 20) ApplyColumnWidth(column, state.Width);
             column.IsVisible = state.Visible;
             if (state.Order >= 0) column.DisplayIndex = columnOrder++;
         }
@@ -43,6 +43,14 @@ public partial class MainWindow
         Table.Columns.Single(c=>c.Tag is "Title").IsVisible=true;
         Table.ColumnHeaderContextRequested();
         RestoreExtraLayout(ui);
+    }
+
+    // The initial star layout should scroll before squeezing titles down to just
+    // their cover. Saved and explicitly requested narrow widths still win.
+    static void ApplyColumnWidth(DataGridColumn column, double width)
+    {
+        if (column.MinWidth > width) column.MinWidth = width;
+        column.Width = new DataGridLength(width);
     }
 
     public void SaveLayout(UiState ui)
@@ -74,7 +82,7 @@ public partial class MainWindow
         var visible=args["visible"]?.GetValue<bool>(); var width=args["width"] is { } widthNode?double.Parse(widthNode.ToJsonString(),System.Globalization.CultureInfo.InvariantCulture):(double?)null; var order=args["order"]?.GetValue<int>();
         if(column.Tag is "Title" && visible==false || width is { } w && (!double.IsFinite(w) || w<64 || w>3000) || order is { } o && (o<0 || o>=Table.Columns.Count)) throw new ArgumentException("Invalid song column layout; title is always visible");
         if(visible is { } show) column.IsVisible=show;
-        if(width is { } size) column.Width=new DataGridLength(size);
+        if(width is { } size) ApplyColumnWidth(column, size);
         if(order is { } index) column.DisplayIndex=index;
         PersistSongColumns();
         var result=SongColumnsStatus(); result["persisted"]=true; return result;

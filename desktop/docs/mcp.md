@@ -6,6 +6,9 @@
 
 ## 无打扰窗口控制与离屏截图
 
+曲库侧栏的加号与欢迎页共用添加文件夹流程，自动化仍用 `add_folder`。只读 `get_diagnostics.mainLayout` 的 `libraryAddFolderVisible` 说明侧栏入口是否可见，`libraryHeaderVisible` 说明歌曲列表标题区是否可见，`libraryHeaderCompact` 说明当前是否采用仅图标的播放操作。窗口未创建时仍返回 `created=false`。输入 Schema 保持无参数，不触发导航或修改布局。
+
+
 - `settings_window`：支持 `open`（可选 `section` 如 `"同步"`、`scrollY` 滚动纵向偏移、`activate` 默认 `false` 不抢占桌面焦点）、`status`、`capture`（通过 Avalonia `RenderTargetBitmap` 将当前设置窗口无打扰渲染保存为临时目录或应用数据目录下的 PNG 截图，省略 `path` 时自动生成临时 `.png` 路径）、`close`。所有响应统一返回当前 `open`、`selectedSection`、全部已注册分区列表 `sections` 及滚动边界 `scrollY` / `scrollMaxY` / `viewportHeight`；传入未知 `section` 直接拒绝报错。
 - `capture_window`：无需操作鼠标键盘、不改变焦点也不要求窗口未被遮挡，直接通过 Avalonia `RenderTargetBitmap` 截取真实运行中的窗口：
   - `target`：`"main"`（默认，截取主窗口）或 `"settings"`（截取设置窗口；若未打开会自动以 `activate=false` 打开）；

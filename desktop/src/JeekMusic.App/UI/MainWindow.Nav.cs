@@ -49,6 +49,7 @@ public partial class MainWindow
         _navigationOverflow?.Close("navigation-collapsed");
         _navCollapsed = collapsed;
         NavTree.Classes.Set("collapsed", collapsed);
+        LibraryHeading.IsVisible = LibraryAddFolder.IsVisible = !collapsed;
         NavSplitter.IsVisible = !collapsed;
         RefreshLayoutBudget();
     }

@@ -7,7 +7,7 @@
 | 领域 | 选型 | 说明 |
 |---|---|---|
 | 语言 | Kotlin 2.x | |
-| UI | Jetpack Compose + Material 3 | 支持动态取色（minSdk 31 原生支持） |
+| UI | Jetpack Compose + Material 3 | 与桌面端共用松绿、薄荷色和黑胶唱片图案，提供浅色与深色主题 |
 | 导航 | **Navigation 3**（`NavDisplay` + 自管理的返回栈） | 每个标签页一个 `NavDisplay` 和独立的返回栈；`rememberViewModelStoreNavEntryDecorator` 让每个页面有自己的 ViewModel，见 §10 |
 | 播放 | **Media3**：ExoPlayer + `MediaLibraryService` | 后台播放、通知栏、媒体按键、音频焦点、系统恢复播放都由官方支持；支持浮点输出和音频 offload；以后加 Android Auto 时不用重构 |
 | 数据库 | Room | 曲库缓存、播放列表、标签栏、智能标签、歌词缓存 |
@@ -998,7 +998,9 @@ App 自己保存的（1、2）排在音乐目录里原有的（3、4）前面：
 
 ## 10. UI 结构
 
-**选中和当前状态**（需求 U-11，`Components.kt`）：`ToggleIconButton`（打开时 `primary` 圆底、`onPrimary` 图标）、`selectedChipColors()`（选中的 FilterChip 用 `primary` 填充）、`currentRowColor()`（正在播放的行用 16% 透明度的 `primary` 做底色）和 `NowPlayingMark`（封面上 45% 黑色遮罩加均衡器图标，静态图标，不做动画省电）。
+曲库页显示歌曲总数和添加文件夹入口。列表播放栏、曲库和缺失封面使用 `RecordSleeve`，按绘制尺寸缓存渐变与纹路。迷你播放条和播放页使用同一首歌的标识选择占位配色，已有封面优先显示。
+
+**选中和当前状态**（需求 U-11，`Components.kt`）：`ToggleIconButton`（打开时 `primary` 圆底、`onPrimary` 图标）、`selectedChipColors()`（选中的 FilterChip 用 `primary` 填充）、`currentRowColor()`（正在播放的行用 14% 透明度的 `primary` 做底色）和 `NowPlayingMark`（封面上 45% 黑色遮罩加均衡器图标，静态图标，不做动画省电）。
 
 **跟随正在播放的歌**（需求 U-10，`FollowCurrentTrack`）：放在各列表的"定位当前歌曲"按钮里（队列另外调用），所以有定位按钮的列表都会跟随。正在播放的歌曲 id 和是否在播放由 `MainViewModel.playbackStatus` 在界面根部通过 `LocalPlaybackStatus` 提供。歌曲 id 变了、或者从暂停变成播放（第一次组合时按"之前没在播放"算，所以播放中打开列表也算）时记一个待办 `pending`；行号有效、可以跟随时等列表完成第一次布局，新行不完整在可视区域内就 `scrollToCenter`（刚打开的列表不用动画），滚完才清掉待办，途中被取消（列表数据或播放状态变了）下次接着做。行号 -1（不在这个列表里或还没加载）时待办留着。用 `collectIsDraggedAsState` 记下用户最近一次拖动（按下和松手都记，刚显示时不记），3 秒内不跟随并清掉待办；队列拖动排序时传 `enabled = false`。
 

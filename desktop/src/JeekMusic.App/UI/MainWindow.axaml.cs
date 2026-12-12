@@ -66,6 +66,7 @@ public partial class MainWindow : Window
         SearchClearButton.Click += (_, _) => { _vm.SearchText = ""; SearchBox.Focus(); };
         PlayAllButton.Click += (_, _) => PlayAll(shuffle: false);
         ShuffleAllButton.Click += (_, _) => PlayAll(shuffle: true);
+        LibraryAddFolder.Click += async (_, _) => await AddFolder();
         WelcomeAddFolder.Click += async (_, _) => await AddFolder();
         LocateButton.Click += (_, _) => LocatePlaying();
         ListMoreButton.Click += (_, _) => ShowListMenu();

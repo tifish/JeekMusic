@@ -55,7 +55,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.TabRowDefaults
+import androidx.compose.animation.animateColorAsState
+import com.tinyfish.jeekmusic.ui.components.WaveMark
 import androidx.compose.ui.draw.clip
 import androidx.activity.compose.ReportDrawnWhen
 import androidx.compose.animation.AnimatedVisibility
@@ -287,17 +288,10 @@ private fun MainScreen(viewModel: MainViewModel) {
                 val currentKey = tabs.getOrNull(pagerState.currentPage)?.key
                 PrimaryScrollableTabRow(
                     selectedTabIndex = shown.indexOfFirst { it.key == currentKey }.coerceAtLeast(0),
-                    edgePadding = 12.dp,
+                    edgePadding = 14.dp,
                     containerColor = MaterialTheme.colorScheme.surface,
-                    indicator = {
-                        TabRowDefaults.PrimaryIndicator(
-                            modifier = Modifier.tabIndicatorOffset(shown.indexOfFirst { it.key == currentKey }.coerceAtLeast(0), matchContentSize = true),
-                            width = Dp.Unspecified,
-                            height = 3.dp,
-                            shape = RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp),
-                        )
-                    },
-                    divider = { HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)) },
+                    indicator = {},
+                    divider = {},
                 ) {
                     shown.forEachIndexed { index, tab ->
                         key(tab.key) {
@@ -421,7 +415,7 @@ private val TopBarButtonSizes = listOf(48.dp, 44.dp, 40.dp, 36.dp, 32.dp)
 /** 筛选按钮只剩图标时的宽度（[TagFilterButton] 左右各 8dp 内边距加 24dp 图标）。 */
 private val FilterIconWidth = 40.dp
 
-private enum class TopBarSlot { Filter, Countdown, Buttons }
+private enum class TopBarSlot { Brand, Filter, Countdown, Buttons }
 
 /**
  * 标题栏（需求 U-7）：不显示应用名，整行留给按钮。左边是 [filter]，右边是 [buttons]，睡眠定时的 [countdown] 夹在第一、二个按钮之间。
@@ -468,8 +462,23 @@ private fun MainTopBar(
             val shownCountdown = if (showCountdown) countdownPlaceables else emptyList()
             val rightWidth = buttonPlaceables.sumOf { it.width } + shownCountdown.sumOf { it.width }
             val filterPlaceables = filterMeasurables.map { it.measure(Constraints(maxWidth = (width - rightWidth).coerceAtLeast(filterIcon), maxHeight = height)) }
+            // Keep filter text and transport controls reachable even at large font scales.
+            val brandSpace = width - rightWidth - filterPlaceables.sumOf { it.width }
+            val brand = subcompose(TopBarSlot.Brand) {
+                Box(Modifier.padding(start = 12.dp, end = 8.dp)) { WaveMark() }
+                Text(
+                    stringResource(R.string.app_name), Modifier.padding(end = 8.dp),
+                    style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1,
+                )
+            }.map { it.measure(Constraints()) }
             layout(width, height) {
-                filterPlaceables.forEach { it.placeRelative(0, (height - it.height) / 2) }
+                var filterX = 0
+                for (part in brand) {
+                    if (filterX + part.width > brandSpace || part.height > height) break
+                    part.placeRelative(filterX, (height - part.height) / 2)
+                    filterX += part.width
+                }
+                filterPlaceables.forEach { it.placeRelative(filterX, (height - it.height) / 2) }
                 var x = width - rightWidth
                 val right = buttonPlaceables.take(1) + shownCountdown + buttonPlaceables.drop(1)
                 right.forEach {
@@ -659,11 +668,14 @@ private fun TabWithMenu(
     val currentOnDrag by rememberUpdatedState(onDrag)
     val currentOnDragEnd by rememberUpdatedState(onDragEnd)
     val currentOnDragStart by rememberUpdatedState(onDragStart)
+    val tabColor by animateColorAsState(
+        if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+        label = "tabColor",
+    )
     Tab(
         selected = selected,
         onClick = onSelect,
-        // 选中的标签：主题色加粗；其他：灰色常规（需求 U-11）
-        selectedContentColor = MaterialTheme.colorScheme.primary,
+        selectedContentColor = MaterialTheme.colorScheme.onPrimary,
         unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = modifier
             // 手势放在 graphicsLayer 之前：坐标不受拖动时的平移影响
@@ -701,10 +713,13 @@ private fun TabWithMenu(
                     scaleX = 1.08f
                     scaleY = 1.08f
                 }
-            },
+            }
+            .padding(horizontal = 2.dp, vertical = 5.dp)
+            .clip(CircleShape)
+            .background(tabColor),
         text = {
             Box {
-                Text(tabTitle(tab), fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
+                Text(tabTitle(tab), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     if (tab is Tab.PinnedArtist) {
                         DropdownMenuItem(text = { Text(stringResource(R.string.menu_unpin_tab)) }, onClick = { menuOpen = false; onUnpin() })

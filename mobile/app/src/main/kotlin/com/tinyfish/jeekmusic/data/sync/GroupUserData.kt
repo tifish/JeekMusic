@@ -156,6 +156,13 @@ object GroupUserData {
         return state
     }
     fun deletesWhenMissing(key: String)=key.startsWith("playlist:") || key.startsWith("tag:") || key.startsWith("offset:")
+    fun isObsoleteAnalysis(key: String): Boolean {
+        if (!key.startsWith("features:")) return false
+        val suffix = try { readTuple(key, "features").second } catch (_: GroupSyncException) { return false }
+        val version = suffix.substringBefore(':').toLongOrNull() ?: return false
+        return version in 0L until com.tinyfish.jeekmusic.analysis.TagRepository.ANALYZER_VERSION.toLong()
+    }
+
     fun isCache(key: String)=key.startsWith("language:") || key.startsWith("features:")
     private fun cacheIdentity(cache: JSONObject,language: Boolean): String {
         fun integer(key: String): Long { val value=cache.get(key);if(value !is Long && value !is Int)invalid();return (value as Number).toLong().also { if(it !in 0..GroupSyncContract.MAX_INTEGER)invalid() } }

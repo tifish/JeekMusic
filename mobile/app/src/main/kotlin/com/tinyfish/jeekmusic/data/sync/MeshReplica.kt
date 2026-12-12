@@ -56,6 +56,7 @@ class MeshReplica(private val rows: GroupRows, private val now: () -> Long) {
                 while (true) {
                     val page = rows.scan("register:$oldGroupId", after)
                     for (row in page) {
+                        if (GroupUserData.isObsoleteAnalysis(row.key)) continue
                         val oldMutation = GroupSyncContract.readMutation(JSONObject(row.value))
                         val normalized = oldMutation.copy(groupId = MESH_GROUP_ID, generation = 1)
                         head++
@@ -68,7 +69,7 @@ class MeshReplica(private val rows: GroupRows, private val now: () -> Long) {
                 after = ""
                 while (true) {
                     val page = rows.scan("projection:$oldGroupId", after)
-                    for (row in page) rows.put(PROJECTION_KIND, row.key, row.value, 0)
+                    for (row in page) if (!GroupUserData.isObsoleteAnalysis(row.key)) rows.put(PROJECTION_KIND, row.key, row.value, 0)
                     if (page.isEmpty()) break
                     after = page.last().key
                 }
@@ -159,6 +160,7 @@ class MeshReplica(private val rows: GroupRows, private val now: () -> Long) {
             after = page.last().key
         }
         for ((key, seed) in current) {
+            if (GroupUserData.isObsoleteAnalysis(key)) continue
             val raw = existing[key]
             if (raw != null) {
                 val projected = JSONObject(raw)
@@ -241,7 +243,7 @@ class MeshReplica(private val rows: GroupRows, private val now: () -> Long) {
             .put("deviceId", meta.getString("actorId"))
             .put("incarnation", meta.getString("incarnation"))
             .put("head", head)
-            .put("next", next)
+            .put("next", if (hasMore) next else head)
             .put("hasMore", hasMore)
             .put("rows", items)
     }
@@ -253,6 +255,7 @@ class MeshReplica(private val rows: GroupRows, private val now: () -> Long) {
         for (raw in mutations) {
             val mutation = raw.copy(generation = 1)
             validateBusiness(mutation)
+            if (GroupUserData.isObsoleteAnalysis(mutation.key)) continue
             setClock(meta, GroupSyncContract.nextClock(clock(meta), now(), mutation.version.clock))
             if (upsertRegister(meta, mutation, enqueueApply = true)) applied++
         }

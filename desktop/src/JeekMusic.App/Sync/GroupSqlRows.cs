@@ -19,9 +19,79 @@ internal sealed class GroupSqlRows(LibraryDb db) : IGroupRows
     internal JsonObject StorageStatus()
     {
         var quota = JsonNode.Parse(Read("quota", "global") ?? throw new IOException("Missing group storage quota"))!.AsObject();
+        quota["analyzerVersion"] = Core.Analysis.AnalysisVersions.AnalyzerVersion;
         quota["maxBytes"] = MaximumBytes;
         quota["maxRows"] = MaximumRows;
         return quota;
+    }
+
+    // Called once at startup, inside the transaction that initializes the mesh.
+    internal void PruneRetiredCaches()
+    {
+        var meta = JsonNode.Parse(Read("meta", "mesh")!)!.AsObject();
+        if (Read("meta", "active") is { } raw)
+        {
+            var old = JsonNode.Parse(raw)!.AsObject();
+            var id = old["groupId"]?.GetValue<string>();
+            // Only retire the predecessor of this replica. Preserve any unmigrated user data.
+            if (!string.IsNullOrEmpty(id) && id != MeshJournal.MeshGroupId &&
+                old["incarnation"]?.GetValue<string>() == meta["incarnation"]!.GetValue<string>() &&
+                CanRetireGroup(id))
+            {
+                string after = "";
+                while (true)
+                {
+                    var headers = Scan("snapshot-header", after);
+                    if (headers.Count == 0) break;
+                    foreach (var header in headers)
+                    {
+                        after = header.Key;
+                        if (JsonNode.Parse(header.Value)?["groupId"]?.GetValue<string>() != id) continue;
+                        DeleteThrough("snapshot:" + header.Key, long.MaxValue);
+                        Delete("snapshot-header", header.Key);
+                    }
+                }
+                foreach (var name in new[] { "register", "projection", "apply", "journal", "member", "snapshot-owner" })
+                    DeleteThrough(name + ":" + id, long.MaxValue);
+                DeletePrefixThrough("origin:" + id + ":", long.MaxValue);
+                Delete("meta", "active");
+            }
+        }
+
+        var obsolete = new List<string>();
+        using (var cmd = db.Command("""
+            SELECT DISTINCT key FROM sync_group_row
+            WHERE kind IN ('register:mesh','projection:mesh','apply:mesh') AND key GLOB 'features:*'
+            """))
+        using (var reader = cmd.ExecuteReader())
+            while (reader.Read())
+            {
+                var key = reader.GetString(0);
+                if (GroupUserData.IsObsoleteAnalysis(key)) obsolete.Add(key);
+            }
+        if (obsolete.Count == 0) return;
+        foreach (var batch in obsolete.Chunk(200))
+        {
+            var args = batch.Select((key, i) => ("$k" + i, (object?)key)).ToArray();
+            DeleteRange("kind IN ('register:mesh','projection:mesh','apply:mesh') AND key IN (" +
+                string.Join(",", args.Select(a => a.Item1)) + ")", args);
+        }
+        // Never rewind head, origin clocks or peer checkpoints when pruning cached values.
+        meta["registerCount"] = Count("register:mesh");
+        Put("meta", "mesh", meta.ToJsonString());
+    }
+
+    bool CanRetireGroup(string id)
+    {
+        using var cmd = db.Command("""
+            SELECT old.key FROM sync_group_row AS old WHERE old.kind=$kind
+            AND NOT EXISTS (SELECT 1 FROM sync_group_row AS live WHERE live.kind='register:mesh' AND live.key=old.key)
+            """);
+        cmd.Parameters.AddWithValue("$kind", "register:" + id);
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+            if (!GroupUserData.IsObsoleteAnalysis(reader.GetString(0))) return false;
+        return true;
     }
 
     void FlushQuota()

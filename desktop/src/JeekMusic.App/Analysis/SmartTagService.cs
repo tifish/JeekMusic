@@ -34,8 +34,9 @@ public sealed class SmartTagService(LibraryService library)
         const Sensitivity sensitivity = Sensitivity.NORMAL;
         var title = ClassicalTitles.Matches(track.Title, track.Album);
         var current = row is not null && row.Signature == AnalysisFeature.Signature(track);
-        var usable = current && row!.AnalyzerVersion <= AnalysisFeature.AnalyzerVersion && FeaturesData.FromRow(row) is not null;
-        var automatic = usable ? TagClassifier.Classify(FeaturesData.FromRow(row!)!, sensitivity, title).ToDictionary()
+        var features = current ? FeaturesData.FromRow(row!) : null;
+        var usable = features is not null;
+        var automatic = features is not null ? TagClassifier.Classify(features, sensitivity, title).ToDictionary()
             : new Dictionary<TagDimension, Tag?>();
         if (title) automatic[TagDimension.GENRE] = Tag.CLASSICAL;
         var publicAutomatic=new JsonObject(automatic.Select(kv=>new KeyValuePair<string,JsonNode?>(kv.Key.ToString(),JsonValue.Create(kv.Value?.ToString()))));
@@ -53,60 +54,32 @@ public sealed class SmartTagService(LibraryService library)
             final[name] = manual ?? automatic.GetValueOrDefault(d)?.ToString();
             sources[name] = manual is not null ? "MANUAL" : personal[name] is not null && !(title && d==TagDimension.GENRE) ? "PERSONAL" : automatic.GetValueOrDefault(d) is not null ? "AUTO" : null;
         }
-        var a = evidence?.Aggregate();
-        bool isV7 = row?.AnalyzerVersion == 7 && evidence?.Contract == 7;
-        var calm = usable && row!.AnalyzerVersion is 5 or 6 ? CalmnessEvidence.From(evidence) : null;
-        double voiceThreshold = isV7 ? Clap2Model.VocalThreshold : TagClassifier.VocalThreshold;
-        double moodThreshold = isV7 ? Clap2Model.SportThreshold : sensitivity.Sport();
-        double genreThreshold = isV7 ? Clap2Model.ClassicalThreshold : TagClassifier.ClassicalThreshold;
+        var a = usable ? evidence?.Aggregate() : null;
+        const double voiceThreshold = Clap2Model.VocalThreshold;
+        const double moodThreshold = Clap2Model.SportThreshold;
+        const double genreThreshold = Clap2Model.ClassicalThreshold;
         return new JsonObject {
             ["trackId"] = track.Id, ["automatic"] = auto, ["publicAutomatic"]=publicAutomatic,["personal"]=personal,["final"] = final, ["sources"] = sources,
             ["classicalTitleMatched"] = title, ["genreEvidenceSource"] = title ? "ClassicalTitles (forced before manual override)" : "model",
-            ["model"] = isV7 ? Clap2Model.ModelFileName : row is null ? null : "legacy-yamnet",
+            ["model"] = row?.AnalyzerVersion == AnalysisFeature.AnalyzerVersion ? Clap2Model.ModelFileName : null,
             ["analyzerVersion"] = row?.AnalyzerVersion, ["currentAnalyzerVersion"] = AnalysisFeature.AnalyzerVersion,
             ["rulesVersion"] = AnalysisVersions.RulesVersion, ["workoutPolicy"]="fixed_normal", ["sensitivity"]="NORMAL", ["signatureMatches"] = current, ["usable"] = usable,
-            ["complete"] = current && row?.AnalyzerVersion == AnalysisFeature.AnalyzerVersion && row.Failed == false && data?.Complete == true,
+            ["complete"] = usable,
             ["pendingReanalysis"] = FeaturesData.NeedsAnalysis(row, AnalysisFeature.Signature(track)),
             ["attempts"] = data?.AnalysisAttempts, ["failed"] = row?.Failed,
             ["legacyResult"] = row is not null && row.AnalyzerVersion < AnalysisFeature.AnalyzerVersion,
-            ["thresholds"] = new JsonObject { ["VOICE"] = voiceThreshold, ["MOOD"] = moodThreshold, ["GENRE"] = genreThreshold, ["CALMNESS"] = isV7 ? Clap2Model.CalmThreshold : null },
+            ["thresholds"] = new JsonObject { ["VOICE"] = voiceThreshold, ["MOOD"] = moodThreshold, ["GENRE"] = genreThreshold, ["CALMNESS"] = Clap2Model.CalmThreshold },
             ["marginsNotProbabilities"] = a is null ? null : new JsonObject {
                 ["VOICE"] = a.Vocal - voiceThreshold, ["MOOD"] = a.Sport - moodThreshold, ["GENRE"] = a.Classical - genreThreshold,
-                ["CALMNESS"] = isV7 && a.Calm is { } ac ? ac - Clap2Model.CalmThreshold : null },
+                ["CALMNESS"] = a.Calm is { } ac ? ac - Clap2Model.CalmThreshold : null },
             ["sampleSupportNotProbabilities"] = a is null ? null : new JsonObject { ["VOICE"] = a.VocalSupport, ["MOOD_LOOSE"] = a.SportSupport, ["MOOD_NORMAL"] = a.SportSupport, ["GENRE"] = a.ClassicalSupport, ["CALMNESS"] = a.CalmSupport },
-            ["workout"] = isV7 ? new JsonObject {
-                ["heuristicNotCalibrated"] = false, ["method"] = automatic.GetValueOrDefault(TagDimension.MOOD) is null ? "unavailable" : "clap2_zero_shot",
-                ["score"] = a?.Sport, ["threshold"] = Clap2Model.SportThreshold, ["support"] = a?.SportSupport } :
-            new JsonObject {
-                ["heuristicNotCalibrated"] = true, ["method"] = automatic.GetValueOrDefault(TagDimension.MOOD) is null ? "unavailable" :
-                    a?.Sport >= sensitivity.Sport() ? "window_median" : evidence?.Contract == 6 && WorkoutEvidence.SupportedSegments(evidence, sensitivity) >= 2 ? "model_and_music_pulse" : "no_positive_support",
-                ["rhythmContract"] = evidence?.RhythmContract, ["rhythmState"] = evidence?.RhythmState,
-                ["baseEvidenceReused"] = evidence?.BaseEvidenceReused,
-                ["supportedIndependentSegments"] = evidence is null ? 0 : WorkoutEvidence.SupportedSegments(evidence, sensitivity),
-                ["requiredSegments"] = 2, ["requiredConsecutiveModelWindows"] = 3,
-                ["pulseContextsAtMost"] = 3, ["pulseContextSecondsAtMost"] = 30,
-                ["bassSalienceAtLeast"] = .025, ["broadbandSalienceAtLeast"] = .05,
-                ["pulseRangeBpm"] = new JsonArray(95,220), ["bandAgreementBpmAtMost"] = 3,
-                ["interpretation"] = "Conjunction of sustained YAMNet support and HPSS transient periodicity; pulse candidates are not annotated perceptual beats, and do not independently classify workout." },
-            ["calmness"] = isV7 ? new JsonObject {
-                ["heuristicNotCalibrated"] = false, ["method"] = "clap2_zero_shot",
+            ["workout"] = new JsonObject {
+                ["heuristicNotCalibrated"] = false, ["method"] = a is null ? "unavailable" : "clap2_zero_shot",
+                ["score"] = a?.Sport, ["threshold"] = moodThreshold, ["support"] = a?.SportSupport },
+            ["calmness"] = new JsonObject {
+                ["heuristicNotCalibrated"] = false, ["method"] = a is null ? "unavailable" : "clap2_zero_shot",
                 ["score"] = a?.Calm, ["threshold"] = Clap2Model.CalmThreshold, ["support"] = a?.CalmSupport,
-                ["excludedBySport"] = a is not null && a.Sport >= Clap2Model.SportThreshold } :
-            new JsonObject {
-                ["heuristicNotCalibrated"] = true, ["unavailableReason"] = calm is null ? "requires_complete_v5_or_v6_at_least_3_windows_and_mood_signal" : null,
-                ["windows"] = calm?.Windows, ["support"] = calm?.Support, ["minimumSegmentSupport"] = calm?.MinimumSegmentSupport,
-                ["supportDefinition"] = "strict_or_relative_per_window",
-                ["strictSupport"] = calm?.StrictSupport, ["relativeSupport"] = calm?.RelativeSupport,
-                ["segments"] = calm is null ? null : new JsonArray(calm.Segments.Select(s => (JsonNode)new JsonObject {
-                    ["startMs"] = s.StartMs, ["endMs"] = s.EndMs, ["windows"] = s.Windows,
-                    ["support"] = s.Support, ["strictSupport"] = s.StrictSupport, ["relativeSupport"] = s.RelativeSupport }).ToArray()),
-                ["energeticShare"] = calm?.EnergeticShare,
-                ["thresholds"] = new JsonObject { ["calmFloor"] = CalmnessEvidence.CalmFloor, ["energyCeiling"] = CalmnessEvidence.EnergyCeiling,
-                    ["relativeCalmFloor"] = CalmnessEvidence.RelativeCalmFloor, ["relativeEnergyCeiling"] = CalmnessEvidence.RelativeEnergyCeiling,
-                    ["relativeEnergyToCalmCeiling"] = CalmnessEvidence.RelativeEnergyToCalmCeiling,
-                    ["energyToCalmCeiling"] = CalmnessEvidence.EnergyToCalmCeiling, ["supportAtLeast"] = CalmnessEvidence.SupportThreshold,
-                    ["eachSegmentSupportAtLeast"] = CalmnessEvidence.SegmentSupportThreshold, ["energeticAbove"] = CalmnessEvidence.EnergeticThreshold,
-                    ["energeticShareAtMost"] = CalmnessEvidence.EnergeticShareCeiling } },
+                ["excludedBySport"] = a is not null && a.Sport >= moodThreshold },
             // Existing single-segment acoustic proxies, diagnostic only; not calmness inputs.
             ["acousticFeatures"] = data is null ? null : new JsonObject {
                 ["usedForCalmness"] = false, ["scope"] = row?.AnalyzerVersion is 5 or 6 or 7 ? "longest_decoded_segment" : "legacy_unspecified",
@@ -141,7 +114,7 @@ public sealed class SmartTagService(LibraryService library)
             if (current is null || AnalysisFeature.Signature(current) != AnalysisFeature.Signature(target) || file?.Exists != true ||
                 file.Length != target.Size || file.LastWriteTimeUtc.Ticks != target.Mtime)
                 throw new InvalidOperationException("Recording changed or offline; analysis not committed");
-            Db.SaveFeatures(new FeaturesRow(target.TrackKey, AnalysisFeature.Signature(target), AnalysisVersions.AnalyzerVersion, data.ToJson(), !data.Complete));
+            Db.SaveFeatures(new FeaturesRow(target.TrackKey, AnalysisFeature.Signature(target), AnalysisVersions.AnalyzerVersion, data.ToJson(), !data.CurrentComplete));
             ct.ThrowIfCancellationRequested();
             changed = RecomputeCore(tracks);
         });
@@ -153,14 +126,8 @@ public sealed class SmartTagService(LibraryService library)
     // result write rolls back the overrides too, including their sync timestamps.
     bool RecomputeCore(IReadOnlyList<Track> tracks)
     {
+        Db.Exec("DELETE FROM track_features WHERE analyzer_version < $version", null, ("$version", AnalysisVersions.AnalyzerVersion));
         var features = Db.AllFeatures().ToDictionary(f => f.TrackKey);
-        foreach (var track in tracks)
-            if (features.TryGetValue(track.TrackKey, out var previous) && WorkoutAnalysis.UpgradeWithoutAudio(previous, AnalysisFeature.Signature(track)) is { } upgraded)
-            {
-                var row = previous with { AnalyzerVersion = 6, Data = upgraded.ToJson() };
-                Db.SaveFeatures(row);
-                features[track.TrackKey] = row;
-            }
         var overrides = Db.TagOverrides().ToDictionary(o => (o.TrackKey, o.Dimension));
         const Sensitivity sensitivity = Sensitivity.NORMAL;
         var tags = new List<(string, string, string, string)>();
@@ -169,7 +136,7 @@ public sealed class SmartTagService(LibraryService library)
             var classical = ClassicalTitles.Matches(t.Title, t.Album);
             var personal=PersonalResults?.Invoke(t)??new JsonObject();
             var auto = features.TryGetValue(t.TrackKey, out var row) && row.Signature == AnalysisFeature.Signature(t) &&
-                row.AnalyzerVersion <= AnalysisFeature.AnalyzerVersion && FeaturesData.FromRow(row) is { } f
+                FeaturesData.FromRow(row) is { } f
                 ? TagClassifier.Classify(f, sensitivity, classical) : new Dictionary<TagDimension, Tag?>();
             foreach (var dimension in Enum.GetValues<TagDimension>())
             {

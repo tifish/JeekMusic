@@ -31,6 +31,69 @@ internal class GroupSqlRows(private val database: JeekDatabase) : GroupRows {
         val old=read(kind,key) ?: return;quota(-1,-old.toByteArray(Charsets.UTF_8).size.toLong()-kind.toByteArray(Charsets.UTF_8).size-key.toByteArray(Charsets.UTF_8).size)
         db.execSQL("DELETE FROM sync_group_row WHERE kind=? AND `key`=?",arrayOf(kind,key))
     }
+    private fun deleteRange(where: String, vararg args: String) {
+        val totals = db.query(
+            "SELECT COUNT(*),COALESCE(SUM(length(CAST(value AS BLOB))+length(CAST(kind AS BLOB))+length(CAST(`key` AS BLOB))),0) " +
+                "FROM sync_group_row WHERE $where", args,
+        ).use { it.moveToFirst(); it.getLong(0) to it.getLong(1) }
+        if (totals.first == 0L) return
+        quota(-totals.first, -totals.second)
+        db.execSQL("DELETE FROM sync_group_row WHERE $where", args)
+    }
+
+    /** Runs in the initialization transaction, after mesh migration and before the first exchange. */
+    internal fun pruneRetiredCaches() {
+        val meta = JSONObject(checkNotNull(read("meta", "mesh")))
+        read("meta", "active")?.let { raw ->
+            val old = JSONObject(raw)
+            val id = old.optString("groupId")
+            if (id.isNotEmpty() && id != MeshReplica.MESH_GROUP_ID && old.optString("incarnation") == meta.getString("incarnation") &&
+                canRetireGroup(id)
+            ) {
+                var after = ""
+                while (true) {
+                    val headers = scan("snapshot-header", after)
+                    if (headers.isEmpty()) break
+                    for (header in headers) {
+                        after = header.key
+                        if (JSONObject(header.value).optString("groupId") != id) continue
+                        deleteRange("kind=?", "snapshot:${header.key}")
+                        delete("snapshot-header", header.key)
+                    }
+                }
+                for (name in listOf("register", "projection", "apply", "journal", "member", "snapshot-owner")) {
+                    deleteRange("kind=?", "$name:$id")
+                }
+                deleteRange("kind>=? AND kind<?", "origin:$id:", "origin:$id:\uffff")
+                delete("meta", "active")
+            }
+        }
+        val kinds = "kind IN ('register:mesh','projection:mesh','apply:mesh')"
+        val obsolete = mutableListOf<String>()
+        db.query("SELECT DISTINCT `key` FROM sync_group_row WHERE $kinds AND `key` GLOB 'features:*'").use { cursor ->
+            while (cursor.moveToNext()) {
+                val key = cursor.getString(0)
+                if (GroupUserData.isObsoleteAnalysis(key)) obsolete += key
+            }
+        }
+        if (obsolete.isEmpty()) return
+        for (batch in obsolete.chunked(200)) {
+            deleteRange("$kinds AND `key` IN (" + batch.joinToString(",") { "?" } + ")", *batch.toTypedArray())
+        }
+        meta.put("registerCount", count("register:mesh"))
+        put("meta", "mesh", meta.toString())
+    }
+
+    private fun canRetireGroup(id: String): Boolean {
+        db.query("""
+            SELECT old.`key` FROM sync_group_row AS old WHERE old.kind=?
+            AND NOT EXISTS (SELECT 1 FROM sync_group_row AS live WHERE live.kind='register:mesh' AND live.`key`=old.`key`)
+        """, arrayOf("register:$id")).use { cursor ->
+            while (cursor.moveToNext()) if (!GroupUserData.isObsoleteAnalysis(cursor.getString(0))) return false
+        }
+        return true
+    }
+
     private fun readPage(sql: String,args: Array<Any>,limit: Int): List<GroupRow> {
         if(limit !in 1..201)throw GroupSyncException("batch_limit")
         val result=mutableListOf<GroupRow>();var bytes=0

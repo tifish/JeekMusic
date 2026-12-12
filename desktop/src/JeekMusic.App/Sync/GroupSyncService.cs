@@ -59,7 +59,7 @@ public sealed partial class GroupSyncService
     {
         feature = value;
         feature.ApplyPendingGroupRules();
-        EnsureMeshInitialized();
+        EnsureMeshInitialized(pruneCaches: true);
         timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
         timer.Tick += async (_, _) => await Synchronize(waitIfBusy: false);
         timer.Start();
@@ -74,14 +74,18 @@ public sealed partial class GroupSyncService
         runningNetwork?.Cancel();
     }
 
-    void EnsureMeshInitialized()
+    void EnsureMeshInitialized(bool pruneCaches = false)
     {
         if (feature is null) return;
         lock (frameGate)
         {
-            if (!mesh.Active)
+            if (pruneCaches || !mesh.Active)
             {
-                app.Db.InTransaction(() => mesh.EnsureInitialized(feature.DeviceId));
+                app.Db.InTransaction(() =>
+                {
+                    mesh.EnsureInitialized(feature.DeviceId);
+                    if (pruneCaches) app.Library.SyncRows.PruneRetiredCaches();
+                });
             }
             Refresh();
         }

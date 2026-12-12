@@ -79,6 +79,7 @@ public sealed class MeshJournal(IGroupRows rows, Func<long> now)
                     var page = rows.Scan("register:" + oldGroupId, after);
                     foreach (var row in page)
                     {
+                        if (GroupUserData.IsObsoleteAnalysis(row.Key)) continue;
                         var oldMutation = GroupSyncContract.ReadMutation(JsonNode.Parse(row.Value)!.AsObject());
                         var normalized = oldMutation with { GroupId = MeshGroupId, Generation = 1 };
                         head++;
@@ -92,7 +93,8 @@ public sealed class MeshJournal(IGroupRows rows, Func<long> now)
                 while (true)
                 {
                     var page = rows.Scan("projection:" + oldGroupId, after);
-                    foreach (var row in page) rows.Put(ProjectionKind, row.Key, row.Value, 0);
+                    foreach (var row in page)
+                        if (!GroupUserData.IsObsoleteAnalysis(row.Key)) rows.Put(ProjectionKind, row.Key, row.Value, 0);
                     if (page.Count == 0) break;
                     after = page[^1].Key;
                 }
@@ -223,6 +225,7 @@ public sealed class MeshJournal(IGroupRows rows, Func<long> now)
         }
         foreach (var (key, seed) in current)
         {
+            if (GroupUserData.IsObsoleteAnalysis(key)) continue;
             if (existing.TryGetValue(key, out var raw))
             {
                 var projected = JsonNode.Parse(raw)!.AsObject();
@@ -304,6 +307,7 @@ public sealed class MeshJournal(IGroupRows rows, Func<long> now)
         var page = rows.Page(RegisterKind, effectiveAfter, head, limit);
         var next = page.Count == 0 ? effectiveAfter : page[^1].Cursor;
         var hasMore = page.Count > 0 && rows.Page(RegisterKind, next, head, 1).Count > 0;
+        if (!hasMore) next = head; // Cleanup can leave gaps at the end of the stream.
         // The cursor covers the whole page, even when an older client cannot read any row on it.
         var items = new JsonArray(page.Where(r => includeArtistCovers || !GroupUserData.IsArtistCover(r.Key)).Select(r => (JsonNode)new JsonObject
         {
@@ -331,6 +335,8 @@ public sealed class MeshJournal(IGroupRows rows, Func<long> now)
         {
             var mutation = raw with { Generation = 1 };
             ValidateBusiness(mutation);
+            // Acknowledge retired caches so old peers advance without restoring them.
+            if (GroupUserData.IsObsoleteAnalysis(mutation.Key)) continue;
             SetClock(meta, GroupSyncContract.NextClock(Clock(meta), now(), mutation.Version.Clock));
             if (UpsertRegister(meta, mutation, enqueueApply: true)) applied++;
         }

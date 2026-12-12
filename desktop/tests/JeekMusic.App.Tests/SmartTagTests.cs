@@ -227,7 +227,7 @@ public sealed class SmartTagTests
             settings.WriteNow(); Assert.Equal("NORMAL",JsonNode.Parse(File.ReadAllText(path))!["sensitivity"]!.GetValue<string>());
         } finally { Directory.Delete(root,true); }
     }
-    [Fact] public Task FixedNormalReclassifiesCachedEvidenceWithoutDecodingAndPreservesManualAndTitleRules() => Run(async()=>
+    [Fact] public Task RetiredCacheIsRemovedWithoutLosingManualAndTitleRules() => Run(async()=>
     {
         using var h=new Harness(); var t=h.Tracks[0];
         h.App.Settings.Current.Sensitivity="STRICT";
@@ -238,17 +238,17 @@ public sealed class SmartTagTests
         h.App.Db.SetTagOverride(h.Tracks[1].TrackKey,"MOOD","NON_SPORT",123);
         h.App.Db.SetTagOverride(h.Tracks[1].TrackKey,"CALMNESS","CALM",124);
         h.App.Db.Exec("UPDATE track SET title='Sonata Op. 1' WHERE id="+t.Id);
-        var features=h.App.Db.AllFeatures().ToArray(); var overrides=h.App.Db.TagOverrides().ToArray();
+        var overrides=h.App.Db.TagOverrides().ToArray();
         h.App.SmartTags.Recompute(); t=h.App.Db.AllTracks().Single(x=>x.Id==t.Id);
         var explanation=h.App.SmartTags.Explain(t);
-        Assert.Equal("NON_SPORT",explanation["automatic"]!["MOOD"]!.GetValue<string>());
+        Assert.Null(explanation["automatic"]!["MOOD"]);
         Assert.Equal("CLASSICAL",explanation["automatic"]!["GENRE"]!.GetValue<string>());
-        Assert.Equal("INSTRUMENTAL",explanation["automatic"]!["VOICE"]!.GetValue<string>());
-        Assert.Equal("NORMAL",explanation["sensitivity"]!.GetValue<string>()); Assert.Equal(3.25,explanation["thresholds"]!["MOOD"]!.GetValue<double>());
+        Assert.Null(explanation["automatic"]!["VOICE"]);
+        Assert.Equal("NORMAL",explanation["sensitivity"]!.GetValue<string>()); Assert.Equal(Clap2Model.SportThreshold,explanation["thresholds"]!["MOOD"]!.GetValue<double>());
         Assert.Equal("NON_SPORT",h.App.SmartTags.Read()[h.Tracks[1].TrackKey].Mood); Assert.Equal("CALM",h.App.SmartTags.Read()[h.Tracks[1].TrackKey].Calmness);
-        Assert.Equal(features,h.App.Db.AllFeatures()); Assert.Equal(overrides,h.App.Db.TagOverrides());
+        Assert.Empty(h.App.Db.AllFeatures()); Assert.Equal(overrides,h.App.Db.TagOverrides());
         Assert.True(FeaturesData.NeedsAnalysis(h.App.Db.Features(t.TrackKey),AnalysisFeature.Signature(t)));
-        Assert.True(explanation["legacyResult"]!.GetValue<bool>());
+        Assert.True(explanation["pendingReanalysis"]!.GetValue<bool>());
         await Task.CompletedTask;
     });
     [Fact]
@@ -268,34 +268,22 @@ public sealed class SmartTagTests
         finally { Directory.Delete(dir, true); }
     }
     [Fact]
-    public Task CalmnessReusesV5CacheAndPreservesLegacyOverridesAndAtomicAuto() => Run(async () =>
+    public Task CalmnessUsesV7AndPreservesLegacyOverridesAndAtomicAuto() => Run(async () =>
     {
         using var h = new Harness();
         var db = h.App.Db;
         var track = h.Tracks[0];
         var m = new ModelScores(-3, -1, .04, .01, 0);
-        var e = new AnalysisEvidence(5, [new(0, 9750, false, 156000, 1, 1, m, Enumerable.Repeat(m, 10).ToArray(), null)], [], true, null, 1);
-        var data = FeaturesData.Of(null, m) with { AnalysisEvidence = e.ToJson() };
-        db.SaveFeatures(new FeaturesRow(track.TrackKey, AnalysisFeature.Signature(track), 5, data.ToJson(), false));
+        var data = CurrentFeatures(m);
+        db.SaveFeatures(new FeaturesRow(track.TrackKey, AnalysisFeature.Signature(track), 7, data.ToJson(), false));
         db.SetTagOverride(track.TrackKey, "MOOD", "QUIET", 123);
-        var before = db.AllFeatures().ToArray();
         h.App.SmartTags.Recompute();
-        var migrated = db.Features(track.TrackKey)!;
-        Assert.Equal(6, migrated.AnalyzerVersion);
-        Assert.Equal(before.Single(r => r.TrackKey == track.TrackKey).Signature, migrated.Signature);
-        var migratedData = FeaturesData.Parse(migrated.Data)!;
-        Assert.Equal(data with { AnalysisEvidence = migratedData.AnalysisEvidence }, migratedData);
-        var migratedEvidence = AnalysisEvidence.Parse(migratedData.AnalysisEvidence)!;
-        Assert.True(migratedEvidence.BaseEvidenceReused);
-        Assert.Equal("not_needed", migratedEvidence.RhythmState);
-        Assert.Equal(e.Aggregate(), migratedEvidence.Aggregate());
-        Assert.All(migratedEvidence.Segments, s => Assert.Null(s.Pulse));
         var afterMigration = db.AllFeatures().ToArray();
-        Assert.True(FeaturesData.NeedsAnalysis(db.Features(track.TrackKey), AnalysisFeature.Signature(track)));
+        Assert.False(FeaturesData.NeedsAnalysis(db.Features(track.TrackKey), AnalysisFeature.Signature(track)));
         var tags = h.App.SmartTags.Read()[track.TrackKey];
         Assert.Equal("NON_SPORT", tags.Mood); Assert.True(tags.MoodManual);
         Assert.Equal("CALM", tags.Calmness); Assert.False(tags.CalmnessManual);
-        Assert.Null(h.App.SmartTags.Read()[h.Tracks[1].TrackKey].Calmness);
+        Assert.Equal("NON_CALM", h.App.SmartTags.Read()[h.Tracks[1].TrackKey].Calmness);
         var tools = new McpTools(h.App);
         await tools.CallAsync("set_smart_tags", new() { ["trackIds"] = new JsonArray(track.Id), ["calmness"] = "NON_CALM" });
         var result = tools.Call("get_track", new() { ["trackId"] = track.Id });
@@ -316,7 +304,7 @@ public sealed class SmartTagTests
         var snapshot = new LibrarySnapshot([], h.Tracks, h.App.SmartTags.Read());
         Assert.True(ListBuilder.FilterOf(snapshot, ["NON_SPORT", "CALM"])!(track));
         Assert.False(ListBuilder.FilterOf(snapshot, ["SPORT", "CALM"])!(track));
-        Assert.False(ListBuilder.FilterOf(snapshot, ["NON_CALM"])!(h.Tracks[1]));
+        Assert.True(ListBuilder.FilterOf(snapshot, ["NON_CALM"])!(h.Tracks[1]));
         Assert.Null(ListBuilder.FilterOf(snapshot, []));
     });
 
@@ -327,7 +315,7 @@ public sealed class SmartTagTests
         var t = h.Tracks[0];
         var before = h.App.SmartTags.Explain(t);
         Assert.Equal("VOCAL", before["automatic"]!["VOICE"]!.GetValue<string>());
-        Assert.True(before["legacyResult"]!.GetValue<bool>());
+        Assert.False(before["legacyResult"]!.GetValue<bool>());
         await h.App.SmartTags.Override([t], new Dictionary<TagDimension, Tag?> { [TagDimension.VOICE] = Tag.INSTRUMENTAL }, "audible instrumental");
         var tool = new McpTools(h.App);
         var explained = tool.Call("explain_analysis", new JsonObject { ["trackId"] = t.Id, ["includeReviews"] = true });
@@ -819,7 +807,7 @@ public sealed class SmartTagTests
             await Until(() => h.App.Db.TagOverrides().Count == 1 && window.QuickTagCorrectionItem(h.Tracks).IsEnabled);
             var saved = Assert.Single(h.App.Db.TagOverrides()); Assert.Equal(h.Tracks[0].TrackKey, saved.TrackKey);
             Assert.Equal("CALMNESS", saved.Dimension); Assert.Equal("CALM", saved.Value);
-            Assert.Null(h.App.SmartTags.Read()[h.Tracks[1].TrackKey].Calmness);
+            Assert.Equal("NON_CALM", h.App.SmartTags.Read()[h.Tracks[1].TrackKey].Calmness);
             await window.ApplyQuickTag([h.Tracks[0]], TagDimension.CALMNESS, null);
             Assert.Null(Assert.Single(h.App.Db.TagOverrides()).Value);
         }
@@ -914,6 +902,11 @@ public sealed class SmartTagTests
         await session.Dispatch(async () => { await test(); return 0; }, CancellationToken.None);
     }
 
+    static FeaturesData CurrentFeatures(ModelScores scores) => FeaturesData.Of(null, scores) with
+    {
+        AnalysisEvidence = new AnalysisEvidence(7, [new(0, 10000, false, 320000, 1, 1, scores, [scores], null)], [], true, null, 1).ToJson()
+    };
+
     sealed class Harness : IDisposable
     {
         public AppServices App { get; }
@@ -937,8 +930,8 @@ public sealed class SmartTagTests
             }
             App.Db.UpdateFolderLocation(folder, "Z:\\offline-tags\\", false);
             Tracks = App.Db.AllTracks();
-            var data = FeaturesData.Of(null, new ModelScores(0, -1, 0, 10, 0));
-            App.Db.SaveFeatures(Tracks.Select(t => new FeaturesRow(t.TrackKey, AnalysisFeature.Signature(t), 4, data.ToJson(), false)));
+            var data = CurrentFeatures(new ModelScores(0, -1, 0, 0.1, 0));
+            App.Db.SaveFeatures(Tracks.Select(t => new FeaturesRow(t.TrackKey, AnalysisFeature.Signature(t), 7, data.ToJson(), false)));
             App.SmartTags.Recompute(); App.Library.RebuildSnapshot(); Dispatcher.UIThread.RunJobs();
         }
         public void Dispose() { App.Dispose(); L.Initialize("zh-CN"); }

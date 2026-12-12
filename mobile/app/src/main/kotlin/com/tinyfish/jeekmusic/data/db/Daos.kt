@@ -396,6 +396,9 @@ interface TagDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveFeatures(features: TrackFeaturesEntity)
 
+    @Query("DELETE FROM track_features WHERE analyzer_version < :version")
+    suspend fun deleteObsoleteFeatures(version: Int): Int
+
     /** 智能标签用的歌名和专辑名（曲名补救古典，需求 M-10）。 */
     @Query("SELECT track_key AS trackKey, title, album FROM track")
     suspend fun titles(): List<TrackTitle>

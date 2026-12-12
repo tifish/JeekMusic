@@ -31,6 +31,73 @@ public sealed class GroupJournalTests
     static void Setup(Fixture server) => server.Tx(() => server.Journal.EnsureInitialized("pc-a", "inc-pc"));
 
     [Fact]
+    public void PruningRetiredAnalysisIsAtomicAndOldPeersCannotRestoreIt()
+    {
+        using var server = new Fixture();
+        Setup(server);
+        var rows = server.Rows;
+        var journal = server.Journal;
+        const string reference = "collection:music/专辑🎵/a.mp3";
+        GroupMutation Feature(int version) => Change(GroupUserData.TupleKey("features", reference, $"{version}:1:2:0"),
+            GroupUserData.Canonical(new JsonObject { ["analyzer_version"] = version, ["size"] = 1, ["duration_ms"] = 2,
+                ["start_ms"] = 0, ["features"] = new JsonObject() }), version);
+        var stale = Feature(6);
+        var current = Feature(7);
+        var cover = Change("artist-cover:周深", GroupUserData.Canonical(JsonValue.Create(reference)), 8);
+        server.Tx(() =>
+        {
+            journal.MergeIncoming([current]);
+            journal.Projected(new Dictionary<string, GroupSeed>(), [current]);
+            rows.Put("meta", "active", """{"groupId":"old","incarnation":"inc-pc"}""");
+            rows.Put("register:old", "offset:private", "preserve");
+            rows.Put("snapshot-header", "id", """{"groupId":"old"}""");
+            rows.Put("snapshot:id", stale.Key, "copy");
+            rows.Put("journal:old", "1", "copy");
+            rows.Put("origin:old:pc:inc", "1", "receipt");
+            rows.Put("snapshot-header", "unrelated", """{"groupId":"other"}""");
+            rows.Put("snapshot:unrelated", "other", "keep");
+            rows.Put("register:mesh", stale.Key, GroupSyncContract.WriteMutation(stale).ToJsonString(), 2);
+            rows.Put("projection:mesh", stale.Key, "{}");
+            rows.Put("apply:mesh", stale.Key, "");
+            var meta = JsonNode.Parse(rows.Read("meta", "mesh")!)!.AsObject();
+            meta["registerCount"] = 2;
+            meta["head"] = 2;
+            rows.Put("meta", "mesh", meta.ToJsonString());
+            journal.SavePeerCursor("remote", "inc", 18, 1);
+        });
+        var before = rows.Read("quota", "global");
+        Assert.Throws<IOException>(() => server.Tx(() => { rows.PruneRetiredCaches(); throw new IOException(); }));
+        Assert.Equal(before, rows.Read("quota", "global"));
+        Assert.NotNull(rows.Read("register:mesh", stale.Key));
+        server.Tx(rows.PruneRetiredCaches);
+        Assert.Equal("preserve", rows.Read("register:old", "offset:private"));
+        Assert.Equal(2L, journal.PullPage(1)["next"]!.GetValue<long>());
+        Assert.Equal(("inc", 18L, 1L), journal.ReadPeerCursor("remote"));
+        Assert.Empty(journal.PendingApply());
+        server.Tx(() =>
+        {
+            journal.MergeIncoming([Change("offset:private", "100", 10)]);
+            rows.PruneRetiredCaches();
+        });
+        Assert.Null(rows.Read("meta", "active"));
+        Assert.Equal(0, rows.Count("snapshot:id"));
+        Assert.Equal(0, rows.Count("origin:old:pc:inc"));
+        Assert.Equal(0, rows.Count("journal:old"));
+        Assert.Equal("keep", rows.Read("snapshot:unrelated", "other"));
+        var after = rows.Read("quota", "global");
+        server.Tx(rows.PruneRetiredCaches);
+        Assert.Equal(after, rows.Read("quota", "global"));
+        var response = server.Tx(() => journal.MergeIncoming([stale, cover]));
+        Assert.Equal(2, response["accepted"]!.GetValue<int>());
+        Assert.Equal(1, response["applied"]!.GetValue<int>());
+        Assert.Equal(new[] { current.Key, "offset:private", cover.Key }, journal.PullPage(0)["rows"]!.AsArray()
+            .Select(r => r!["mutation"]!["key"]!.GetValue<string>()));
+        Assert.Equal(3, JsonNode.Parse(rows.Read("meta", "mesh")!)!["registerCount"]!.GetValue<long>());
+        var actual = (long)server.Db.Scalar("SELECT SUM(length(CAST(kind AS BLOB))+length(CAST(key AS BLOB))+length(CAST(value AS BLOB))) FROM sync_group_row WHERE kind<>'quota'")!;
+        Assert.Equal(actual, rows.StorageStatus()["bytes"]!.GetValue<long>());
+    }
+
+    [Fact]
     public void ExplicitBindingPreservesHistoricalClockAndDoesNotDeleteIndependentSource()
     {
         using var server = new Fixture();

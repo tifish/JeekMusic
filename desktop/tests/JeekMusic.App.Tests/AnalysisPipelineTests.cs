@@ -51,7 +51,7 @@ public sealed class AnalysisPipelineTests
         Assert.Equal(3, e.ScoredSegments().Length);
         var incomplete = FeaturesData.Of(null, Score);
         Assert.Null(FeaturesData.FromRow(new("s", "sig", 5, incomplete.ToJson(), false)));
-        Assert.NotNull(FeaturesData.FromRow(new("s", "sig", 4, incomplete.ToJson(), false)));
+        Assert.Null(FeaturesData.FromRow(new("s", "sig", 4, incomplete.ToJson(), false)));
         Assert.Equal(e.Aggregate(), AnalysisEvidence.Parse(FeaturesData.Parse(data.ToJson())!.AnalysisEvidence)!.Aggregate());
     }
 

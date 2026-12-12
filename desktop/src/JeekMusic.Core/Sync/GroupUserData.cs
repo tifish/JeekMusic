@@ -188,6 +188,14 @@ public static class GroupUserData
     }
 
     public static bool DeletesWhenMissing(string key) => key.StartsWith("playlist:", StringComparison.Ordinal) || key.StartsWith("tag:", StringComparison.Ordinal) || key.StartsWith("offset:", StringComparison.Ordinal);
+    public static bool IsObsoleteAnalysis(string key)
+    {
+        if (!key.StartsWith("features:", StringComparison.Ordinal) || TryParseCacheKey(key) is not { } parsed) return false;
+        int colon = parsed.Suffix.IndexOf(':');
+        return colon > 0 && long.TryParse(parsed.Suffix.AsSpan(0, colon), NumberStyles.None, CultureInfo.InvariantCulture, out var version)
+            && version < Analysis.AnalysisVersions.AnalyzerVersion;
+    }
+
     public static bool IsCache(string key)=>key.StartsWith("language:",StringComparison.Ordinal) || key.StartsWith("features:",StringComparison.Ordinal);
     public static (string Kind, string Reference, string Suffix)? TryParseCacheKey(string key)
     {

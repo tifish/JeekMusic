@@ -46,8 +46,9 @@ class SyncService @Inject constructor(
     @param:ApplicationScope private val scope: CoroutineScope,
 ) {
     private val mutex = Mutex()
-    internal val meshReplica = MeshReplica(GroupSqlRows(db)) { System.currentTimeMillis() }
-    private val coverChoices = ArtistCoverChoices(GroupSqlRows(db))
+    private val syncRows = GroupSqlRows(db)
+    internal val meshReplica = MeshReplica(syncRows) { System.currentTimeMillis() }
+    private val coverChoices = ArtistCoverChoices(syncRows)
     internal val artistCovers = db.groupSyncRowDao().observeKind(ArtistCoverChoices.KIND)
         .distinctUntilChanged().map { rows ->
             rows.associate { it.key.removePrefix(GroupUserData.ARTIST_COVER_PREFIX) to it.value.ifEmpty { null } }
@@ -119,6 +120,7 @@ class SyncService @Inject constructor(
         val legacy = settings.legacyArtistCovers()
         db.withTransaction {
             meshReplica.ensureInitialized(device.id)
+            syncRows.pruneRetiredCaches()
             coverChoices.migrate(legacy)
         }
         loaded = true
@@ -346,7 +348,7 @@ class SyncService @Inject constructor(
                 val old = db.tagDao().features(t.trackKey)
                 if (old != null && old.complete() && old.analyzerVersion == TagRepository.ANALYZER_VERSION && old.signature == "${t.dateModified}:${t.size}") continue
                 val f = item.optJSONObject("features") ?: continue
-                val evidence = f.optString("analysis_evidence").takeIf { AnalysisEvidence.parse(it)?.complete == true } ?: continue
+                val evidence = f.optString("analysis_evidence").takeIf { AnalysisEvidence.parse(it)?.let { evidence -> evidence.contract == TagRepository.ANALYZER_VERSION && evidence.complete } == true } ?: continue
                 if (listOf("vocal_score", "classical_score", "calm_level", "energy_level", "orchestra_level")
                     .any { f.isNull(it) || !f.optDouble(it).isFinite() }) continue
                 fun number(key: String): Double? = if (!f.has(key) || f.isNull(key)) null else f.optDouble(key).takeIf(Double::isFinite)

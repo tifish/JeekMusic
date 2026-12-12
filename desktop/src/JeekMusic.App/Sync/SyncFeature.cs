@@ -381,8 +381,8 @@ public sealed partial class SyncFeature : IFeature
             {
                 if (match(item.Key) is not { } key || _app.Library.ByKey(key) is not { } t || item.Value is not JsonObject data) continue;
                 if (!CacheTrackMatches(t, Number(data["size"]), Number(data["duration_ms"]), t.StartMs ?? 0L)) continue;
-                if (_app.Db.Features(key) is { Failed: false } old && old.AnalyzerVersion == AnalysisFeature.AnalyzerVersion && old.Signature == AnalysisFeature.Signature(t) && FeaturesData.Parse(old.Data)?.Complete == true) continue;
-                if (data["features"] is not { } features || FeaturesData.Parse(features.ToJsonString())?.Complete != true) continue;
+                if (_app.Db.Features(key) is { Failed: false } old && old.AnalyzerVersion == AnalysisFeature.AnalyzerVersion && old.Signature == AnalysisFeature.Signature(t) && FeaturesData.Parse(old.Data)?.CurrentComplete == true) continue;
+                if (data["features"] is not { } features || FeaturesData.Parse(features.ToJsonString())?.CurrentComplete != true) continue;
                 void SaveFeature() => _app.Db.SaveFeatures(new FeaturesRow(key, AnalysisFeature.Signature(t), AnalysisFeature.AnalyzerVersion, features.ToJsonString(), false));
                 if (authorizedCommit is null) SaveFeature(); else authorizedCommit(SaveFeature);
                 imported = true;
@@ -392,7 +392,7 @@ public sealed partial class SyncFeature : IFeature
         if(folders.Count==0) return;
         var output = new JsonObject();
         foreach (var row in _app.Db.AllFeatures().Where(r => !r.Failed && r.AnalyzerVersion == AnalysisFeature.AnalyzerVersion))
-            if (refs.TryGetValue(row.TrackKey, out var reference) && _app.Library.ByKey(row.TrackKey) is { } t && row.Signature == AnalysisFeature.Signature(t) && row.Data is not null && FeaturesData.Parse(row.Data)?.Complete == true)
+            if (refs.TryGetValue(row.TrackKey, out var reference) && _app.Library.ByKey(row.TrackKey) is { } t && row.Signature == AnalysisFeature.Signature(t) && row.Data is not null && FeaturesData.Parse(row.Data)?.CurrentComplete == true)
                 output[reference] = new JsonObject { ["size"] = t.Size, ["duration_ms"] = t.DurationMs, ["features"] = JsonNode.Parse(row.Data) };
         var text = new JsonObject { ["format"] = 2, ["analyzer_version"] = AnalysisFeature.AnalyzerVersion, ["items"] = output }.ToJsonString();
         foreach (var folder in folders.Where(f => f.Available))

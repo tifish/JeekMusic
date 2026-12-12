@@ -46,7 +46,7 @@ public sealed partial class SyncFeature
         state["vocal_languages"]=_app.Db.ExportLanguages(context.References);
         var cache=new JsonArray();
         foreach(var row in _app.Db.AllFeatures().Where(r=>!r.Failed && r.AnalyzerVersion==Analysis.AnalysisFeature.AnalyzerVersion))
-            if(context.References.TryGetValue(row.TrackKey,out var reference) && _app.Library.ByKey(row.TrackKey) is { } track && row.Signature==Analysis.AnalysisFeature.Signature(track) && row.Data is not null && Analysis.FeaturesData.Parse(row.Data)?.Complete==true)
+            if(context.References.TryGetValue(row.TrackKey,out var reference) && _app.Library.ByKey(row.TrackKey) is { } track && row.Signature==Analysis.AnalysisFeature.Signature(track) && row.Data is not null && Analysis.FeaturesData.Parse(row.Data)?.CurrentComplete==true)
                 cache.Add((JsonNode)new JsonObject { ["reference"]=reference,["analyzer_version"]=row.AnalyzerVersion,["size"]=track.Size,["duration_ms"]=track.DurationMs,["start_ms"]=track.StartMs??0L,["features"]=JsonNode.Parse(row.Data) });
         state["analysis_cache"]=cache;return state;
     }
@@ -115,9 +115,9 @@ public sealed partial class SyncFeature
                 if(Number(entry["analyzer_version"])!=Analysis.AnalysisFeature.AnalyzerVersion || context.Match(Str(entry["reference"])) is not { } key || _app.Library.ByKey(key) is not { } track ||
                     !CacheTrackMatches(track,Number(entry["size"]),Number(entry["duration_ms"]),Number(entry["start_ms"])) || entry["features"] is not JsonObject data)continue;
                 var json=data.ToJsonString();
-                if(Analysis.FeaturesData.Parse(json)?.Complete!=true)continue;
+                if(Analysis.FeaturesData.Parse(json)?.CurrentComplete!=true)continue;
                 var signature=Analysis.AnalysisFeature.Signature(track);
-                if(_app.Db.Features(key) is { Failed:false } old && old.AnalyzerVersion==Analysis.AnalysisFeature.AnalyzerVersion && old.Signature==signature && Analysis.FeaturesData.Parse(old.Data)?.Complete==true)continue;
+                if(_app.Db.Features(key) is { Failed:false } old && old.AnalyzerVersion==Analysis.AnalysisFeature.AnalyzerVersion && old.Signature==signature && Analysis.FeaturesData.Parse(old.Data)?.CurrentComplete==true)continue;
                 _app.Db.SaveFeatures(new Library.FeaturesRow(key,signature,Analysis.AnalysisFeature.AnalyzerVersion,json,false));
             }
         }
@@ -238,7 +238,7 @@ public sealed partial class SyncFeature
                 }
                 else
                 {
-                    complete=Analysis.FeaturesData.Parse(row.Data)?.Complete==true;
+                    complete=Analysis.FeaturesData.Parse(row.Data)?.CurrentComplete==true;
                     if(complete)
                     {
                         var payload=new JsonObject { ["analyzer_version"]=row.AnalyzerVersion,["size"]=track.Size,["duration_ms"]=track.DurationMs,["start_ms"]=startMs,["features"]=JsonNode.Parse(row.Data) };

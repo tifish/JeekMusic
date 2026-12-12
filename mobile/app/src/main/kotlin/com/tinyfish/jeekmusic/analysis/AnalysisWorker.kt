@@ -63,7 +63,7 @@ class AnalysisWorker(context: Context, params: WorkerParameters) : CoroutineWork
         if (!inputData.getBoolean(KEY_IGNORE_CHARGING, false) && deps.settings().current().analysisMode == AnalysisMode.MANUAL)
             return@withContext Result.success()
         val deadline = SystemClock.elapsedRealtime() + MAX_RUN_MS
-        deps.tags().recomputeAll() // promote only verified v5 bases that need no new audio before querying pending work
+        deps.tags().recomputeAll()
         val batch = deps.tagDao().pending(TagRepository.ANALYZER_VERSION, MAX_TRACKS)
         var done = 0
         setProgress(workDataOf(KEY_DONE to 0, KEY_TOTAL to batch.size))

@@ -628,7 +628,7 @@ python desktop/tools/test-sample-rates.py --exe bin/JeekMusic.exe --audio --excl
 
 状态为 idle/running/cancelling/completed/cancelled/budget_exhausted，processed 计已结束的条目，逐条 results 区分 already_current/committed/partial/failed；完成批次仍需检查每项结果。取消或预算耗尽保留已完成的原子提交，当前未提交条目不写失败缓存。MCP 断开后任务继续受预算约束，另一连接可取消。启动与提交都验证当前录音，数据库异常回滚特征与自动标签。最多选取 50 秒模型音频和 90 秒节奏上下文，三次重试上界为 420 秒解码选段，均受任务预算与协作取消控制。
 
-不写音频、metadata、手工覆盖、审核反馈、队列或偏好，不上传。新节奏失败不伪造 NON_SPORT；已足够的旧 SPORT 仍可用，其余 MOOD 无结果。完整性 complete 仍表示原模型/声学阶段完整，节奏阶段另看 rhythmState。原 v5 候选在渐进升级前保留旧结果，非候选无需解码即可显式晋升为 v6（baseEvidenceReused=true）。
+不写音频、metadata、手工覆盖、审核反馈、队列或偏好，不上传。新节奏失败不伪造 NON_SPORT；已足够的旧 SPORT 仍可用，其余 MOOD 无结果。完整性 complete 仍表示原模型/声学阶段完整，节奏阶段另看 rhythmState。旧版 V5 到 V6 的迁移规则已停用，现行行为见下文 V7 说明。
 
 `explain_analysis.workout` 新增节奏版本、状态、复用标志、持续强窗与独立支持片段数；`diagnose_analysis` 增加 productionPulse 及其实际源区间，仍不写缓存或标签。当前Rules9固定宽松阈值；旧三档输入不再改变行为。手工优先、标题强制古典、独立 CALMNESS/旧 QUIET 兼容保留。算法、研究来源、限制与验证见 [运动 v8](../../docs/workout-music-v8.md)。
 
@@ -665,7 +665,7 @@ LAN preference_delta 使用版本3、最多100事件/页和独立上传/下载�
 
 Windows / Android 均移除灵敏度选项。生产路径、追加采样、节奏补采及解释统一采用 NORMAL：模型阈值3.25、旧声学规则阈值.60。旧设置LOOSE/STRICT及旧同步输入不会改变有效行为。既有MCP没有可写灵敏度参数，Schema继续拒绝额外`sensitivity`参数，不能藉诊断工具切回较严档。
 
-`explain_analysis` 返回`sensitivity=NORMAL`、`workoutPolicy=fixed_normal`、`rulesVersion=11`、`currentAnalyzerVersion=7`。v7 分析结果使用共享 `clap2-xxs-audio-qint8.onnx`（32kHz、3×10s 主体首轮 + 不确定时主体延展最多 3×10s 形成 3×20s，总预算最多 60 秒，不再执行 30 秒 HPSS 脉冲），`thresholds` 返回四维校准阈值（`VOICE=-0.042`、`MOOD=0.025`、`GENRE=0.025`、`CALMNESS=0.030`），`workout.method` / `calmness.method` 为 `clap2_zero_shot`；尚未重分析的旧 v5/v6 缓存仍按原规则保留并标注 `legacyResult=true`、`model=legacy-yamnet`。`diagnose_analysis`、`analyze_tracks` 同步切换至 v7。Analyzer仍为6；升级重算有效缓存，不为此重提取音频或向量。手工覆盖、其他三维、ClassicalTitles及已验证启用的个人结果优先语义不变。详见[固定普通规则](../../docs/workout-fixed-normal.md)。
+`explain_analysis` 返回`sensitivity=NORMAL`、`workoutPolicy=fixed_normal`、`rulesVersion=11`、`currentAnalyzerVersion=7`。v7 分析结果使用共享 `clap2-xxs-audio-qint8.onnx`（32kHz、3×10s 主体首轮 + 不确定时主体延展最多 3×10s 形成 3×20s，总预算最多 60 秒，不再执行 30 秒 HPSS 脉冲），`thresholds` 返回四维校准阈值（`VOICE=-0.042`、`MOOD=0.025`、`GENRE=0.025`、`CALMNESS=0.030`），`workout.method` / `calmness.method` 为 `clap2_zero_shot`。只使用与当前文件匹配的 V7 分析结果。启动时自动清理旧版缓存，缺失时按设备现有分析设置重新分析，`pendingReanalysis` 标明待分析状态。`legacyResult` 字段保留供兼容诊断。`diagnose_analysis`、`analyze_tracks` 同步使用 V7。手工覆盖、其他三维、ClassicalTitles及已验证启用的个人结果优先语义不变。详见[固定普通规则](../../docs/workout-fixed-normal.md)。
 
 学习同步页总携带`resetBoundary`和`generation`；无正文页也传播清除。旧协议1/2要求升级。并发清除的边界取并集；未观察到全部清除的写入被清除优先规则舍弃。普通并发答案保留修订冲突。完整一次性重置、普通业务保全及重新使用语义见[学习数据协议](../../docs/personal-tag-learning.md)。
 
@@ -851,6 +851,6 @@ Android 语言结果显示与后台交换：新版本后台同步在文件检查
 
 `artist_cover` 和 `sync_mesh` 的结果包含 `artistCoverProtocol: 1`。前者的 `waitingForTrack` 表示已指定歌曲，但当前艺术家名下还没有匹配的本地歌曲。输入参数保持不变。可调用 `sync_mesh` 的 `sync` 操作触发与启用同步的电脑交换，Android 在同步轮次中拉取和推送。
 
-用 `sync_mesh` 的 `status` 查询本地同步存储用量。返回的 `storage` 含 `rows`、`bytes` 和对应上限 `maxRows`、`maxBytes`，统计范围包括历史同步数据和待应用队列。手机发起的同步失败时，检查 `lan_sync_status.recentEvents` 中的操作和错误码。例如，`mesh_pull` 的 `group_storage_budget` 表示本轮写入会超过配额，事务回滚后用量可能仍低于上限。两个工具的输入参数不变。
+用 `sync_mesh` 的 `status` 查询本地同步存储用量。返回的 `storage` 含 `rows`、`bytes` 和对应上限 `maxRows`、`maxBytes`，统计范围包括同步数据和待应用队列。`storage.analyzerVersion` 是当前分析版本。启动时清理旧分析记录、已迁移的旧同步组副本和对应快照。收到旧设备发来的过期分析记录时会确认接收并跳过保存，其他记录继续合并。配额反映数据占用，SQLite 可以复用清理后的空闲页。手机发起的同步失败时，检查 `lan_sync_status.recentEvents` 中的操作和错误码。例如，`mesh_pull` 的 `group_storage_budget` 表示本轮写入会超过配额，事务回滚后用量可能仍低于上限。两个工具的输入参数不变。
 
 每位艺术家的选择独立合并，冲突沿用同步网络的混合逻辑时钟。选择使用音乐集合标识和相对路径（含 CUE 分轨号），各设备的曲库 ID 和本地路径不会随选择传送。尚未映射的本机歌曲在建立映射后参与同步。接收设备暂时没有歌曲时保留选择，待映射和扫描完成后生效。恢复自动选择会同步清除手动指定，各端按可用封面自行选择。旧版设备跳过封面记录，升级后补收。

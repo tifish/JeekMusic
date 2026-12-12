@@ -159,5 +159,4 @@ object LegacyMoodClassifier {
 }
 
 fun TrackFeaturesEntity.complete() = !failed && modelScores() != null && AnalysisEvidence.parse(analysisEvidence)?.let { it.complete && it.contract == analyzerVersion } == true
-fun TrackFeaturesEntity.usable() = !failed && analyzerVersion <= TagRepository.ANALYZER_VERSION &&
-    (analyzerVersion < 5 || complete())
+fun TrackFeaturesEntity.usable() = analyzerVersion == TagRepository.ANALYZER_VERSION && complete()

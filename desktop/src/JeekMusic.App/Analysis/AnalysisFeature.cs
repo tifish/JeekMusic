@@ -87,7 +87,7 @@ public sealed class AnalysisFeature : IFeature, IDisposable
                                 (pcm, ct) => (model ??= new AudioTagger()).AnalyzeWindows(pcm, ct)).GetAwaiter().GetResult();
                             if (_app.Library.ByKey(t.TrackKey) is not { } current || Signature(current) != Signature(t)) continue;
                             _stop.Token.ThrowIfCancellationRequested();
-                            _app.Db.SaveFeatures(new FeaturesRow(t.TrackKey, Signature(t), AnalyzerVersion, data.ToJson(), !data.Complete));
+                            _app.Db.SaveFeatures(new FeaturesRow(t.TrackKey, Signature(t), AnalyzerVersion, data.ToJson(), !data.CurrentComplete));
                         }
                         catch (OperationCanceledException) when (_stop.IsCancellationRequested) { done--; break; }
                         catch (Exception e)

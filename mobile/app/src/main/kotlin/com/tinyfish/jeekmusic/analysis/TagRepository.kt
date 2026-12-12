@@ -50,9 +50,7 @@ class TagRepository @Inject constructor(
         val sensitivity = Sensitivity.NORMAL
         val overrides = dao.overrides().groupBy { it.trackKey }.mapValues { (_, list) -> list.mapTo(HashSet()) { it.dimension } }
         val classicalTitles = dao.titles().filter { ClassicalTitles.matches(it.title, it.album) }.mapTo(HashSet()) { it.trackKey }
-        val features = dao.allFeatures().map { original ->
-            WorkoutAnalysis.upgradeWithoutAudio(original)?.also { dao.saveFeatures(it) } ?: original
-        }
+        val features = dao.allFeatures()
         val auto = features.filter { it.usable() }.flatMap { f ->
             val manual = overrides[f.trackKey].orEmpty()
             TagClassifier.classify(f, sensitivity, f.trackKey in classicalTitles).mapNotNull { (dimension, tag) ->
@@ -90,8 +88,13 @@ class TagRepository @Inject constructor(
      */
     suspend fun recomputeIfRulesChanged() {
         val saved = settings.current().tagRulesVersion
-        if (saved >= RULES_VERSION) { if(feedback.store.local("desktop-heads")!=null) recomputeAll(); return }
-        recomputeAll()
+        mutex.withLock {
+            db.withTransaction {
+                val removed = dao.deleteObsoleteFeatures(ANALYZER_VERSION)
+                if (removed > 0 || saved < RULES_VERSION || feedback.store.local("desktop-heads") != null) recomputeCore()
+            }
+        }
+        if (saved >= RULES_VERSION) return
         settings.setTagRulesVersion(RULES_VERSION)
         Log.i(TAG, "tag rules $saved -> $RULES_VERSION: recomputed ${dao.countTags()} tags")
     }
@@ -173,17 +176,20 @@ class TagRepository @Inject constructor(
     private suspend fun reviewSnapshot(key: String): JSONObject {
         val info = info(key)
         val evidence = AnalysisEvidence.parse(info.features?.analysisEvidence)
-        val calm = info.features?.takeIf { it.usable() && it.analyzerVersion in 5..6 }?.let { CalmnessEvidence.from(evidence) }
+        val calm = evidence?.takeIf { it.contract == ANALYZER_VERSION && it.complete }?.aggregate()?.let {
+            JSONObject().put("method", "clap2_zero_shot").put("score", it.calm).put("support", it.calmSupport)
+                .put("threshold", Clap2Model.CALM_THRESHOLD).put("excludedBySport", it.sport >= Clap2Model.SPORT_THRESHOLD)
+        }
         fun values(map: Map<TagDimension, Tag?>) = JSONObject().also { o -> map.forEach { (d, v) -> o.put(d.name, v?.name ?: JSONObject.NULL) } }
         return JSONObject().put("automatic", values(info.auto)).put("final", values(info.tags))
             .put("manual", org.json.JSONArray(info.manual.map { it.name })).put("analyzerVersion", info.features?.analyzerVersion)
             .put("rulesVersion", RULES_VERSION).put("workoutPolicy","fixed_normal").put("sensitivity","NORMAL").put("evidence", evidence?.toJson()?.let(::JSONObject))
-            .put("calmness", calm?.toJson() ?: JSONObject.NULL)
+            .put("calmness", calm ?: JSONObject.NULL)
             .put("classicalTitleMatched", dao.title(key)?.let { ClassicalTitles.matches(it.title, it.album) } == true)
     }
 
     suspend fun info(trackKey: String): TagInfo {
-        val features = dao.currentFeatures(trackKey)
+        val features = dao.currentFeatures(trackKey)?.takeIf { it.analyzerVersion == ANALYZER_VERSION }
         val classicalTitle = dao.title(trackKey)?.let { ClassicalTitles.matches(it.title, it.album) } == true
         val auto = features?.takeIf { it.usable() }?.let { TagClassifier.classify(it, Sensitivity.NORMAL, classicalTitle) }.orEmpty().toMutableMap().also { if (classicalTitle) it[TagDimension.GENRE] = Tag.CLASSICAL }
         feedback.personalResults()[trackKey]?.takeIf { it.optString("signature")==libraryTrackSignature(trackKey) }?.getJSONObject("heads")?.let { result ->

@@ -43,9 +43,13 @@ def main():
                         duration_ms,has_lyrics,has_cover,mtime,size,sort_title,sort_file,sort_artist,genre)
                         VALUES(?,?,1,'',?,?,'',0,'',120000,0,0,42,1000,?,?,'','file genre')""",
                         (i, f"offline{i}", f"song{i}.flac", f"Synthetic song {i}", f"song{i}", f"song{i}.flac"))
-                    scores = json.dumps(dict(bpm_confidence=0, loudness=-70, loudness_range=0, onset_rate=0,
-                        centroid_hz=0, low_ratio=0, vocal_score=0, classical_score=-1, calm_level=0, energy_level=10, orchestra_level=0))
-                    db.execute("INSERT INTO track_features VALUES(?, '42:1000', 4, ?, 0, 1)", (f"offline{i}", scores))
+                    frame = dict(vocal=0, classical=-1, calm=0, energy=0.1, orchestra=0)
+                    segment = dict(start_ms=0, end_ms=10000, additional=False, sample_count=320000,
+                                   decode_attempts=1, model_attempts=1, mean=frame, frames=[frame])
+                    evidence = dict(contract=7, segments=[segment], additional_reasons=[], feature_complete=True, elapsed_ms=1)
+                    scores = json.dumps(dict(analysis_evidence=json.dumps(evidence), bpm_confidence=0, loudness=-70, loudness_range=0, onset_rate=0,
+                        centroid_hz=0, low_ratio=0, vocal_score=0, classical_score=-1, calm_level=0, energy_level=0.1, orchestra_level=0))
+                    db.execute("INSERT INTO track_features VALUES(?, '42:1000', 7, ?, 0, 1)", (f"offline{i}", scores))
             with McpClient(args.exe, data) as client:
                 diagnostic = startup.call(client, "get_diagnostics")
                 player_pid = diagnostic["processId"]
@@ -73,8 +77,9 @@ def main():
                 assert explanation["automatic"]["VOICE"] == "VOCAL"
                 assert explanation["final"]["VOICE"] == "VOCAL"
                 assert explanation["sources"]["VOICE"] == "MANUAL"
-                assert explanation["legacyResult"] and explanation["pendingReanalysis"]
-                assert not explanation["complete"]
+                assert not explanation["legacyResult"] and not explanation["pendingReanalysis"]
+                assert explanation["complete"] and explanation["analyzerVersion"] == 7
+                assert explanation["workout"]["method"] == "clap2_zero_shot"
                 assert len(explanation["reviews"]) == 1
                 assert explanation["reviews"][0]["before"]["sources"]["VOICE"] == "AUTO"
                 assert explanation["reviews"][0]["after"]["sources"]["VOICE"] == "MANUAL"

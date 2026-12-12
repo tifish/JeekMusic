@@ -28,6 +28,10 @@ public sealed class WorkoutAnalysisTests
             decodes++; throw new IOException("private file name must not leak");
         }, reuseBase: true);
         Assert.Equal(6, decodes); Assert.True(result.Complete);
+        Assert.False(result.CurrentComplete);
+        var mislabeled = row with { AnalyzerVersion = AnalysisVersions.AnalyzerVersion, Data = result.ToJson() };
+        Assert.Null(FeaturesData.FromRow(mislabeled));
+        Assert.True(FeaturesData.NeedsAnalysis(mislabeled, row.Signature));
         var evidence = AnalysisEvidence.Parse(result.AnalysisEvidence)!;
         Assert.Equal("failed", evidence.RhythmState); Assert.True(evidence.BaseEvidenceReused);
         Assert.DoesNotContain("private", result.AnalysisEvidence);

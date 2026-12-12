@@ -15,7 +15,8 @@ public sealed class ArtistInfo
     public required IReadOnlyList<Track> Tracks { get; init; }
     public bool IsUnknown => NameKey.Length == 0;
     public string DisplayName => IsUnknown ? L.T("未知艺术家") : Name;
-    public string AvatarText => IsUnknown || string.IsNullOrWhiteSpace(Name) ? "?" : StringInfo.GetNextTextElement(Name.Trim()).ToUpperInvariant();
+    public string AvatarText => IsUnknown ? "?" : Initial(Name);
+    internal static string Initial(string name) => string.IsNullOrWhiteSpace(name) ? "?" : StringInfo.GetNextTextElement(name.Trim()).ToUpperInvariant();
     public string TrackCountText => L.F($"{Tracks.Count:N0} 首歌");
 }
 

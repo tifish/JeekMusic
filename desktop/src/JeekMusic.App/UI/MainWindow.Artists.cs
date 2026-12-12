@@ -53,6 +53,8 @@ public partial class MainWindow
     void RefreshArtistAvatars()
     {
         LoadCoverImage(ArtistHeaderImage);
+        foreach (var image in _visibleNavImages)
+            if (image.DataContext is ViewModels.NavNode { Artist: not null }) LoadCoverImage(image);
         foreach (var image in ArtistList.GetVisualDescendants().OfType<Image>().Where(i => i.Name == "ArtistAvatarImage"))
             LoadCoverImage(image);
     }

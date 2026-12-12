@@ -566,6 +566,17 @@
         <Setter Property="Margin" Value="0,0,10,0" />
         <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
     </Style>
+    <Style Selector="Border.nav-cover">
+        <Setter Property="Margin" Value="0,0,8,0" />
+        <Setter Property="CornerRadius" Value="5" />
+    </Style>
+    <Style Selector="Border.nav-cover.artist">
+        <Setter Property="CornerRadius" Value="12" />
+        <Setter Property="Background" Value="{DynamicResource ArtistAccentSubtleBrush}" />
+    </Style>
+    <Style Selector="TreeView.collapsed Border.nav-cover.artist">
+        <Setter Property="Margin" Value="9,0,0,0" />
+    </Style>
     <Style Selector="TextBlock.nav-icon.covered">
         <Setter Property="Opacity" Value="0" />
     </Style>

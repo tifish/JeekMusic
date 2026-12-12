@@ -130,12 +130,16 @@
                         <TreeDataTemplate x:DataType="vm:NavNode" ItemsSource="{Binding Children}">
                             <Grid ColumnDefinitions="Auto,*,Auto" Background="Transparent">
                                 <TextBlock Classes="glyph nav-icon" Classes.group="{Binding IsTopLevel}" Text="{Binding Icon}" FontSize="14"
-                                           Classes.covered="{Binding Folder, Converter={x:Static ObjectConverters.IsNotNull}}" ToolTip.Tip="{Binding Title}" />
-                                <Border Width="24" Height="24" Margin="0,0,8,0" HorizontalAlignment="Left" CornerRadius="5"
-                                        ClipToBounds="True" IsHitTestVisible="False" IsVisible="{Binding Folder, Converter={x:Static ObjectConverters.IsNotNull}}">
+                                           Classes.covered="{Binding HasCoverSlot}" ToolTip.Tip="{Binding Title}" />
+                                <Border Classes="nav-cover" Classes.artist="{Binding IsPinnedArtist}" Width="24" Height="24" HorizontalAlignment="Left"
+                                        ClipToBounds="True" IsHitTestVisible="False" IsVisible="{Binding HasCoverSlot}">
                                     <Panel>
-                                        <ui:RecordSleeve TrackTitle="{Binding Title}" IsVisible="{Binding #FolderNavImage.Source, Converter={x:Static ObjectConverters.IsNull}}" />
-                                        <Image x:Name="FolderNavImage" Stretch="UniformToFill" EffectiveViewportChanged="OnFolderViewportChanged"
+                                        <Panel IsVisible="{Binding #NavCoverImage.Source, Converter={x:Static ObjectConverters.IsNull}}">
+                                            <ui:RecordSleeve TrackTitle="{Binding Title}" IsVisible="{Binding Folder, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                                            <TextBlock Text="{Binding ArtistAvatarText}" IsVisible="{Binding IsPinnedArtist}" FontSize="12" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource ArtistAccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Panel>
+                                        <Image x:Name="NavCoverImage" Stretch="UniformToFill" EffectiveViewportChanged="OnNavViewportChanged"
                                                Loaded="OnCoverImageLoaded" Unloaded="OnCoverImageUnloaded" DataContextChanged="OnCoverImageDataContextChanged" />
                                     </Panel>
                                 </Border>

@@ -25,6 +25,10 @@ public sealed partial class NavNode : ObservableObject
     public long PlaylistId { get; init; }
     /// <summary>固定的艺术家：艺术家的 NameKey。</summary>
     public string ArtistKey { get; init; } = "";
+    public ArtistInfo? Artist { get; init; }
+    public bool IsPinnedArtist => Kind == NavKind.PinnedArtist;
+    public bool HasCoverSlot => Folder is not null || IsPinnedArtist;
+    public string ArtistAvatarText => IsPinnedArtist ? Artist?.AvatarText ?? ArtistInfo.Initial(Title) : "";
     /// <summary>导航顺序里的 (type, ref)，拖动排序时用。</summary>
     public NavItem? Item { get; init; }
 

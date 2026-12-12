@@ -139,7 +139,7 @@ public sealed partial class MainViewModel : ObservableObject
                         break;
                     case "ARTIST" when item.Ref is { } key:
                         var name = Snapshot.ArtistByKey.TryGetValue(key, out var a) ? a.Name : key;
-                        Nav.Add(new NavNode { Kind = NavKind.PinnedArtist, Title = name, Icon = Icons.Pin, ArtistKey = key, Item = item });
+                        Nav.Add(new NavNode { Kind = NavKind.PinnedArtist, Title = name, Icon = Icons.Pin, Artist = a, ArtistKey = key, Item = item });
                         break;
                 }
             }

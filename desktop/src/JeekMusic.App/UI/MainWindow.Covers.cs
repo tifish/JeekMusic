@@ -1,4 +1,5 @@
 using Avalonia.Controls;
+using Avalonia.Layout;
 using Avalonia.VisualTree;
 using Avalonia.Interactivity;
 using JeekMusic.Library;
@@ -49,6 +50,19 @@ public partial class MainWindow
     readonly SemaphoreSlim _avatarSlots = new(4);
     readonly Dictionary<Image, CancellationTokenSource> _coverRequests = new();
 
+    // TreeView 会保留滚出视口的行，只让视口内的缩略图参与读取、刷新和持有位图。
+    readonly HashSet<Image> _visibleNavImages = [];
+
+    void OnNavViewportChanged(object? sender, EffectiveViewportChangedEventArgs e)
+    {
+        if (sender is not Image image) return;
+        if (image.IsEffectivelyVisible && e.EffectiveViewport.Intersects(new Avalonia.Rect(image.Bounds.Size)))
+        {
+            if (_visibleNavImages.Add(image)) LoadCoverImage(image);
+        }
+        else if (_visibleNavImages.Remove(image)) CancelCoverImage(image);
+    }
+
     void OnCoverImageLoaded(object? sender, RoutedEventArgs e)
     {
         if (sender is Image image) LoadCoverImage(image);
@@ -57,7 +71,7 @@ public partial class MainWindow
     void OnCoverImageUnloaded(object? sender, RoutedEventArgs e)
     {
         if (sender is not Image image) return;
-        _visibleFolderImages.Remove(image);
+        _visibleNavImages.Remove(image);
         CancelCoverImage(image);
     }
 
@@ -83,9 +97,11 @@ public partial class MainWindow
         CancelCoverImage(image);
         if (!image.IsLoaded || _covers is not { } covers) return;
         var context = image.DataContext;
-        var folder = context is NavNode nav && _visibleFolderImages.Contains(image) ? nav.Folder : context as DirNode;
+        var nav = _visibleNavImages.Contains(image) ? context as NavNode : null;
+        var folder = nav?.Folder ?? context as DirNode;
+        var artist = nav?.Artist ?? context as ArtistInfo;
         var song = (context as SongRow)?.Track;
-        if (folder is null && context is not ArtistInfo && song is null) return;
+        if (folder is null && artist is null && song is null) return;
         var slots = song is null ? _avatarSlots : _rowCoverSlots;
         var request = new CancellationTokenSource();
         var ct = request.Token;
@@ -95,10 +111,10 @@ public partial class MainWindow
             await slots.WaitAsync(ct);
             try
             {
-                var bitmap = context switch
+                var bitmap = (artist, song) switch
                 {
-                    ArtistInfo artist => (await covers.ArtistCoverAsync(artist, ct)).Bitmap,
-                    SongRow => await covers.BitmapAsync(song!, large: false, ct),
+                    ({ } a, _) => (await covers.ArtistCoverAsync(a, ct)).Bitmap,
+                    (_, { } track) => await covers.BitmapAsync(track, large: false, ct),
                     _ => (await covers.FolderCoverAsync(folder!, ct)).Bitmap,
                 };
                 if (!ct.IsCancellationRequested && ReferenceEquals(image.DataContext, context))

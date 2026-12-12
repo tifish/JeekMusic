@@ -37,6 +37,33 @@ public sealed class ArtistListTests
     });
 
     [Fact]
+    public Task PinnedArtistShowsInitialUntilCoveredAndRebindsAfterLibraryChanges() => Run(() =>
+    {
+        using var h = new Harness(["Amber", "Beryl"]);
+        var vm = h.Window.ViewModel;
+        var key = h.Artists[0].NameKey;
+        h.Window.TogglePin(key); h.Pump();
+        NavNode Pin() => Assert.Single(vm.Nav, n => n.Kind == NavKind.PinnedArtist);
+        var pin = Pin();
+        Assert.Same(h.Artists[0], pin.Artist);
+        var image = Assert.Single(h.Window.GetVisualDescendants().OfType<Image>(),
+            i => i.Name == "NavCoverImage" && i.DataContext == pin);
+        var initial = Assert.Single(image.GetVisualParent()!.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == "A");
+        Assert.True(initial.IsEffectivelyVisible);
+        image.Source = new Avalonia.Media.DrawingImage(); h.Pump();
+        Assert.False(initial.IsEffectivelyVisible);
+        image.Source = null; h.Pump();
+        Assert.True(initial.IsEffectivelyVisible);
+        h.Replace(["Beryl"]);
+        Assert.Null(Pin().Artist);
+        Assert.Equal("A", Pin().ArtistAvatarText);
+        h.Replace(["Amber"]);
+        Assert.Same(h.Artists[0], Pin().Artist);
+        h.Window.TogglePin(key); h.Pump();
+        Assert.DoesNotContain(vm.Nav, n => n.Kind == NavKind.PinnedArtist);
+    });
+
+    [Fact]
     public Task FolderHeaderUsesTheSameDirectoryAsTheTreeAndClearsOnNavigation() => Run(() =>
     {
         using var h = new Harness(["Amber", "Beryl"]);
@@ -59,11 +86,11 @@ public sealed class ArtistListTests
         vm.Navigate(new NavTarget.Folder(h.FolderId, "")); h.Pump();
         var nav = Assert.Single(vm.Nav.Single(n => n.Kind == NavKind.Folders).Children);
         var treeImage = Assert.Single(h.Window.GetVisualDescendants().OfType<Image>(),
-            i => i.Name == "FolderNavImage" && i.DataContext == nav);
+            i => i.Name == "NavCoverImage" && i.DataContext == nav);
         var headerImage = h.Window.FindControl<Image>("FolderHeaderImage")!;
         foreach (var image in new[] { treeImage, headerImage })
         {
-            var sleeve = Assert.Single(image.GetVisualParent()!.GetVisualChildren().OfType<RecordSleeve>());
+            var sleeve = Assert.Single(image.GetVisualParent()!.GetVisualDescendants().OfType<RecordSleeve>());
             Assert.Equal(nav.Folder!.Name, sleeve.TrackTitle);
             Assert.True(sleeve.IsEffectivelyVisible);
             image.Source = new Avalonia.Media.DrawingImage(); h.Pump();

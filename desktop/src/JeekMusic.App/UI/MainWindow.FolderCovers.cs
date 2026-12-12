@@ -1,6 +1,5 @@
 using Avalonia.Controls;
 using Avalonia.Interactivity;
-using Avalonia.Layout;
 using JeekMusic.Infrastructure;
 using JeekMusic.Library;
 using JeekMusic.UI.ViewModels;
@@ -9,24 +8,11 @@ namespace JeekMusic.UI;
 
 public partial class MainWindow
 {
-    // TreeView 会保留滚出视口的行，只让视口内的缩略图参与读取、刷新和持有位图。
-    readonly HashSet<Image> _visibleFolderImages = [];
-
-    void OnFolderViewportChanged(object? sender, EffectiveViewportChangedEventArgs e)
-    {
-        if (sender is not Image image) return;
-        if (image.IsEffectivelyVisible && e.EffectiveViewport.Intersects(new Avalonia.Rect(image.Bounds.Size)))
-        {
-            if (_visibleFolderImages.Add(image)) LoadCoverImage(image);
-        }
-        else if (_visibleFolderImages.Remove(image)) CancelCoverImage(image);
-    }
-
     void RefreshFolderCovers(DirNode? changed = null)
     {
         bool Matches(DirNode? node) => changed is null || ReferenceEquals(node, changed);
         if (Matches(_vm.HeaderFolder)) LoadCoverImage(FolderHeaderImage);
-        foreach (var image in _visibleFolderImages)
+        foreach (var image in _visibleNavImages)
             if (image.DataContext is NavNode { Folder: { } folder } && Matches(folder)) LoadCoverImage(image);
     }
 

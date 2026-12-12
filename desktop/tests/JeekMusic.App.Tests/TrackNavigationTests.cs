@@ -1,4 +1,3 @@
-using System.Text.Json.Nodes;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Input;
@@ -331,16 +330,6 @@ public sealed class TrackNavigationTests
         }
         Assert.Empty(f.Endpoint.Writes);
     });
-
-    [Fact]
-    public void McpCatalogDescribesNavigationAndKeepsItsCompatibleActions()
-    {
-        var tool = McpTools.BuildCatalog().OfType<JsonObject>().Single(t => t["name"]!.GetValue<string>() == "playback");
-        Assert.Contains("start playback even when paused", tool["description"]!.GetValue<string>());
-        var action = tool["inputSchema"]!["properties"]!["action"]!;
-        Assert.Equal(new[] { "resume", "pause", "toggle", "next", "previous", "seek" }, action["enum"]!.AsArray().Select(n => n!.GetValue<string>()));
-        Assert.Contains("hardware-volume confirmation", action["description"]!.GetValue<string>());
-    }
 
     static async Task Run(Action<OutputModeSwitchTests.Fixture> test)
     {

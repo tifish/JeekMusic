@@ -18,9 +18,9 @@ def main():
     parser.add_argument("--exe", type=Path, default=DEFAULT_EXE)
     parser.add_argument("--diagnostics-only", action="store_true", help="Explicitly skip the automatic-background-analysis acceptance gate when desktop conditions defer it; still run full production diagnostic inference")
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="jeek-analysis-v5-") as temp:
+    with tempfile.TemporaryDirectory(prefix="jeek-analysis-") as temp:
         root = Path(temp).resolve()
-        assert root.parent == Path(tempfile.gettempdir()).resolve() and root.name.startswith("jeek-analysis-v5-")
+        assert root.parent == Path(tempfile.gettempdir()).resolve() and root.name.startswith("jeek-analysis-")
         data = root / "data"
         data.mkdir()
         music = root / "controlled"
@@ -71,23 +71,24 @@ def main():
                 summary = diagnostic["summary"]
                 if evidence is None:
                     evidence = summary["productionEvidence"]
-                assert evidence["contract"] == 6 and evidence["rhythm_contract"] == 1 and summary["complete"]
-                assert len(evidence["segments"]) in (3, 4, 5)
-                assert all(s["sample_count"] == 160000 and len(s["frames"]) == 10 for s in evidence["segments"])
-                assert summary["segmentCount"] == len(evidence["segments"])
-                assert "segments" not in summary and len(summary["classNames"]) == 521
-                assert not summary["cacheCompatible"] and not summary["writesFeaturesOrTags"]
-                for index in range(summary["segmentCount"]):
+                assert evidence["contract"] == summary["analyzerVersion"] == 7 and summary["complete"]
+                assert summary["contract"] == "analysis_diagnostics_v2" and summary["embeddingDim"] == 224
+                assert summary["segmentCount"] == len(evidence["segments"]) in (3, 4, 5, 6)
+                assert "segments" not in summary and not summary["cacheCompatible"]
+                assert not summary["writesFeaturesOrTags"] and not summary["writesAudio"]
+                for index, observed in enumerate(summary["productionEvidence"]["segments"]):
                     segment = call("diagnose_analysis", action="result", segmentIndex=index)["segment"]
                     assert len(segment["envelope"]) > 400 and len(segment["tempoCandidates"]) > 40
-                    for window in segment["windows"]:
-                        raw = window["scores521"]
-                        assert len(raw) == 521
-                        assert abs(sum(raw[k] for k in summary["energyIds"]) - window["energy"]) < 1e-6
-                        assert abs(sum(raw[k] for k in summary["calmIds"]) - window["calm"]) < 1e-6
+                    # mpv may trim one 8 kHz source frame at the boundary (four 32 kHz samples).
+                    assert segment["complete"] and segment["sampleCount"] == observed["sample_count"]
+                    assert segment["sampleCount"] in (319_996, 320_000)
+                    window, = segment["windows"]
+                    frame, = observed["frames"]
+                    assert window["embeddingNorm"] > 0 and window["sportScore"] == frame["energy"]
+                    assert all(window[k] == frame[k] for k in ("vocal", "classical", "energy", "calm"))
                 assert call("explain_analysis", trackId=tracks[0]["id"]) == before
                 assert call("diagnose_analysis", action="cancel")["state"] == "completed"
-                assert "scores521" not in json.dumps(call("get_status"))
+                assert "productionEvidence" not in call("get_status")
                 print(json.dumps(dict(result="PASS", backgroundAnalysisVerified=background_verified, diagnosticsContract=summary["contract"], native=not call("get_diagnostics").get("dynamicCodeSupported", True),
                     segments=len(evidence["segments"]), frames=sum(len(s["frames"]) for s in evidence["segments"]),
                     elapsedMs=evidence["elapsed_ms"], reasons=evidence["additional_reasons"])))

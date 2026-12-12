@@ -88,6 +88,22 @@ public sealed class McpSessionTests
     }
 
     [Fact]
+    public void PlaybackCatalogPreservesActionsAndShortcutSemantics()
+    {
+        var tool = McpTools.BuildCatalog().Single(t => t!["name"]!.GetValue<string>() == "playback")!;
+        var description = tool["description"]!.GetValue<string>();
+        Assert.Contains("same PlayPause service", description);
+        Assert.Contains("start playback even when paused", description);
+        var properties = tool["inputSchema"]!["properties"]!.AsObject();
+        Assert.Equal(new[] { "action", "seconds" }, properties.Select(p => p.Key));
+        var action = properties["action"]!;
+        Assert.Equal(new[] { "resume", "pause", "toggle", "next", "previous", "seek" },
+            action["enum"]!.AsArray().Select(n => n!.GetValue<string>()));
+        Assert.Contains("Space semantics", action["description"]!.GetValue<string>());
+        Assert.Contains("hardware-volume confirmation", action["description"]!.GetValue<string>());
+    }
+
+    [Fact]
     public void DiagnosticsDescribeProductionTagWritingPolicy()
     {
         var tool = McpTools.BuildCatalog().Single(x => x!["name"]!.GetValue<string>() == "get_diagnostics")!;

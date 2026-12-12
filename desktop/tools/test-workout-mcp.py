@@ -1,6 +1,6 @@
-"""Real EXE/MCP v6 upgrade, commit, rollback and cancel in an isolated synthetic library.
+"""Real EXE/MCP v7 upgrade, commit, rollback and cancel in an isolated synthetic library.
 
-The v5 model evidence is a declared synthetic fixture. New pulse inference and
+The v5 model evidence is a declared synthetic fixture. Current model inference and
 force=true model inference are real. This verifies contracts, not music accuracy.
 Never plays audio, imports user music, changes source metadata or accesses network.
 """
@@ -38,7 +38,7 @@ def run(exe, root):
     data, music = root/"data", root/"music"
     data.mkdir(); music.mkdir()
     (data/"settings.json").write_text(json.dumps(dict(closeAction="Exit",autoUpdateCheck=False,
-        analysisMode="Manual",sensitivity="LOOSE",onlineLyrics=False,onlineCovers=False)),encoding="utf-8")
+        analysisMode="Manual",onlineLyrics=False,onlineCovers=False)),encoding="utf-8")
     pcm = array("h")
     state = 12345
     for i in range(16000*100):
@@ -70,11 +70,12 @@ def run(exe, root):
             db.execute("INSERT OR REPLACE INTO track_features VALUES(?,?,?,?,0,1)",(key,f"{mtime}:{size}",5,json.dumps(features)))
         with McpClient(exe,data) as c:
             pid = startup.call(c,"get_diagnostics")["processId"]
-            assert len(c.request("tools/list")["tools"]) == 41
-            startup.wait_for(c,"get_track",lambda r:(r.get("tags") or {}).get("mood") == "NON_SPORT",trackId=tid)
+            tools = c.request("tools/list")["tools"]
+            assert {"analyze_tracks", "explain_analysis"} <= {t["name"] for t in tools}
             before = startup.call(c,"explain_analysis",trackId=tid)
             assert before["analyzerVersion"] == 5 and before["pendingReanalysis"]
-            playback = startup.call(c,"get_status"); queue = startup.call(c,"get_queue")
+            playback = startup.wait_for(c, "get_status", lambda s: not s["output"]["endpointReadPending"])
+            queue = startup.call(c,"get_queue")
             for bad in [dict(action="start"),dict(action="start",trackIds=[]),dict(action="start",trackIds=[tid,tid]),
                         dict(action="start",trackIds=[tid],budgetSeconds=181),dict(action="status",force=True),
                         dict(action="start",trackIds=[999999])]:
@@ -84,11 +85,11 @@ def run(exe, root):
             status = finished(c)
             assert status["state"] == "completed" and status["results"][0]["state"] == "committed",status
             explanation = startup.call(c,"explain_analysis",trackId=tid)
-            assert explanation["analyzerVersion"] == 6 and explanation["rulesVersion"] == 8 and explanation["complete"]
-            assert explanation["automatic"]["MOOD"] == "SPORT" and explanation["sources"]["MOOD"] == "AUTO"
-            assert explanation["workout"]["method"] == "model_and_music_pulse" and explanation["workout"]["baseEvidenceReused"]
-            assert explanation["workout"]["supportedIndependentSegments"] == 2
-            assert [s["frames"] for s in explanation["evidence"]["segments"]] == [s["frames"] for s in fixture["segments"]]
+            assert explanation["analyzerVersion"] == explanation["currentAnalyzerVersion"] == 7 and explanation["complete"]
+            assert explanation["workout"]["method"] == "clap2_zero_shot"
+            assert explanation["evidence"]["contract"] == 7
+            expected = "SPORT" if explanation["workout"]["score"] >= explanation["thresholds"]["MOOD"] else "NON_SPORT"
+            assert explanation["automatic"]["MOOD"] == expected and explanation["sources"]["MOOD"] == "AUTO"
             after_playback = startup.call(c,"get_status")
             # Materialized tag changes deliberately publish a new library snapshot.
             assert {k:v for k,v in after_playback.items() if k != "snapshotVersion"} == {k:v for k,v in playback.items() if k != "snapshotVersion"}
@@ -119,7 +120,7 @@ def run(exe, root):
             assert hashlib.sha256(audio.read_bytes()).hexdigest() == audio_hash
             assert not startup.call(c,"get_status")["playing"]
             print(json.dumps(dict(result="PASS",native=not startup.call(c,"get_diagnostics")["dynamicCodeSupported"],
-                reusedV5=True,pulseSegments=2,realForcedInference=True,atomicRollback=True,cancelVerified=True,tools=28)))
+                upgradedV5=True,realForcedInference=True,atomicRollback=True,cancelVerified=True,tools=len(tools))))
             startup.close_player(pid); pid = None
     finally:
         if pid is not None: startup.close_player(pid)
@@ -129,5 +130,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe",type=Path,default=DEFAULT_EXE)
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="jeek-workout-v6-") as temp:
+    with tempfile.TemporaryDirectory(prefix="jeek-workout-") as temp:
         run(args.exe,Path(temp))

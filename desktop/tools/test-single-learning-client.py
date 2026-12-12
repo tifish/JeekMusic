@@ -30,7 +30,7 @@ def main():
     report={}
     with McpClient(args.exe,data) as client:
         initial=call(client,'get_status');assert not initial['playing']
-        catalog=client.request('tools/list');assert len(catalog['tools'])==39
+        catalog=client.request('tools/list');assert {'preference_profile', 'preference_data', 'preference_training'} <= {t['name'] for t in catalog['tools']}
         args.report.with_suffix('.catalog.json').write_text(json.dumps(catalog,ensure_ascii=False,indent=2),encoding='utf-8')
         status=call(client,'preference_data',action='status');identity=status['profileId'];assert identity=='personal-label-learning-v3'
         for name in ('ignored first name','ignored second name'):
@@ -50,9 +50,9 @@ def main():
         report['fourIndependentInsufficientStates']=True
         rows=call(client,'search_tracks',limit=1)['items'];assert rows
         explained=call(client,'explain_analysis',trackId=rows[0]['id'])
-        assert explained['sensitivity']=='LOOSE' and explained['rulesVersion']==9 and explained['thresholds']['MOOD']==2.75
+        assert explained['sensitivity']=='NORMAL' and explained['workoutPolicy']=='fixed_normal' and explained['thresholds']['MOOD']==0.025
         assert client.call('explain_analysis',dict(trackId=rows[0]['id'],sensitivity='NORMAL')).get('isError')
-        report['fixedLooseDiagnosticsAndOldParameterRejection']=True
+        report['fixedNormalDiagnosticsAndOldParameterRejection']=True
         before=ordinary(data)
         status=call(client,'preference_data',action='clear');assert status['answered']==0 and status['manifestCount']==0 and status['sync']['clearBoundaryCount']>=1
         assert before==ordinary(data),'Learning clear modified an ordinary domain table'

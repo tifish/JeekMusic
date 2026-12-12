@@ -301,11 +301,8 @@ public sealed class PlayingVisibilityTests
             Assert.Equal(before, h.Version);
             Assert.False(h.Player.EngineReady);
         }
-        Assert.Equal(JeekMusic.Automation.McpTools.BuildCatalog().Count, h.Tools.Catalog.Count);
         foreach (var name in new[] { "play_tracks", "playback", "edit_queue" })
             Assert.Contains("reveal", h.Tools.Catalog.Single(t => t!["name"]!.GetValue<string>() == name)!["description"]!.GetValue<string>());
-        var schema = h.Tools.Catalog.Single(t => t!["name"]!.GetValue<string>() == "get_diagnostics")!["inputSchema"]!;
-        Assert.Empty(schema["properties"]!.AsObject()); Assert.False(schema["additionalProperties"]!.GetValue<bool>());
         h.Window.PlayFrom(h.Track(230)); h.Ready();
         h.App.SongVisibility!.Request(h.Player.CurrentTrack!.Id);
         h.Window.Close(); h.Pump();

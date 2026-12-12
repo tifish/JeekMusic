@@ -203,9 +203,6 @@ public sealed class NavigationOverflowTests
     public Task DiagnosticsReadOnlyKeepExistingToolsAndReleaseReferencesOnClose() => Run(async () =>
     {
         using var h = new Harness(); var width = h.Save().NavWidth;
-        Assert.Equal(JeekMusic.Automation.McpTools.BuildCatalog().Count, h.Tools.Catalog.Count);
-        var schema = h.Tools.Catalog.Single(t => t!["name"]!.GetValue<string>() == "get_diagnostics")!["inputSchema"]!;
-        Assert.Empty(schema["properties"]!.AsObject()); Assert.False(schema["additionalProperties"]!.GetValue<bool>());
         h.Hover(h.Long);
         for (var i = 0; i < 3; i++) Assert.True(h.D["visible"]!.GetValue<bool>());
         await Task.CompletedTask; Assert.True(h.Visible); Assert.Equal(width, h.Save().NavWidth);

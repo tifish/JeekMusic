@@ -71,7 +71,7 @@ def main():
     try:
         with McpClient(exe, data) as client:
             tools = client.request("tools/list")["tools"]
-            assert len(tools) == 42
+            assert {"open_files", "song_filter", "list_folders"} <= {t["name"] for t in tools}
             diagnostics = wait(client, "get_diagnostics", lambda d: d["externalFiles"]["state"] == "ready")
             report["startup"] = diagnostics["externalFiles"]
             assert diagnostics["externalFiles"]["trackCount"] == 2

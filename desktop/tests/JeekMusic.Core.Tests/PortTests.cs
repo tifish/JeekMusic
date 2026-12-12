@@ -2,7 +2,6 @@ using System.Diagnostics;
 using JeekMusic.Core.Analysis;
 using JeekMusic.Core.Library;
 using JeekMusic.Core.Text;
-using Xunit.Abstractions;
 
 namespace JeekMusic.Core.Tests;
 
@@ -10,7 +9,7 @@ namespace JeekMusic.Core.Tests;
 /// 不适合写成共用 JSON 的测试：用合成信号测特征提取（移动端 FeatureExtractorTest.kt），
 /// 以及移植时容易出错的地方（正则、Unicode、代理项、排序稳定性）。
 /// </summary>
-public class PortTests(ITestOutputHelper output)
+public class PortTests
 {
     private const int Sr = FeatureExtractor.SampleRate;
 
@@ -195,18 +194,10 @@ public class PortTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public void TablesLoadQuickly()
+    public void PinyinPreloadCompletesWithinTwoSeconds()
     {
         var sw = Stopwatch.StartNew();
         Pinyin.Preload();
-        var pinyin = sw.Elapsed.TotalMilliseconds;
-        sw.Restart();
-        _ = ChineseText.ToTraditional("周");
-        _ = ChineseText.ToSimplified("張");
-        var chinese = sw.Elapsed.TotalMilliseconds;
-        sw.Restart();
-        for (var i = 0; i < 10_000; i++) _ = Pinyin.Transliterate("01. 周杰伦 - 晴天.flac");
-        output.WriteLine($"拼音表加载 {pinyin:F0} ms，繁简表加载 {chinese:F0} ms，转写 1 万次 {sw.Elapsed.TotalMilliseconds:F0} ms");
-        Assert.True(pinyin < 2000);
+        Assert.True(sw.Elapsed.TotalMilliseconds < 2000, $"Pinyin preload took {sw.Elapsed}");
     }
 }

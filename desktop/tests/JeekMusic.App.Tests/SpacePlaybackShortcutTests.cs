@@ -5,8 +5,6 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
-using JeekMusic.Automation;
-using System.Text.Json.Nodes;
 using JeekMusic.UI;
 
 namespace JeekMusic.App.Tests;
@@ -14,19 +12,6 @@ namespace JeekMusic.App.Tests;
 [Collection("Avalonia UI")]
 public sealed class SpacePlaybackShortcutTests
 {
-    [Fact]
-    public void McpToggleKeepsItsExistingSchemaAndDescribesTheSharedService()
-    {
-        var catalog = McpTools.BuildCatalog().OfType<JsonObject>().ToArray();
-        var tool = catalog.Single(t => t["name"]!.GetValue<string>() == "playback");
-        Assert.Contains("same PlayPause service", tool["description"]!.GetValue<string>());
-        var properties = tool["inputSchema"]!["properties"]!.AsObject();
-        Assert.Equal(new[] { "action", "seconds" }, properties.Select(p => p.Key));
-        Assert.Equal(new[] { "resume", "pause", "toggle", "next", "previous", "seek" },
-            properties["action"]!["enum"]!.AsArray().Select(v => v!.GetValue<string>()));
-        Assert.Contains("Space semantics", properties["action"]!["description"]!.GetValue<string>());
-    }
-
     [Theory]
     [InlineData("slider")]
     [InlineData("table")]

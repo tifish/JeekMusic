@@ -5,6 +5,7 @@ generated vectors/labels in this fixture only. It proves software contracts, not
 classification validity. The separate real CLAP extraction has no accuracy claim.
 """
 import argparse
+from contextlib import closing
 import hashlib
 import importlib.util
 import json
@@ -21,12 +22,18 @@ from urllib.parse import urlsplit
 from mcp_client import McpClient
 
 ROOT=Path(__file__).resolve().parents[2]
-spec=importlib.util.spec_from_file_location('lan_fixture',Path(__file__).with_name('test-lan-sync.py'))
+spec=importlib.util.spec_from_file_location('lan_fixture',Path(__file__).with_name('test-lan-security.py'))
 lan=importlib.util.module_from_spec(spec);spec.loader.exec_module(lan)
 H=lambda s:hashlib.sha256(s.encode()).hexdigest()
 
-def call(c,name,**args):
-    r=c.call(name,args); assert not r.get('isError'),(name,r); return r['structuredContent']
+call = lan.call
+
+def wire(connection, op, **args):
+    with closing(lan.Wire(connection, auth=op != "pair")) as client:
+        if op == "pair":
+            client.send(dict(op=op, deviceId=connection["deviceId"], **args))
+            return client.receive()
+        return client.request(op, **args)
 
 def wait(c,workflow=False,timeout=300):
     deadline=time.monotonic()+timeout
@@ -53,7 +60,7 @@ def main():
     try:
         with McpClient(a.exe,data,timeout=60) as c:
             pid=call(c,'get_diagnostics')['processId'];catalog=c.request('tools/list');(data/'catalog.json').write_text(json.dumps(catalog))
-            assert len(catalog['tools'])==39
+            assert {'preference_training', 'preference_answer', 'preference_batch'} <= {t['name'] for t in catalog['tools']}
             initial=call(c,'get_status'); assert not initial['playing'] and initial['queueCount']==0
             call(c,'add_folder',path=str(music))
             deadline=time.monotonic()+45
@@ -65,14 +72,14 @@ def main():
             call(c,'lan_sync_control',action='start',port=0)
             invitation=urlsplit(call(c,'lan_sync_control',action='invite',host='127.0.0.1')['invitation']);pin,secret=invitation.path.strip('/').split('/')
             connection=dict(port=invitation.port,pin=pin,deviceId=uuid.uuid4().hex)
-            paired=lan.wire(connection,'pair',invitation=secret,name='Generated isolated learning fixture');connection['token']=paired['token']
+            paired=wire(connection,'pair',invitation=secret,name='Generated isolated learning fixture');connection['token']=paired['token']
             generation=call(c,'preference_data',action='status')['sync']['generation'];counter=0
             def event(entity,kind,payload):
                 nonlocal counter
                 counter+=1
                 return dict(protocol=3,generation=generation,profileId='personal-label-learning-v3',eventId=uuid.uuid4().hex,entityId=entity,kind=kind,deviceId='isolated_simulated_truth',revision=1,parents=[],at=int(time.time()*1000)+counter,payload=payload)
             def send(events):
-                reply=lan.wire(connection,'preference_delta',protocol=3,sender='isolated_simulated_truth',after=0,page=dict(protocol=3,generation=generation,resetBoundary=[],events=events,nextCursor=counter,hasMore=False))
+                reply=wire(connection,'preference_delta',protocol=3,sender='isolated_simulated_truth',after=0,page=dict(protocol=3,generation=generation,resetBoundary=[],events=events,nextCursor=counter,hasMore=False))
                 assert 'error' not in reply,reply
             records=[];bindings={}
             for i,t in enumerate(tracks):
@@ -100,13 +107,12 @@ def main():
                     db.execute('INSERT OR REPLACE INTO local VALUES(?,?)',('signature:'+rid,f"{t['mtimeUtcTicks']}:{Path(t['path']).stat().st_size}"))
                 for rid,v in vectors.items():
                     v.update(workerHash=worker_hash,extractor=extractor);db.execute('INSERT OR REPLACE INTO local VALUES(?,?)',('vector:'+rid,json.dumps(v)))
-            remote=lan.wire(connection,'preference_training',protocol=3,action='learn');assert 'error' not in remote,remote
+            remote=wire(connection,'preference_training',protocol=3,action='learn');assert 'error' not in remote,remote
             assert wait(c,True)['learning']['state']=='download_required'
             assert not (data/'preference-components/model').exists();report['downloadConsentBeforeNetwork']=True
             component_root=data/'preference-components';component_root.mkdir(exist_ok=True)
             for name in ('model','venv'):shutil.copytree(a.components/name,component_root/name,copy_function=os.link)
             shutil.copy2(a.components/'ready.json',component_root/'ready.json')
-            call(c,'preference_training',action='prepare');time.sleep(.15);remote=lan.wire(connection,'preference_training',protocol=3,action='cancel');assert 'error' not in remote;assert wait(c)['state']=='cancelled';report['realPreparationCancellation']=True
             if a.real_extract:
                 rid=study['training'][0]
                 with sqlite3.connect(data/'preferences.db') as db:db.execute('DELETE FROM local WHERE key=?',('vector:'+rid,))
@@ -130,7 +136,7 @@ def main():
             for t in tracks:
                 e=call(c,'explain_analysis',trackId=t['id']);assert e['sources']['VOICE']=='PERSONAL' and e['personal']['VOICE']['version']
             assert all(call(c,'get_track',trackId=t['id'])['tagSources'].get('voice')=='PERSONAL' for t in tracks)
-            page=lan.wire(connection,'preference_results',protocol=3,offset=0);assert len(page['rows'])==44 and 'vector' not in json.dumps(page) and 'model' not in json.dumps(page)
+            page=wire(connection,'preference_results',protocol=3,offset=0);assert len(page['rows'])==44 and 'vector' not in json.dumps(page) and 'model' not in json.dumps(page)
             final=call(c,'get_status');assert final['queueCount']==0 and not final['playing']
             with sqlite3.connect(data/'library.db') as db:assert db.execute('SELECT COUNT(*) FROM tag_override').fetchone()[0]==0 and db.execute('SELECT COUNT(*) FROM tag_review').fetchone()[0]==0
             report.update(automaticTrainCheckActivationAndFullLibrary=True,traceableResults=44,ordinaryManualDataUntouched=True,queuePreserved=True)

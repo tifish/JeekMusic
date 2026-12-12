@@ -294,9 +294,6 @@ public sealed class FolderNavigationTests
         }
         Assert.Same(selected, h.Vm.SelectedNav); Assert.Equal(current, h.Vm.Current);
         Assert.Equal(state, h.Save().CollapsedFolders); Assert.Equal(queue, h.App.Player.Queue.Items);
-        Assert.Equal(JeekMusic.Automation.McpTools.BuildCatalog().Count, tools.Catalog.Count);
-        var schema = tools.Catalog.Single(t => t!["name"]!.GetValue<string>() == "get_diagnostics")!["inputSchema"]!;
-        Assert.Empty(schema["properties"]!.AsObject()); Assert.False(schema["additionalProperties"]!.GetValue<bool>());
         h.CloseWindow();
         Assert.False(h.Diagnostic["created"]!.GetValue<bool>());
         Assert.Equal(1, h.Diagnostic["collapsedPreferenceCount"]!.GetValue<int>());

@@ -41,17 +41,9 @@ TLS TCP 仍为 v4，文件协议仍为 3；新增 `syncGroupProtocol=1`、`userD
 
 严格校验 action 参数组合，拒绝无关字段。日常／正式版使用同一完整业务服务和工具集。组暂停保留本地编辑并阻止组个人数据网络交换，文件任务另行控制。
 
-## 验证入口
+## 历史验证记录
 
-共享夹具为 `shared/testcases/sync-group-transcript.json` 和 `sync-group-business.json`，覆盖来源指纹、原始时钟、回执、快照、删除重放、严格 JSON 和缓存版本。
-
-```powershell
-python desktop/tools/test-sync-groups.py --exe <独立发布的JeekMusic.exe> `
-  --evidence desktop/artifacts/sync-groups-four-devices `
-  --android emulator-5584 emulator-5586 --windows-ui
-```
-
-脚本只接受模拟器，先备份数据库、配置和配对信息，结束后恢复。邀请不写日志；恢复失败时才在忽略提交的 artifacts 目录保留私有恢复档。跨真实主机的防火墙、独立时钟和网络验证必须单独记录，本机多进程不能替代。
+同步组和相应的四设备验证脚本已退役。当前对等同步见[网状同步设计](mesh-sync.md)，双 Windows 客户端验证使用 `desktop/tools/test-windows-replicas.py`。
 
 2026-11-17 实际通过：正式 NativeAOT 两台 PC 与 `emulator-5584`、`emulator-5586` 在无文件映射时的双向歌单、删除、静默轮次、离线积压、组暂停、成员移除／显式恢复及学习清除边界转发；Windows 创建／暂停／恢复／成员页和 Android 加入页均实际操作并检查截图。证据在本机 `desktop/artifacts/sync-groups-four-devices-final`；脚本已验证恢复后的全部私有文件内容一致。
 

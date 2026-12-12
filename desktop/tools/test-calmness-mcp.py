@@ -1,4 +1,4 @@
-"""Rules v7 real-client contract with isolated synthetic files and cached v5 evidence.
+"""Real-client calmness and legacy override checks using isolated synthetic v7 evidence.
 No inference, playback, network or user-library writes. --data retains fixtures for native UI QA.
 """
 import argparse
@@ -42,14 +42,14 @@ def run(exe, root):
             ids = {r[2].split()[0]: r[0] for r in records}
             for tid, key, title, mtime, size in records:
                 quiet, failed = title.startswith("Quiet"), title.startswith("Failed")
-                m = dict(vocal=-3, classical=-1, calm=.015 if quiet else .02, energy=.005 if quiet else .12, orchestra=0)
-                evidence = dict(contract=5, feature_complete=not failed, segments=[dict(start_ms=0, end_ms=2925,
-                    additional=False, sample_count=46800, decode_attempts=1, model_attempts=1, mean=m, frames=[m]*3)],
+                m = dict(vocal=-3, classical=-1, calm=.04, energy=.005 if quiet else .12, orchestra=0)
+                evidence = dict(contract=7, feature_complete=not failed, segments=[dict(start_ms=0, end_ms=2925,
+                    additional=False, sample_count=93600, decode_attempts=1, model_attempts=1, mean=m, frames=[m])],
                     additional_reasons=[], elapsed_ms=1)
                 features = dict(bpm_confidence=0, loudness=-20, loudness_range=0, onset_rate=0, centroid_hz=0, low_ratio=0,
                     vocal_score=m["vocal"], classical_score=m["classical"], calm_level=m["calm"], energy_level=m["energy"], orchestra_level=0,
                     analysis_evidence=json.dumps(evidence), analysis_attempts=3 if failed else 0)
-                db.execute("INSERT OR REPLACE INTO track_features VALUES(?,?,?,?,?,1)", (key, f"{mtime}:{size}", 5, json.dumps(features), int(failed)))
+                db.execute("INSERT OR REPLACE INTO track_features VALUES(?,?,?,?,?,1)", (key, f"{mtime}:{size}", 7, json.dumps(features), int(failed)))
                 if quiet: db.execute("INSERT INTO tag_override VALUES(?, 'MOOD', 'QUIET', 123)", (key,))
             before = db.execute("SELECT * FROM track_features ORDER BY track_key").fetchall()
         with McpClient(exe, data) as c:
@@ -60,15 +60,9 @@ def run(exe, root):
                 time.sleep(.1)
             assert quiet["tags"]["calmness"] == "CALM" and quiet["tags"]["mood"] == "NON_SPORT"
             explanation = startup.call(c, "explain_analysis", trackId=ids["Quiet"])
-            assert explanation["rulesVersion"] == 8 and explanation["analyzerVersion"] == 6 and not explanation["pendingReanalysis"]
-            assert explanation["workout"]["baseEvidenceReused"] is True
-            assert explanation["evidence"]["rhythm_state"] == "not_needed"
+            assert explanation["analyzerVersion"] == 7 and not explanation["pendingReanalysis"]
+            assert explanation["calmness"]["method"] == "clap2_zero_shot"
             assert explanation["calmness"]["support"] == 1
-            assert explanation["calmness"]["strictSupport"] == 0
-            assert explanation["calmness"]["relativeSupport"] == 1
-            assert explanation["calmness"]["supportDefinition"] == "strict_or_relative_per_window"
-            assert explanation["calmness"]["segments"][0]["support"] == 1
-            assert explanation["calmness"]["thresholds"]["relativeEnergyToCalmCeiling"] == .5
             assert explanation["acousticFeatures"]["usedForCalmness"] is False
             for _ in range(100):
                 filtered = startup.call(c, "search_tracks", tags=["CALM", "NON_SPORT"])
@@ -80,7 +74,7 @@ def run(exe, root):
             assert startup.call(c, "search_tracks", tags=[])["total"] == 3
             assert c.call("search_tracks", {"tags": ["CALM", "NON_CALM"]}).get("isError")
             failed = startup.call(c, "explain_analysis", trackId=ids["Failed"])
-            assert failed["automatic"]["CALMNESS"] is None and failed["pendingReanalysis"]
+            assert failed["automatic"]["CALMNESS"] is None and failed["failed"] and not failed["pendingReanalysis"]
             result = startup.call(c, "set_smart_tags", trackIds=[ids["Quiet"]], calmness="NON_CALM", reason="synthetic contract")
             assert result["items"][0]["tagSources"]["calmness"] == "MANUAL"
             assert c.call("set_smart_tags", {"trackIds": [ids["Quiet"]], "calmness": "QUIET"}).get("isError")
@@ -97,16 +91,7 @@ def run(exe, root):
             assert result["items"][0]["tags"]["calmness"] == "CALM"
             with closing(sqlite3.connect(data / "library.db")) as db:
                 after = db.execute("SELECT * FROM track_features ORDER BY track_key").fetchall()
-                for old,new in zip(before,after):
-                    if old[4]:
-                        assert old == new  # terminal old failure remains available for an explicit v6 retry
-                        continue
-                    assert old[:2] == new[:2] and new[2] == 6
-                    a,b = json.loads(old[3]),json.loads(new[3])
-                    assert all(b[k] == v for k,v in a.items() if k != "analysis_evidence")
-                    e0,e1 = json.loads(a["analysis_evidence"]),json.loads(b["analysis_evidence"])
-                    assert e1["base_evidence_reused"] and e1["rhythm_state"] == "not_needed"
-                    assert all(all(s1[k] == v for k,v in s0.items()) for s0,s1 in zip(e0["segments"],e1["segments"]))
+                assert before == after
                 assert db.execute("SELECT value,updated_at FROM tag_override WHERE dimension='MOOD'").fetchall() == [("QUIET", 123)]
             assert not startup.call(c, "get_status")["playing"]
             (root / "catalog.json").write_text(json.dumps(c.request("tools/list"), ensure_ascii=False, indent=2), encoding="utf-8")

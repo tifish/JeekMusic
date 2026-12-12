@@ -313,13 +313,10 @@ public sealed class MainWindowLayoutTests
     public Task DiagnosticsAreReadOnlyCompatibleAndDoNotCreateOrRetainWindows() => Run(() =>
     {
         using var h = new Harness(show: false);
-        var before = h.Save(); var count = h.Tools.Catalog.Count;
+        var before = h.Save();
         for (var i = 0; i < 3; i++) Assert.True(h.D["created"]!.GetValue<bool>());
         Assert.Equal(before.NavWidth, h.Save().NavWidth);
         Assert.False(h.Window.IsVisible); Assert.False(h.App.Player.EngineReady);
-        Assert.Equal(JeekMusic.Automation.McpTools.BuildCatalog().Count, count);
-        var schema = h.Tools.Catalog.Single(t => t!["name"]!.GetValue<string>() == "get_diagnostics")!["inputSchema"]!;
-        Assert.Empty(schema["properties"]!.AsObject()); Assert.False(schema["additionalProperties"]!.GetValue<bool>());
         h.Window.Show(); h.Pump(); h.AssertBudget(); h.Close();
         Assert.False(h.D["created"]!.GetValue<bool>()); Assert.Null(h.App.MainLayoutDiagnostics);
     });

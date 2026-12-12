@@ -11,7 +11,7 @@
         <item quantity="other">%1$d folders · scanning and artist names</item>
     </plurals>
     <string name="settings_group_scanning">Library scan in progress</string>
-    <string name="settings_group_appearance_summary">Theme and navigation tabs</string>
+    <string name="settings_group_appearance_summary">Colors, display mode and navigation tabs</string>
     <string name="settings_group_online_summary">Sources, downloading and storage</string>
     <string name="settings_group_online_on">Online lookup on · sources and storage</string>
     <string name="settings_group_online_off">Online lookup off · sources and storage</string>
@@ -42,4 +42,12 @@
     <string name="settings_group_fetch_waiting">Waiting for network · open to manage</string>
     <string name="settings_group_fetch_checking">Checking library · open to manage</string>
     <string name="settings_group_fetching">Fetching %1$d / %2$d · open to manage</string>
+    <string name="theme_color">Theme color</string>
+    <string name="theme_mode">Display mode</string>
+    <string name="theme_pine">Pine</string>
+    <string name="theme_ocean">Ocean</string>
+    <string name="theme_iris">Iris</string>
+    <string name="theme_rose">Rose</string>
+    <string name="theme_amber">Amber</string>
+    <string name="theme_graphite">Graphite</string>
 </resources>

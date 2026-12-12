@@ -34,6 +34,7 @@ public sealed class SettingsStore
                 var loaded = JsonSerializer.Deserialize(File.ReadAllBytes(path), SettingsJsonContext.Default.AppSettings) ?? new AppSettings();
                 // Unqualified QUIET in historical filters always meant the old MOOD negative.
                 loaded.TagFilter = JeekMusic.Library.ListBuilder.NormalizeFilter(loaded.TagFilter.Select(t => t switch { "QUIET" => "NON_SPORT", "POP" => "NON_CLASSICAL", _ => t }));
+                if (!Enum.IsDefined(loaded.ThemeColor)) loaded.ThemeColor = ThemeColor.Pine;
                 return loaded;
             }
         }
@@ -43,6 +44,13 @@ public sealed class SettingsStore
             try { File.Copy(path, path + ".bad", overwrite: true); } catch (IOException) { }
         }
         return new AppSettings();
+    }
+
+    public void SetAppearance(ThemeMode? mode = null, ThemeColor? color = null)
+    {
+        if (mode.HasValue) Current.Theme = mode.Value;
+        if (color.HasValue) Current.ThemeColor = color.Value;
+        Save("theme");
     }
 
     /// <summary>修改设置后调用。曲库规则改动时传 "rules"，会更新同步用的时间戳。</summary>

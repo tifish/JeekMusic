@@ -8,6 +8,7 @@ using JeekMusic.Infrastructure;
 using JeekMusic.Library;
 using JeekMusic.Online;
 using JeekMusic.UI;
+using JeekMusic.Settings;
 
 namespace JeekMusic.Automation;
 
@@ -110,10 +111,24 @@ public sealed class McpTools
         Tool("get_diagnostics", "Read songFilter current annotation/tags/readiness/count and effective-MANUAL complement policy; version, process ID/executable path, runtime framework/architecture/dynamic code support, app/runtime/model/component directories, portable marker and dataDirectorySource (portable/environment/localAppData), data paths, library counts, engine state, typography default chain/installed Microsoft YaHei availability/actual shaped Chinese glyph families (normal and bold), lyricsPanel follow/manual/position/layout diagnostics (created=false before panel creation), artistList groups/current letter/visible range diagnostics, folderNavigation default expansion/local collapse preferences/temporary reveal counts (created=false before window creation), songVisibility/queueVisibility one-shot reveal, containment, actual full-row visibility, initial visibility, centering/edge-clamp result, center error and skip reason diagnostics (created=false before creation/after close), mainLayout.smartTagColumns reports the four optional MOOD/VOICE/GENRE/CALMNESS column visibility, actual width and display order, missing-value/source/check policies, vector-pencil MANUAL indicators and realized cell visibility/help text, selectionAfterCorrection next-survivor policy/result/selectedTrackIds/visibility (no names), inline batch-panel interaction and last quick-correction state/dimension/target count without song names; mainLayout.songCopy reports Ctrl+C current-list title-copy selection count, state and lastCopiedCount without reading clipboard contents; mainLayout libraryHeaderVisible, libraryHeaderCompact (icon-only actions), libraryAddFolderVisible, actual navigation/song/artist/lyrics/splitter widths and visibility, responsive limits, one-shot folder-expansion fitting and navigationOverflow/songOverflow immediate click-through clipped navigation/all-song-column text reveal geometry/lifecycle/row height/32-DIP rightClearance/textViewportWidth/current column tag (null when hidden)/borderless horizontal reading state and actual-theme composited palette/contrast diagnostics (no names; created=false before creation/after close), queueSource committed/pending source, handoff revision/status and history-only anchor index, tagWriting native format policy/limits, journaled commit/candidate binding, pending recovery count/problem (retried before any normal rescan), and latest saved/rejected outcome/reason without lyric content, and latest playback error. Output audioFormat/sampleRate share get_output idle/pending/active semantics; idle actualDevice/actualRate are null, while windowsDeviceDefault/windowsMix describe device configuration. Read-only; never creates a window, navigates or starts audio. No arguments.", "", [], true),
         Tool("get_logs", "Read the tail of app or playback logs (default app, 50 lines, at most 200 lines / 64 KiB). App logs include tagwriter success/failure, file path, cover/lyrics operations and ID3v1 preservation, without lyrics content. Older versions logged only failures. No arbitrary file access.",
             "\"kind\":{\"type\":\"string\",\"enum\":[\"app\",\"playback\"]},\"lines\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":200}", [], true),
+        Tool("get_appearance", "Read the local display mode, theme color and all available palettes with light/dark hex colors.", "", [], readOnly: true),
+        Tool("set_appearance", "Apply and save local display mode and/or theme color immediately. Omitted fields are preserved. Returns get_appearance.",
+            """ "mode":{"type":"string","enum":["system","light","dark"]},"color":{"type":"string","enum":["pine","ocean","iris","rose","amber","graphite"]} """, [], minProperties: 1),
         Tool("show_window", "Show and activate the main player window. Other MCP tools do not activate windows.", "", []),
         Tool("settings_window", "Open, inspect, scroll, capture (via Avalonia RenderTargetBitmap without stealing focus or mouse/keyboard), or close the Settings window. action=open opens (or switches section) with optional section (e.g. '同步'), optional scrollY, and optional activate (default false so it never disturbs the desktop). action=capture renders the open Settings window directly to a PNG file (optional path under temp or app data directory; auto-generated in temp when omitted), optionally switching section and scrollY first, and returns dimensions, path, sections and scroll bounds. action=status reports open state, selectedSection, all registered sections and scroll bounds; action=close closes the Settings window. Rejects unknown section names. Same service in development and production.", "\"action\":{\"type\":\"string\",\"enum\":[\"open\",\"status\",\"capture\",\"close\"]},\"section\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64},\"activate\":{\"type\":\"boolean\"},\"scrollY\":{\"type\":\"number\",\"minimum\":0,\"maximum\":100000},\"path\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":1000}", ["action"]),
         Tool("capture_window", "Render the live MainWindow or SettingsWindow directly to a PNG file via Avalonia RenderTargetBitmap without touching mouse/keyboard, changing window focus, or requiring the window to be unobscured. target selects main (default) or settings. For target=settings, automatically opens the Settings window without activation if closed, supports optional section (e.g. '同步'), scrollY and closeAfter (default false). path is optional and must be a .png strictly inside the system temp directory or app data directory (auto-generated in temp when omitted). scale optionally overrides DPI scaling (0.5-3.0). Same service in development and production.", "\"target\":{\"type\":\"string\",\"enum\":[\"main\",\"settings\"]},\"section\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64},\"scrollY\":{\"type\":\"number\",\"minimum\":0,\"maximum\":100000},\"scale\":{\"type\":\"number\",\"minimum\":0.5,\"maximum\":3.0},\"closeAfter\":{\"type\":\"boolean\"},\"path\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":1000}", [])
     );
+
+    JsonObject Appearance() => new()
+    {
+        ["mode"] = app.Settings.Current.Theme.ToString().ToLowerInvariant(),
+        ["color"] = app.Settings.Current.ThemeColor.ToString().ToLowerInvariant(),
+        ["palettes"] = new JsonArray(Enum.GetValues<ThemeColor>().Select(ThemePalette.For).Select(p => (JsonNode)new JsonObject
+        {
+            ["color"] = p.Id.ToString().ToLowerInvariant(), ["label"] = p.Label,
+            ["light"] = $"#{p.Light.R:X2}{p.Light.G:X2}{p.Light.B:X2}", ["dark"] = $"#{p.Dark.R:X2}{p.Dark.G:X2}{p.Dark.B:X2}"
+        }).ToArray())
+    };
 
     static JsonObject Tool(string name, string description, string properties, string[] required, bool readOnly = false, bool destructive = false, int minProperties = 0, bool openWorld = false)
     {
@@ -514,6 +529,13 @@ public sealed class McpTools
             case "fetch_resources": return FetchResources(a);
             case "song_filter": return SongFilter(a);
             case "checkpoint_client": app.CheckpointWindow?.Invoke(); app.SongColumnsControl?.Invoke(new JsonObject { ["action"]="save" }); app.QueuePersistence.SaveQueue(); app.Settings.WriteNow(); return new JsonObject { ["saved"]=true,["status"]=Status() };
+            case "get_appearance": return Appearance();
+            case "set_appearance":
+                app.Settings.SetAppearance(
+                    a["mode"] is { } modeNode ? Enum.Parse<ThemeMode>(modeNode.GetValue<string>(), true) : null,
+                    a["color"] is { } colorNode ? Enum.Parse<ThemeColor>(colorNode.GetValue<string>(), true) : null);
+                SettingsWindow.RefreshAppearance();
+                return Appearance();
             case "get_status": return Status();
             case "lan_sync_status": return app.LanSync.Diagnostics();
             case "lan_sync_control":

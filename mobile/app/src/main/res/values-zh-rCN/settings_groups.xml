@@ -10,7 +10,7 @@
         <item quantity="other">%1$d 个目录 · 扫描与艺人名称</item>
     </plurals>
     <string name="settings_group_scanning">正在扫描音乐库</string>
-    <string name="settings_group_appearance_summary">主题与导航标签</string>
+    <string name="settings_group_appearance_summary">主题色、显示模式与导航标签</string>
     <string name="settings_group_online_summary">来源、下载与保存位置</string>
     <string name="settings_group_online_on">在线获取已开启 · 来源与保存位置</string>
     <string name="settings_group_online_off">在线获取已关闭 · 来源与保存位置</string>
@@ -37,4 +37,12 @@
     <string name="settings_group_fetch_waiting">等待网络 · 点此管理</string>
     <string name="settings_group_fetch_checking">正在检查音乐库 · 点此管理</string>
     <string name="settings_group_fetching">正在获取 %1$d / %2$d · 点此管理</string>
+    <string name="theme_color">主题色</string>
+    <string name="theme_mode">显示模式</string>
+    <string name="theme_pine">松绿</string>
+    <string name="theme_ocean">海蓝</string>
+    <string name="theme_iris">鸢紫</string>
+    <string name="theme_rose">玫红</string>
+    <string name="theme_amber">琥珀</string>
+    <string name="theme_graphite">石墨</string>
 </resources>

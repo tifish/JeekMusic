@@ -8,7 +8,9 @@ namespace JeekMusic.UI;
 /// <summary>Scalable record sleeve for library headers and the first-run screen.</summary>
 public sealed class RecordSleeve : Control
 {
-    static IBrush Gradient(params string[] colors)
+    static IBrush Gradient(params string[] colors) => Gradient(colors.Select(Color.Parse).ToArray());
+
+    internal static IBrush Gradient(params Color[] colors)
     {
         var brush = new LinearGradientBrush
         {
@@ -16,7 +18,7 @@ public sealed class RecordSleeve : Control
             EndPoint = new RelativePoint(1, 0.65, RelativeUnit.Relative)
         };
         for (int i = 0; i < colors.Length; i++)
-            brush.GradientStops.Add(new GradientStop(Color.Parse(colors[i]), (double)i / (colors.Length - 1)));
+            brush.GradientStops.Add(new GradientStop(colors[i], (double)i / (colors.Length - 1)));
         return brush.ToImmutable();
     }
 
@@ -29,7 +31,11 @@ public sealed class RecordSleeve : Control
         set => SetValue(TrackTitleProperty, value);
     }
 
-    static RecordSleeve() => AffectsRender<RecordSleeve>(TrackTitleProperty);
+    public static readonly StyledProperty<IBrush?> FieldProperty = AvaloniaProperty.Register<RecordSleeve, IBrush?>(nameof(Field));
+    public static readonly StyledProperty<IBrush?> LabelProperty = AvaloniaProperty.Register<RecordSleeve, IBrush?>(nameof(Label));
+    public IBrush? Field { get => GetValue(FieldProperty); set => SetValue(FieldProperty, value); }
+    public IBrush? Label { get => GetValue(LabelProperty); set => SetValue(LabelProperty, value); }
+    static RecordSleeve() => AffectsRender<RecordSleeve>(TrackTitleProperty, FieldProperty, LabelProperty);
 
     static readonly IBrush[] Labels = new[] { "#16826D", "#9787DE", "#EC9465", "#549DCC", "#D57491" }
         .Select(color => new ImmutableSolidColorBrush(Color.Parse(color))).ToArray();
@@ -60,7 +66,7 @@ public sealed class RecordSleeve : Control
             context.DrawEllipse(Brushes.White, null, hub, 1, 1);
             return;
         }
-        context.FillRectangle(_field, new Rect(size));
+        context.FillRectangle(Field ?? _field, new Rect(size));
         // A narrow song pane needs the whole width for controls. On the welcome
         // screen the artwork has its own row, so centre the disc instead.
         bool standalone = Classes.Contains("standalone");
@@ -79,7 +85,7 @@ public sealed class RecordSleeve : Control
             var r = radius * i / 24;
             context.DrawEllipse(null, _groove, center, r, r);
         }
-        context.DrawEllipse(_label, null, center, radius * .32, radius * .32);
+        context.DrawEllipse(Label ?? _label, null, center, radius * .32, radius * .32);
         context.DrawEllipse(null, _orbit, center, radius * .25, radius * .25);
         context.DrawEllipse(_vinyl, _rim, center, radius * .055, radius * .055);
     }

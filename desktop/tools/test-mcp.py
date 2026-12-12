@@ -150,6 +150,12 @@ def main():
                     assert typography["boldFamilies"] == ["Microsoft YaHei"], typography
                 print("Typography: " + json.dumps(typography, ensure_ascii=True), flush=True)
                 assert call(first, "get_status")["trackCount"] == 0
+                appearance = call(first, "get_appearance")
+                assert appearance["mode"] == "system" and appearance["color"] == "pine"
+                assert len(appearance["palettes"]) == 6
+                assert call(first, "set_appearance", mode="dark")["color"] == "pine"
+                assert call(first, "set_appearance", color="ocean")["mode"] == "dark"
+                assert call(first, "set_appearance", mode="system", color="pine") == appearance
                 catalog = first.request("tools/list")
                 validate_catalog(catalog["tools"])
                 schema = next(t for t in catalog["tools"] if t["name"] == "get_diagnostics")["inputSchema"]

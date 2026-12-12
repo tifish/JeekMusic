@@ -24,6 +24,13 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
+enum class ThemeColor { PINE, OCEAN, IRIS, ROSE, AMBER, GRAPHITE;
+    companion object {
+        fun fromName(name: String?) = entries.firstOrNull { it.name == name } ?: PINE
+    }
+}
+
+data class Appearance(val mode: ThemeMode = ThemeMode.SYSTEM, val color: ThemeColor = ThemeColor.PINE)
 
 /**
  * 在线歌词保存位置（需求 LY-11）：
@@ -130,6 +137,7 @@ data class SleepPrefs(
 
 data class Settings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val themeColor: ThemeColor = ThemeColor.PINE,
     val scan: ScanConfig = ScanConfig(),
     val unsupportedFileCount: Int = 0,
     val lowPowerMode: LowPowerMode = LowPowerMode.BACKGROUND,
@@ -174,6 +182,7 @@ class SettingsRepository @Inject constructor(
 ) {
     private object Keys {
         val THEME = stringPreferencesKey("theme")
+        val THEME_COLOR = stringPreferencesKey("theme_color")
         val SEPARATORS = stringSetPreferencesKey("artist_separators")
         val EXCEPTIONS = stringPreferencesKey("artist_exceptions")
         val INFER = booleanPreferencesKey("infer_from_file_name")
@@ -221,6 +230,7 @@ class SettingsRepository @Inject constructor(
 
     suspend fun current(): Settings = settings.first()
 
+    suspend fun setThemeColor(color: ThemeColor) = context.dataStore.edit { it[Keys.THEME_COLOR] = color.name }
     suspend fun setThemeMode(mode: ThemeMode) = context.dataStore.edit { it[Keys.THEME] = mode.name }
 
     suspend fun setLowPowerMode(mode: LowPowerMode) = context.dataStore.edit { it[Keys.LOW_POWER] = mode.name }
@@ -313,6 +323,7 @@ class SettingsRepository @Inject constructor(
     }
 
     private fun Preferences.toSettings() = Settings(
+        themeColor = ThemeColor.fromName(this[Keys.THEME_COLOR]),
         themeMode = this[Keys.THEME]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.SYSTEM,
         scan = ScanConfig(
             split = ArtistSplitConfig(

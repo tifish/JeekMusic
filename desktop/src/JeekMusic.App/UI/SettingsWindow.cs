@@ -1,6 +1,8 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Controls.Primitives;
+using Avalonia.Automation;
 using Avalonia.Layout;
 using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
@@ -102,6 +104,7 @@ public sealed class SettingsWindow : Window
     SettingsWindow(AppServices app, MainWindow main)
     {
         Title = L.T("设置");
+        this[!BackgroundProperty] = new DynamicResourceExtension("CanvasBrush");
         Width = 880;
         Height = 660;
         MinWidth = 660;
@@ -363,13 +366,59 @@ public sealed class SettingsWindow : Window
         return panel;
     }
 
+    internal static void RefreshAppearance()
+    {
+        if (_open?.SelectedSection == L.T("外观和窗口")) _open.Build();
+    }
+
+    static Control ColorPicker(SettingsContext c)
+    {
+        var grid = new UniformGrid { Columns = 3, Margin = new Thickness(-4, 0, -4, 6) };
+        var options = new List<(ThemeColor Id, Button Button, TextBlock Mark)>();
+        void Refresh()
+        {
+            foreach (var (id, button, mark) in options)
+            {
+                var selected = c.S.ThemeColor == id;
+                mark.Text = selected ? "✓" : "";
+                button[!Button.BorderBrushProperty] = new DynamicResourceExtension(selected ? "AccentBrush" : "SurfaceBorderSubtleBrush");
+                button[!Button.BackgroundProperty] = new DynamicResourceExtension(selected ? "NavSelectionBrush" : "SurfaceCardBrush");
+            }
+        }
+        foreach (var id in Enum.GetValues<ThemeColor>())
+        {
+            var palette = ThemePalette.For(id);
+            var mark = new TextBlock { FontWeight = FontWeight.Bold,
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            mark[!TextBlock.ForegroundProperty] = new DynamicResourceExtension("OnAccentBrush");
+            var swatch = new Border { Width = 26, Height = 26,
+                CornerRadius = new CornerRadius(13), Child = mark };
+            swatch[!Border.BackgroundProperty] = new DynamicResourceExtension("ThemeSwatch" + id);
+            var button = new Button
+            {
+                Content = Row(swatch, new TextBlock { Text = palette.Label, VerticalAlignment = VerticalAlignment.Center }),
+                HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(4), Padding = new Thickness(6, 10), CornerRadius = new CornerRadius(10),
+                BorderThickness = new Thickness(1.5)
+            };
+            AutomationProperties.SetName(button, palette.Label);
+            button.Click += (_, _) => { c.App.Settings.SetAppearance(color: id); Refresh(); };
+            grid.Children.Add(button);
+            options.Add((id, button, mark));
+        }
+        Refresh();
+        return grid;
+    }
+
     static Control WindowSection(SettingsContext c)
     {
         var panel = new StackPanel { Spacing = 6 };
         panel.Children.Add(Labeled(L.T("语言 / Language"), Choice([("auto", L.T("跟随系统")), ("zh-Hans", L.T("简体中文")), ("en", "English")], c.S.Language, v => { c.S.Language = v; c.Save("language"); })));
         panel.Children.Add(Note(L.T("语言设置在重新启动后生效。")));
         panel.Children.Add(Labeled(L.T("主题"), Choice([(ThemeMode.System, L.T("跟随系统")), (ThemeMode.Light, L.T("浅色")), (ThemeMode.Dark, L.T("深色"))], c.S.Theme,
-            v => { c.S.Theme = v; c.Save("theme"); })));
+            v => c.App.Settings.SetAppearance(mode: v))));
+        panel.Children.Add(SubHeading(L.T("主题色")));
+        panel.Children.Add(ColorPicker(c));
         panel.Children.Add(Labeled(L.T("关闭主窗口时"), Choice([(CloseAction.Tray, L.T("隐藏到托盘，继续播放")), (CloseAction.Exit, L.T("退出程序"))], c.S.CloseAction,
             v => { c.S.CloseAction = v; c.Save("window"); })));
         panel.Children.Add(Toggle(L.T("开机时启动（隐藏在托盘里）"), c.S.LaunchAtStartup, v =>

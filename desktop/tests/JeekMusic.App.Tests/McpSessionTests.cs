@@ -6,6 +6,21 @@ namespace JeekMusic.App.Tests;
 public sealed class McpSessionTests
 {
     [Fact]
+    public void AppearanceCatalogSupportsIndependentModeAndColorChanges()
+    {
+        var tools = McpTools.BuildCatalog();
+        var get = tools.Single(t => t!["name"]!.GetValue<string>() == "get_appearance")!;
+        Assert.True(get["annotations"]!["readOnlyHint"]!.GetValue<bool>());
+        var schema = tools.Single(t => t!["name"]!.GetValue<string>() == "set_appearance")!["inputSchema"]!.AsObject();
+        McpSession.Validate(new() { ["mode"] = "system" }, schema);
+        foreach (var color in Enum.GetValues<JeekMusic.Settings.ThemeColor>())
+            McpSession.Validate(new() { ["color"] = color.ToString().ToLowerInvariant() }, schema);
+        Assert.Throws<ArgumentException>(() => McpSession.Validate(new(), schema));
+        Assert.Throws<ArgumentException>(() => McpSession.Validate(new() { ["color"] = "unknown" }, schema));
+        Assert.Throws<ArgumentException>(() => McpSession.Validate(new() { ["mode"] = "ocean" }, schema));
+    }
+
+    [Fact]
     public void ExternalFileCatalogRequiresBoundedPathsAndDocumentsPlaybackBeforeDirectoryRead()
     {
         var tool = McpTools.BuildCatalog().Single(t => t!["name"]!.GetValue<string>() == "open_files")!;
@@ -88,7 +103,9 @@ public sealed class McpSessionTests
         await Ready(session, version);
         var response = await session.HandleAsync("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""");
         var tools = response!["result"]!["tools"]!.AsArray();
-        Assert.Equal(54, tools.Count);
+        Assert.Equal(56, tools.Count);
+        Assert.Contains(tools, tool => tool!["name"]!.GetValue<string>() == "get_appearance");
+        Assert.Contains(tools, tool => tool!["name"]!.GetValue<string>() == "set_appearance");
         Assert.Contains(tools, tool => tool!["name"]!.GetValue<string>() == "sync_mesh");
         Assert.DoesNotContain(tools, tool => tool!["name"]!.GetValue<string>() == "sync_groups");
         Assert.Contains(tools, tool => tool!["name"]!.GetValue<string>() == "settings_window");

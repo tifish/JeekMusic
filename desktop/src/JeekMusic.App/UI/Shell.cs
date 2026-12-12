@@ -75,6 +75,7 @@ public sealed partial class Shell
     void ApplyTheme()
     {
         if (Application.Current is null) return;
+        ThemePalette.Apply(Application.Current, _app.Settings.Current.ThemeColor);
         Application.Current.RequestedThemeVariant = _app.Settings.Current.Theme switch
         {
             ThemeMode.Light => ThemeVariant.Light,

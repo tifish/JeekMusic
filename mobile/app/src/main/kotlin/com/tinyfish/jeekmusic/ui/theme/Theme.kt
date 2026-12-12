@@ -3,6 +3,7 @@ package com.tinyfish.jeekmusic.ui.theme
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
@@ -10,6 +11,9 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.compositeOver
+import com.tinyfish.jeekmusic.data.settings.ThemeColor
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
@@ -127,9 +131,51 @@ private val Night = darkColorScheme(
     inversePrimary = Color(0xFF006F5D), surfaceTint = Color(0xFF67E3C0),
 )
 
+internal fun ThemeColor.accent(dark: Boolean): Color = when (this) {
+    ThemeColor.PINE -> if (dark) Night.primary else Day.primary
+    ThemeColor.OCEAN -> Color(if (dark) 0xFF90C8FF else 0xFF175EAB)
+    ThemeColor.IRIS -> Color(if (dark) 0xFFC8ADFF else 0xFF7044B3)
+    ThemeColor.ROSE -> Color(if (dark) 0xFFFFA9C1 else 0xFFA73360)
+    ThemeColor.AMBER -> Color(if (dark) 0xFFFFBF79 else 0xFF98500B)
+    ThemeColor.GRAPHITE -> Color(if (dark) 0xFFC1C9D3 else 0xFF445261)
+}
+
+// Tint neutral surfaces separately from the accent so pressed and selected states stay legible.
+internal fun themeScheme(color: ThemeColor, dark: Boolean): ColorScheme {
+    val base = if (dark) Night else Day
+    if (color == ThemeColor.PINE) return base
+    val accent = color.accent(dark)
+    fun tint(light: Long, night: Long, opacity: Float) =
+        accent.copy(alpha = opacity).compositeOver(Color(if (dark) night else light))
+    val surface = tint(0xFFFFFFFF, 0xFF101114, 0.026f)
+    val ink = tint(0xFF191A1D, 0xFFF6F6F7, 0.06f)
+    val container = tint(0xFFFFFFFF, 0xFF14151A, 0.19f)
+    val onContainer = tint(0xFF101116, 0xFFFFFFFF, 0.44f)
+    return base.copy(
+        primary = accent, onPrimary = if (dark) accent.copy(alpha = 0.12f).compositeOver(Color(0xFF0B0D11)) else Color.White,
+        primaryContainer = container, onPrimaryContainer = onContainer,
+        secondary = tint(0xFF46474D, 0xFFCCCCD0, 0.35f),
+        onSecondary = if (dark) surface else Color.White,
+        secondaryContainer = tint(0xFFF4F4F6, 0xFF28292F, 0.13f), onSecondaryContainer = ink,
+        background = surface, surface = surface, onBackground = ink, onSurface = ink,
+        surfaceVariant = tint(0xFFEAEAEC, 0xFF303136, 0.08f),
+        onSurfaceVariant = tint(0xFF54555B, 0xFFBFC0C6, 0.12f),
+        surfaceContainerLowest = if (dark) Color(0xFF0B0C0F) else Color.White,
+        surfaceContainerLow = tint(0xFFFCFCFC, 0xFF15161A, 0.04f),
+        surfaceContainer = tint(0xFFF9F9FA, 0xFF1B1C20, 0.06f),
+        surfaceContainerHigh = tint(0xFFF6F6F7, 0xFF222327, 0.085f),
+        surfaceContainerHighest = tint(0xFFF2F2F4, 0xFF2A2B30, 0.1f),
+        outline = tint(0xFF75767B, 0xFF97989D, 0.1f),
+        outlineVariant = tint(0xFFDDDEE1, 0xFF434449, 0.08f),
+        inverseSurface = ink, inverseOnSurface = surface, inversePrimary = color.accent(!dark),
+        surfaceTint = accent,
+    )
+}
+
 @Composable
 fun JeekTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
+    themeColor: ThemeColor = ThemeColor.PINE,
     content: @Composable () -> Unit,
 ) {
     val dark = when (themeMode) {
@@ -137,7 +183,7 @@ fun JeekTheme(
         ThemeMode.LIGHT -> false
         ThemeMode.DARK -> true
     }
-    val colorScheme = if (dark) Night else Day
+    val colorScheme = remember(themeColor, dark) { themeScheme(themeColor, dark) }
 
     // 系统栏图标颜色跟随 App 的主题，而不是系统的深浅色模式
     val view = LocalView.current

@@ -7,6 +7,8 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.tinyfish.jeekmusic.data.settings.Appearance
+import com.tinyfish.jeekmusic.data.settings.ThemeColor
 import com.tinyfish.jeekmusic.data.settings.ThemeMode
 import com.tinyfish.jeekmusic.ui.navigation.Tab
 import com.tinyfish.jeekmusic.ui.navigation.TabRoute
@@ -24,7 +26,7 @@ import javax.inject.Singleton
 data class Snapshot(
     val tabs: List<Tab> = emptyList(),
     val lastTabKey: String? = null,
-    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val appearance: Appearance = Appearance(),
     val nowPlayingTrackId: Long = -1,
     val nowPlayingTitle: String? = null,
     val nowPlayingArtist: String? = null,
@@ -42,6 +44,7 @@ class StartupSnapshot @Inject constructor(
         val TABS = stringPreferencesKey("tabs")
         val LAST_TAB = stringPreferencesKey("last_tab")
         val THEME = stringPreferencesKey("theme")
+        val THEME_COLOR = stringPreferencesKey("theme_color")
         val TRACK_ID = longPreferencesKey("now_playing_id")
         val TITLE = stringPreferencesKey("now_playing_title")
         val ARTIST = stringPreferencesKey("now_playing_artist")
@@ -73,7 +76,10 @@ class StartupSnapshot @Inject constructor(
         return Snapshot(
             tabs = p[Keys.TABS]?.lines()?.mapNotNull(::decodeTab).orEmpty(),
             lastTabKey = p[Keys.LAST_TAB],
-            themeMode = p[Keys.THEME]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.SYSTEM,
+            appearance = Appearance(
+                mode = p[Keys.THEME]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.SYSTEM,
+                color = ThemeColor.fromName(p[Keys.THEME_COLOR]),
+            ),
             nowPlayingTrackId = p[Keys.TRACK_ID] ?: -1,
             nowPlayingTitle = p[Keys.TITLE],
             nowPlayingArtist = p[Keys.ARTIST],
@@ -92,7 +98,10 @@ class StartupSnapshot @Inject constructor(
 
     suspend fun saveLastTab(key: String) = context.snapshotStore.edit { it[Keys.LAST_TAB] = key }
 
-    suspend fun saveTheme(mode: ThemeMode) = context.snapshotStore.edit { it[Keys.THEME] = mode.name }
+    suspend fun saveTheme(appearance: Appearance) = context.snapshotStore.edit {
+        it[Keys.THEME] = appearance.mode.name
+        it[Keys.THEME_COLOR] = appearance.color.name
+    }
 
     suspend fun saveNowPlaying(trackId: Long, title: String?, artist: String?) = context.snapshotStore.edit {
         it[Keys.TRACK_ID] = trackId

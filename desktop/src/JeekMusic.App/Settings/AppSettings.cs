@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 namespace JeekMusic.Settings;
 
 public enum ThemeMode { System, Light, Dark }
+public enum ThemeColor { Pine, Ocean, Iris, Rose, Amber, Graphite }
 
 /// <summary>在线歌词保存位置（同移动端 LY-11）。</summary>
 public enum LyricsSaveLocation { Sidecar, HiddenFolder, Embed, AppCache }
@@ -53,6 +54,7 @@ public sealed class AppSettings
 
     // ── 界面 ──
     public ThemeMode Theme { get; set; } = ThemeMode.System;
+    public ThemeColor ThemeColor { get; set; } = ThemeColor.Pine;
     /// <summary>界面语言：默认简体中文；auto（跟随系统）/ zh-Hans / en。</summary>
     public string Language { get; set; } = "zh-Hans";
     // Missing stays missing on save, so contextual defaults survive an unrelated settings change.

@@ -202,7 +202,7 @@
                         Classes="settings-card" CornerRadius="22" Padding="16,16,16,22" MaxWidth="440">
                     <StackPanel Spacing="14" HorizontalAlignment="Center">
                         <Border CornerRadius="16" ClipToBounds="True" Height="130" Margin="0,0,0,8">
-                            <ui:RecordSleeve Classes="standalone" IsHitTestVisible="False" />
+                            <ui:RecordSleeve Classes="standalone" Field="{DynamicResource SleeveField}" Label="{DynamicResource SleeveButton}" IsHitTestVisible="False" />
                         </Border>
                         <TextBlock Text="{ui:Tr &apos;欢迎使用 Jeek Music&apos;}" Classes="title" HorizontalAlignment="Center" />
                         <TextBlock Text="{ui:Tr &apos;添加存放音乐的文件夹，曲库就围绕这些文件夹组织。&apos;}" Classes="secondary"
@@ -218,7 +218,7 @@
                 <Grid IsVisible="{Binding IsSongs}" RowDefinitions="Auto,Auto,*">
                     <Border Grid.Row="0" Classes="sleeve" x:Name="LibraryHeader" CornerRadius="18" ClipToBounds="True" Margin="4,2,4,4">
                         <Panel>
-                            <ui:RecordSleeve IsHitTestVisible="False" />
+                            <ui:RecordSleeve Field="{DynamicResource SleeveField}" Label="{DynamicResource SleeveButton}" IsHitTestVisible="False" />
                             <Grid ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto" Margin="16,12" RowSpacing="10">
                                 <Border Grid.RowSpan="2" x:Name="HeaderCover" Width="88" Height="88" Margin="0,0,14,0" Classes.hidden="{Binding !IsAlbumView}"
                                         CornerRadius="10" ClipToBounds="True" Background="{DynamicResource SubtleBadgeBackgroundBrush}"
@@ -228,8 +228,8 @@
                                 </Border>
                                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
                                     <TextBlock Text="{Binding ContentTitle}" Foreground="White" FontSize="24" FontWeight="Bold" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding ContentTitle}" />
-                                    <TextBlock Text="{Binding AlbumInfo}" Foreground="#D0F7EB" FontSize="13" IsVisible="{Binding IsAlbumView}" TextTrimming="CharacterEllipsis" />
-                                    <TextBlock Text="{Binding ContentSubtitle}" Foreground="#C3E8DE" FontSize="12.5" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="{Binding AlbumInfo}" Foreground="#F2FFFFFF" FontSize="13" IsVisible="{Binding IsAlbumView}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="{Binding ContentSubtitle}" Foreground="#DBFFFFFF" FontSize="12.5" TextTrimming="CharacterEllipsis" />
                                 </StackPanel>
                                 <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Top">
                                     <Button x:Name="ArtistPinButton" Classes="icon" Content="{Binding ArtistPinIcon}" IsVisible="{Binding CanPinArtist}"

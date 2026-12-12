@@ -89,6 +89,7 @@ import androidx.compose.runtime.LaunchedEffect
 import com.tinyfish.jeekmusic.data.settings.LyricsSaveLocation
 import com.tinyfish.jeekmusic.data.settings.LowPowerMode
 import com.tinyfish.jeekmusic.data.settings.ThemeMode
+import com.tinyfish.jeekmusic.data.settings.ThemeColor
 import com.tinyfish.jeekmusic.ui.navigation.LocalNavigator
 import com.tinyfish.jeekmusic.ui.navigation.TopRoute
 import com.tinyfish.jeekmusic.ui.components.SubScreenHeader
@@ -178,6 +179,7 @@ class SettingsViewModel @Inject constructor(
     fun removeFolder(folder: LibraryFolderEntity) = viewModelScope.launch { library.removeFolder(folder) }
     fun rescan() = scanner.requestScan(full = false, recheckCue = true)
     fun rebuild() = scanner.requestScan(full = true)
+    fun setThemeColor(color: ThemeColor) = viewModelScope.launch { settingsRepository.setThemeColor(color) }
     fun setTheme(mode: ThemeMode) = viewModelScope.launch { settingsRepository.setThemeMode(mode) }
     fun setLowPower(mode: LowPowerMode) = viewModelScope.launch { settingsRepository.setLowPowerMode(mode) }
 
@@ -435,6 +437,9 @@ fun SettingsScreen(onBack: () -> Unit, viewModel: SettingsViewModel = hiltViewMo
                             modifier = Modifier.testTag("open_tab_manager"),
                         )
                     }
+                    item { SettingsSectionHeader(stringResource(R.string.theme_color)) }
+                    item { ThemeColorPicker(settings.themeColor, viewModel::setThemeColor) }
+                    item { SettingsSectionHeader(stringResource(R.string.theme_mode)) }
                     items(ThemeMode.entries) { mode ->
                         SettingRadio(
                             title = stringResource(when (mode) {

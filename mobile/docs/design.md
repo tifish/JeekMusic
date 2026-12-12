@@ -7,7 +7,7 @@
 | 领域 | 选型 | 说明 |
 |---|---|---|
 | 语言 | Kotlin 2.x | |
-| UI | Jetpack Compose + Material 3 | 与桌面端共用松绿、薄荷色和黑胶唱片图案，提供浅色与深色主题 |
+| UI | Jetpack Compose + Material 3 | 与桌面端共用六种主题色，默认松绿。显示模式和配色独立存储，启动快照一起恢复两项。深浅主题分别设置强调色，并为背景、操作栏和选中态调色 |
 | 导航 | **Navigation 3**（`NavDisplay` + 自管理的返回栈） | 每个标签页一个 `NavDisplay` 和独立的返回栈；`rememberViewModelStoreNavEntryDecorator` 让每个页面有自己的 ViewModel，见 §10 |
 | 播放 | **Media3**：ExoPlayer + `MediaLibraryService` | 后台播放、通知栏、媒体按键、音频焦点、系统恢复播放都由官方支持；支持浮点输出和音频 offload；以后加 Android Auto 时不用重构 |
 | 数据库 | Room | 曲库缓存、播放列表、标签栏、智能标签、歌词缓存 |

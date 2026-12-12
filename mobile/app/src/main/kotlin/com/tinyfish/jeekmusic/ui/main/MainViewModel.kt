@@ -27,7 +27,7 @@ import com.tinyfish.jeekmusic.data.scanner.LibraryObserver
 import com.tinyfish.jeekmusic.data.scanner.LibraryScanner
 import com.tinyfish.jeekmusic.data.scanner.ScanState
 import com.tinyfish.jeekmusic.data.settings.SettingsRepository
-import com.tinyfish.jeekmusic.data.settings.ThemeMode
+import com.tinyfish.jeekmusic.data.settings.Appearance
 import com.tinyfish.jeekmusic.data.tabs.TabRepository
 import com.tinyfish.jeekmusic.playback.PlayerConnection
 import com.tinyfish.jeekmusic.playback.QueueSource
@@ -116,8 +116,8 @@ class MainViewModel @Inject constructor(
     private val _ready = MutableStateFlow(false)
     val ready: StateFlow<Boolean> = _ready.asStateFlow()
 
-    private val _themeMode = MutableStateFlow(ThemeMode.SYSTEM)
-    val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
+    private val _appearance = MutableStateFlow(Appearance())
+    val appearance: StateFlow<Appearance> = _appearance.asStateFlow()
 
     private val _tabs = MutableStateFlow<List<Tab>>(emptyList())
     val tabs: StateFlow<List<Tab>> = _tabs.asStateFlow()
@@ -146,7 +146,13 @@ class MainViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             val saved = snapshot.read()
-            _themeMode.value = saved.themeMode
+            _appearance.value = saved.appearance
+            launch {
+                settingsRepository.settings.map { Appearance(it.themeMode, it.themeColor) }.distinctUntilChanged().collect {
+                    _appearance.value = it
+                    snapshot.saveTheme(it)
+                }
+            }
             if (saved.tabs.isNotEmpty()) _tabs.value = saved.tabs
             currentTabKey = saved.lastTabKey
             player.applySnapshot(saved)
@@ -158,12 +164,6 @@ class MainViewModel @Inject constructor(
                 _tabs.value = tabs
                 _ready.value = true
                 snapshot.saveTabs(tabs)
-            }
-        }
-        viewModelScope.launch {
-            settingsRepository.settings.map { it.themeMode }.distinctUntilChanged().collect {
-                _themeMode.value = it
-                snapshot.saveTheme(it)
             }
         }
     }

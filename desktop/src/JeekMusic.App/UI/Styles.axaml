@@ -575,11 +575,11 @@
         <Setter Property="Background" Value="#45FFFFFF" />
     </Style>
     <Style Selector="Border.sleeve Button.pill-accent /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="#86F4CE" />
-        <Setter Property="Foreground" Value="#073B31" />
+        <Setter Property="Background" Value="{DynamicResource SleeveButton}" />
+        <Setter Property="Foreground" Value="{DynamicResource SleeveInk}" />
     </Style>
     <Style Selector="Border.sleeve Button.pill-accent:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="#B2FFE3" />
+        <Setter Property="Background" Value="{DynamicResource SleeveButtonHover}" />
     </Style>
     <Style Selector="Border.sleeve Button:pressed /template/ ContentPresenter#PART_ContentPresenter">
         <Setter Property="Opacity" Value="0.75" />

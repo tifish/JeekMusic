@@ -186,11 +186,20 @@ def main():
                         print(result.stdout,flush=True);assert ('OK (1 test)' if a.case else 'OK (') in result.stdout and 'FAILURES!!!' not in result.stdout
                     finally:device('reverse','--remove',f'tcp:{port}',capture_output=True)
                 # Administrative recovery uses the same private store and never a remote endpoint.
-                backups=call(c,'lan_file_backups',action='list')['backups'];assert backups
+                def backup(**args):
+                    # FileBackups returns this exact error before dispatch if a refresh owns the gate.
+                    deadline=time.monotonic()+5
+                    while True:
+                        result=c.call('lan_file_backups',args)
+                        if not result.get('isError'):return result['structuredContent']
+                        assert result.get('content')==[dict(type='text',text='File work busy; retry later')],result
+                        assert time.monotonic()<deadline,result
+                        time.sleep(.1)
+                backups=backup(action='list')['backups'];assert backups
                 call(c,'lan_sync_control',action='stop')
                 row=next(r for r in backups if r['path']=='Fresh/A.wav')
-                assert call(c,'lan_file_backups',action='restore',receipt=row['receipt'])['restored'];assert (music/'Fresh/A.wav').read_bytes()==content
-                assert call(c,'lan_file_backups',action='purge',receipt=row['receipt'])['purged']
+                assert backup(action='restore',receipt=row['receipt'])['restored'];assert (music/'Fresh/A.wav').read_bytes()==content
+                assert backup(action='purge',receipt=row['receipt'])['purged']
                 assert call(c,'lan_sync_status')['fileSync']['hashBytes']==0
                 print('PASS local administrator metadata-verified backup restore/cleanup; baselines unchanged; all-operation hashBytes=0',flush=True)
             finally:

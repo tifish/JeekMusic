@@ -796,8 +796,12 @@ public sealed class SmartTagTests
             Press(Find<ToggleButton>(panel, "QuickMOODNON_SPORT"), Key.Down);
             var voice = Find<ToggleButton>(panel, "QuickVOICEINSTRUMENTAL"); Assert.True(voice.IsFocused);
             h.App.Db.Exec("CREATE TRIGGER fail_quick BEFORE INSERT ON tag_override BEGIN SELECT RAISE(ABORT, 'simulated quick save failure'); END");
-            Press(voice, Key.Enter);
-            Assert.False(panel.IsEnabled); // All twelve options blocked while the transaction is pending.
+            // Keep the worker's transaction pending even if the simulated failure is immediate.
+            lock (h.App.Db.Gate)
+            {
+                Press(voice, Key.Enter);
+                Assert.False(panel.IsEnabled); // All twelve options blocked while the transaction is pending.
+            }
             await Until(() => panel.IsEnabled);
             Assert.True(menu.IsOpen); Assert.True(Find<TextBlock>(panel, "QuickTagError").IsVisible);
             Assert.Empty(h.App.Db.TagOverrides()); Assert.All(h.Tracks, t => Assert.Empty(h.App.Db.TagReviews(t.TrackKey)));

@@ -103,6 +103,7 @@ def main():
     global BUILD_ONLY
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--published-exe", type=Path, help="Reuse an existing NativeAOT EXE (CI)")
+    parser.add_argument("--appearance", action="store_true", help="Exercise theme changes and restore defaults in temporary client data")
     parser.add_argument("--startup-only", action="store_true", help="Explicit alias for the default EXE/MCP startup checks")
     parser.add_argument("--build-only", action="store_true", help="Build/static checks only; never launch any client")
     parser.add_argument("--audio", action="store_true", help="Opt into real shared WASAPI tests (not for concurrent gaming)")
@@ -112,12 +113,16 @@ def main():
         parser.error("--exclusive requires --audio")
     if (args.startup_only or args.build_only) and args.audio:
         parser.error("--audio cannot be combined with --startup-only or --build-only")
+    if args.appearance and args.build_only:
+        parser.error("--appearance requires a real client")
     BUILD_ONLY = args.build_only
     MCP_OPTIONS.clear()
     if args.audio:
         MCP_OPTIONS.append("--audio")
     else:
         MCP_OPTIONS.append("--startup-only")
+    if args.appearance:
+        MCP_OPTIONS.append("--appearance")
     if args.exclusive:
         MCP_OPTIONS.append("--exclusive")
     LOGS.mkdir(parents=True)

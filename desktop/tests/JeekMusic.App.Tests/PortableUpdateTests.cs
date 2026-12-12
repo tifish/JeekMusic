@@ -29,24 +29,29 @@ public sealed class PortableUpdateTests
     [Fact]
     public async Task ManifestClientRacesSourcesAndPrefersNewerVersionWithinGraceWindow()
     {
-        var handler = new StubHandler(async (req, ct) =>
+        // Complete GitHub only after the synchronous CNB result has entered the grace
+        // window. Two competing timers can fire out of order on a busy CI runner.
+        var github = new TaskCompletionSource<HttpResponseMessage>();
+        var handler = new StubHandler((req, ct) =>
         {
             if (req.RequestUri!.Host == "cnb.cool")
             {
-                return JsonOk("""{"version":305,"displayVersion":"v305","tag":"latest","file":"JeekMusic-desktop-win-x64.zip","size":123,"sha256":"sha256:aaaa","notes":"CNB old"}""");
+                return Task.FromResult(JsonOk("""{"version":305,"displayVersion":"v305","tag":"latest","file":"JeekMusic-desktop-win-x64.zip","size":123,"sha256":"sha256:aaaa","notes":"CNB old"}"""));
             }
 
-            await Task.Delay(30, ct);
-            return JsonOk("""{"version":306,"displayVersion":"v306","tag":"latest","file":"JeekMusic-desktop-win-x64.zip","size":456,"sha256":"bbbb","notes":"GitHub fresh"}""");
+            return github.Task.WaitAsync(ct);
         });
 
-        var (manifest, source) = await ManifestClient.FetchLatestAsync(
+        var fetch = ManifestClient.FetchLatestAsync(
             TestSources,
             () => new HttpClient(handler, disposeHandler: false),
             "Test/1",
             TimeSpan.FromSeconds(5),
             TimeSpan.FromMilliseconds(300));
 
+        Assert.False(fetch.IsCompleted);
+        github.SetResult(JsonOk("""{"version":306,"displayVersion":"v306","tag":"latest","file":"JeekMusic-desktop-win-x64.zip","size":456,"sha256":"bbbb","notes":"GitHub fresh"}"""));
+        var (manifest, source) = await fetch;
         Assert.Equal("GitHub", source.Name);
         Assert.Equal(306, manifest.Version);
         Assert.Equal("v306", manifest.DisplayVersion);

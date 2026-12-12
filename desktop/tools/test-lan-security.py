@@ -7,9 +7,9 @@ from urllib.parse import urlsplit
 from mcp_client import McpClient
 
 
-def call(c, name, **args):
-    r = c.call(name, args)
-    assert not r.get("isError"), (name, r)
+def call(c, tool, **args):
+    r = c.call(tool, args)
+    assert not r.get("isError"), (tool, r)
     return r["structuredContent"]
 
 
@@ -67,7 +67,13 @@ def main():
             pid=d["processId"]
             try:
                 call(c,"lan_sync_control",action="start",port=0)
-                port=call(c,"lan_sync_status")["port"]
+                status=call(c,"lan_sync_status")
+                port=status["port"]
+                budgets=status["budgets"]
+                assert budgets["handshakeSeconds"] == budgets["authenticationSeconds"] == 15
+                assert budgets["unauthenticated"] == 2 * budgets["unauthenticatedPerSource"] == 16
+                assert budgets["authenticated"] == 2 * budgets["authenticatedPerSource"] == 32
+                assert budgets["largeFrames"] == 4
                 def pair(permissions=None, device=None):
                     args=dict(action="invite",host="127.0.0.1")
                     if permissions is not None: assert c.call("lan_sync_control",dict(args,permissions=permissions)).get("isError")
@@ -98,23 +104,25 @@ def main():
                 print("PASS real TLS pre-auth size/depth/duplicate/type/invalid UTF-8/truncated frames and recovery",flush=True)
                 slow=[]
                 for source in ("127.0.0.3","127.0.0.4"):
-                    for i in range(4):slow.append(socket.create_connection(("127.0.0.1",port),source_address=(source,0),timeout=8))
-                wait(lambda:call(c,"lan_sync_status")["unauthenticatedConnections"]==8)
+                    for i in range(budgets["unauthenticatedPerSource"]):slow.append(socket.create_connection(("127.0.0.1",port),source_address=(source,0),timeout=8))
+                wait(lambda:call(c,"lan_sync_status")["unauthenticatedConnections"]==budgets["unauthenticated"])
                 assert "roots" in good.request("roots"), "Unauthenticated saturation starved an authenticated peer"
-                wait(lambda:call(c,"lan_sync_status")["unauthenticatedConnections"]==0,8)
+                wait(lambda:call(c,"lan_sync_status")["unauthenticatedConnections"]==0,budgets["handshakeSeconds"]+3)
+                assert "roots" in good.request("roots")
                 for s in slow:s.close()
                 slow=Wire(peer,source="127.0.0.5",auth=False);slow.s.sendall(struct.pack(">i",300)+b'{')
                 started=time.monotonic()
                 time.sleep(2);slow.s.sendall(b' ');time.sleep(2)
                 try:slow.s.sendall(b' ')
                 except OSError:pass
-                wait(lambda:call(c,"lan_sync_status")["unauthenticatedConnections"]==0,4)
-                assert time.monotonic()-started < 8;slow.close()
+                wait(lambda:call(c,"lan_sync_status")["unauthenticatedConnections"]==0,budgets["authenticationSeconds"]-1)
+                assert time.monotonic()-started < budgets["authenticationSeconds"]+3;slow.close()
                 assert "roots" in good.request("roots")
-                print("PASS eight stalled handshakes, existing-peer availability, absolute auth trickle deadline and recovery",flush=True)
-                # Two slow large uploads exhaust only the two large-frame permits.
+                print("PASS sixteen stalled handshakes, existing-peer availability, absolute auth trickle deadline and recovery",flush=True)
+                # Occupy every large-frame permit before testing overflow.
                 large=[]
-                for source in ("127.0.0.6","127.0.0.7"):
+                for i in range(budgets["largeFrames"]):
+                    source=f"127.0.0.{20+i}"
                     x,_=pair(dict(readMusic=True,writeSync=True,manageLearning=False,downloadLearning=False))
                     t=Wire(x,source=source);t.send(dict(op="request",kind="state",length=100_000));assert t.receive()["ready"]
                     t.s.sendall(struct.pack(">i",100_000)+b'{');large.append(t)
@@ -125,9 +133,11 @@ def main():
                 wait(lambda:call(c,"lan_sync_status")["activeConnections"]==1)
                 print("PASS bounded large-frame saturation keeps small operations available and releases on disconnect",flush=True)
                 extra=[]; identities=[]
-                for i in range(8): identities.append(pair()[0])
-                for i in range(15): extra.append(Wire(identities[i//2],source="127.0.0.9" if i<7 else "127.0.0.10"))
-                assert call(c,"lan_sync_status")["activeConnections"]==16
+                # Use a distinct overflow device so it cannot replace an idle session of its own.
+                capacity=budgets["authenticated"]
+                for i in range(capacity//2+1): identities.append(pair()[0])
+                for i in range(capacity-1): extra.append(Wire(identities[i//2],source="127.0.0.9" if i<capacity//2-1 else "127.0.0.10"))
+                assert call(c,"lan_sync_status")["activeConnections"]==capacity
                 overflow=Wire(identities[-1],source="127.0.0.11",auth=False)
                 overflow.send(dict(op="auth",protocol=4,deviceId=identities[-1]["deviceId"],token=identities[-1]["token"]))
                 assert overflow.receive()["code"]=="busy";overflow.close()

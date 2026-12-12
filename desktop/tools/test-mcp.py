@@ -105,6 +105,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, default=DEFAULT_EXE)
     parser.add_argument("--sdk", action="store_true")
+    parser.add_argument("--appearance", action="store_true", help="Exercise theme changes and restore defaults in temporary client data")
     parser.add_argument("--startup-only", action="store_true", help="Explicit alias for the default startup/diagnostics checks; still launches a client")
     parser.add_argument("--audio", action="store_true", help="Opt into real shared WASAPI playback/device tests (silent audio still opens an endpoint)")
     parser.add_argument("--exclusive", action="store_true", help="With --audio, opt into exclusive endpoint tests that can silence other apps")
@@ -150,12 +151,13 @@ def main():
                     assert typography["boldFamilies"] == ["Microsoft YaHei"], typography
                 print("Typography: " + json.dumps(typography, ensure_ascii=True), flush=True)
                 assert call(first, "get_status")["trackCount"] == 0
-                appearance = call(first, "get_appearance")
-                assert appearance["mode"] == "system" and appearance["color"] == "pine"
-                assert len(appearance["palettes"]) == 6
-                assert call(first, "set_appearance", mode="dark")["color"] == "pine"
-                assert call(first, "set_appearance", color="ocean")["mode"] == "dark"
-                assert call(first, "set_appearance", mode="system", color="pine") == appearance
+                if args.appearance:
+                    appearance = call(first, "get_appearance")
+                    assert appearance["mode"] == "system" and appearance["color"] == "pine"
+                    assert len(appearance["palettes"]) == 6
+                    assert call(first, "set_appearance", mode="dark")["color"] == "pine"
+                    assert call(first, "set_appearance", color="ocean")["mode"] == "dark"
+                    assert call(first, "set_appearance", mode="system", color="pine") == appearance
                 catalog = first.request("tools/list")
                 validate_catalog(catalog["tools"])
                 schema = next(t for t in catalog["tools"] if t["name"] == "get_diagnostics")["inputSchema"]

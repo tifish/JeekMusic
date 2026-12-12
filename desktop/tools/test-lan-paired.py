@@ -48,7 +48,20 @@ def main():
                         assert w.request('roots')['roots'] # Rejected old command did not invalidate a valid session.
                         state=dict(format=2,device=dict(id=peer['deviceId'],name='Fixture'),written_at=0,playlists=[],deleted_playlists=[])
                         response=w.request('state',state=state,includeFeatures=False)
-                        assert 'state' in response,response
+                        # Mesh explicitly rejects format-2 writes. Reconnect and exercise both directions.
+                        assert response.get('code')=='upgrade_required',response
+                        w.close(); w=Wire(peer)
+                        name=f'Paired playlist {index}'
+                        call(c,'edit_playlist',action='create',name=name)
+                        snapshot=w.request('mesh_pull',meshSyncProtocol=1,afterSeq=0)
+                        assert snapshot['meshSyncProtocol']==1 and isinstance(snapshot['rows'],list)
+                        assert snapshot['next']<=snapshot['head']
+                        playlist=next(row['mutation'] for row in snapshot['rows']
+                                      if row['mutation']['key'].startswith('playlist:') and json.loads(row['mutation']['payload'])['name']==name)
+                        # Replaying the same version is accepted without applying a duplicate.
+                        pushed=w.request('mesh_push',meshSyncProtocol=1,mutations=[playlist])
+                        assert pushed['accepted']==1 and pushed['applied']==0
+                        assert pushed['deviceId']==snapshot['deviceId'] and pushed['head']>=snapshot['head']
                         page=dict(protocol=3,generation=hashlib.sha256(b'personal-label-learning-v3\n').hexdigest(),resetBoundary=[],events=[],nextCursor=0,hasMore=False)
                         time.sleep(.55)
                         reply=w.request('preference_delta',protocol=3,sender=peer['deviceId'],page=page,after=0)

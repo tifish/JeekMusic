@@ -850,7 +850,7 @@ Android 语言结果显示与后台交换：新版本后台同步在文件检查
 - `{"action":"set","folderId":1,"imagePath":"D:/Pictures/cover.jpg"}` 导入本地 JPEG、PNG 或 WebP，最大 20 MiB。只保留缩略图，源图移动后仍可使用。仅 set 操作接受且必须指定 `trackId` 或 `imagePath` 之一。
 - `{"action":"reset","folderId":1}` 清除根目录手动选择，恢复自动。
 
-结果包括 `mode`（`auto`、`track`、`image`）、`automatic`、指定的 `selectedTrackId`、实际使用的 `effectiveTrackId` 和 `hasCover`。没有对应歌曲时 ID 为空。自动模式优先使用当前目录的歌曲，再按子目录顺序查找，同专辑共用封面。指定的歌曲不可用时保留选择并暂用自动封面，无图时显示图标。偏好按卷和目录保存在本机，不同步、不下载、不修改歌曲文件。
+结果包括 `mode`（`auto`、`track`、`image`）、`automatic`、指定的 `selectedTrackId`、实际使用的 `effectiveTrackId` 和 `hasCover`。没有对应歌曲时 ID 为空。自动模式优先使用当前目录的歌曲，再按子目录顺序查找，同专辑共用封面。指定的歌曲不可用时保留选择并暂用自动封面，无图时（包括空目录）返回 `hasCover: false`，文件夹树和列表页头显示与歌曲相同的默认唱片封面，颜色由文件夹名决定。偏好按卷和目录保存在本机，不同步、不下载、不修改歌曲文件。
 
 ## 艺术家封面
 

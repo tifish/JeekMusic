@@ -52,6 +52,28 @@ public sealed class ArtistListTests
     });
 
     [Fact]
+    public Task FolderTreeAndHeaderShowSongSleevesOnlyWhileArtworkIsMissing() => Run(() =>
+    {
+        using var h = new Harness(["Amber"]);
+        var vm = h.Window.ViewModel;
+        vm.Navigate(new NavTarget.Folder(h.FolderId, "")); h.Pump();
+        var nav = Assert.Single(vm.Nav.Single(n => n.Kind == NavKind.Folders).Children);
+        var treeImage = Assert.Single(h.Window.GetVisualDescendants().OfType<Image>(),
+            i => i.Name == "FolderNavImage" && i.DataContext == nav);
+        var headerImage = h.Window.FindControl<Image>("FolderHeaderImage")!;
+        foreach (var image in new[] { treeImage, headerImage })
+        {
+            var sleeve = Assert.Single(image.GetVisualParent()!.GetVisualChildren().OfType<RecordSleeve>());
+            Assert.Equal(nav.Folder!.Name, sleeve.TrackTitle);
+            Assert.True(sleeve.IsEffectivelyVisible);
+            image.Source = new Avalonia.Media.DrawingImage(); h.Pump();
+            Assert.False(sleeve.IsEffectivelyVisible);
+            image.Source = null; h.Pump();
+            Assert.True(sleeve.IsEffectivelyVisible);
+        }
+    });
+
+    [Fact]
     public Task ArtistCoverPrefersChosenSongAndFallsBackWhenItLeavesTheArtist() => Run(() =>
     {
         using var h = new Harness(["Amber", "Amber", "Beryl"]);

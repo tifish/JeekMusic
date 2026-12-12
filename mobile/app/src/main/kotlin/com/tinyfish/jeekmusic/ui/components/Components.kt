@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.tinyfish.jeekmusic.R
+import com.tinyfish.jeekmusic.ui.theme.activeSurface
 import com.tinyfish.jeekmusic.data.db.TrackEntity
 import com.tinyfish.jeekmusic.playback.MediaItemMapper
 
@@ -271,7 +272,7 @@ fun SubScreenHeader(title: String, onBack: () -> Unit, modifier: Modifier = Modi
 fun SectionHeader(text: String, modifier: Modifier = Modifier) {
     Text(
         text,
-        modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 16.dp, vertical = 8.dp),
+        modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
         style = MaterialTheme.typography.labelLarge,
         color = MaterialTheme.colorScheme.primary,
     )
@@ -447,7 +448,7 @@ private const val FOLLOW_PAUSE_MS = 3_000L
 
 /** 正在播放的那一行的底色。 */
 @Composable
-fun currentRowColor(): Color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+fun currentRowColor(): Color = MaterialTheme.colorScheme.activeSurface
 
 /** 盖在正在播放的歌的封面上：半透明遮罩加一个"正在播放"图标。 */
 @Composable

@@ -45,7 +45,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
@@ -67,6 +66,8 @@ import com.tinyfish.jeekmusic.ui.components.LyricsSearchDialog
 import com.tinyfish.jeekmusic.ui.components.ToggleIconButton
 import com.tinyfish.jeekmusic.ui.components.formatDuration
 import com.tinyfish.jeekmusic.ui.navigation.LocalNavigator
+import com.tinyfish.jeekmusic.ui.theme.MusicBackground
+import com.tinyfish.jeekmusic.ui.theme.musicBackground
 import kotlinx.coroutines.launch
 
 /**
@@ -103,20 +104,12 @@ fun NowPlayingScreen(viewModel: PlayerViewModel, onCollapse: () -> Unit) {
     var manualLyrics by remember(nowPlaying?.trackId) { mutableStateOf<Boolean?>(null) }
     val showLyrics = manualLyrics ?: (loaded != null)
 
-    val backdrop = Brush.verticalGradient(
-        colors = listOf(
-            MaterialTheme.colorScheme.primaryContainer,
-            MaterialTheme.colorScheme.surfaceContainerLow,
-            MaterialTheme.colorScheme.surface,
-        ),
-    )
-
     var dragAccumulated by remember { mutableFloatStateOf(0f) }
 
     Column(
         Modifier
             .fillMaxSize()
-            .background(backdrop)
+            .musicBackground(MusicBackground.NowPlaying)
             .systemBarsPadding()
             .testTag("now_playing"),
     ) {

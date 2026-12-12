@@ -2,7 +2,6 @@ package com.tinyfish.jeekmusic.ui.settings
 
 import com.tinyfish.jeekmusic.ui.components.libraryPathLabel
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -299,7 +298,7 @@ fun SettingsScreen(onBack: () -> Unit, viewModel: SettingsViewModel = hiltViewMo
     }
     val paired = peers.isNotEmpty()
 
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).systemBarsPadding().testTag("settings")) {
+    Column(Modifier.fillMaxSize().systemBarsPadding().testTag("settings")) {
         SubScreenHeader(title = stringResource(page?.title ?: R.string.settings_title), onBack = goBack)
         // Each page owns a saved scroll position, including when another top-level editor is opened.
         pageStates.SaveableStateProvider(page?.name ?: "home") {

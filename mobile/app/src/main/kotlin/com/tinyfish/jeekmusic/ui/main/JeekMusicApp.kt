@@ -142,6 +142,9 @@ import com.tinyfish.jeekmusic.ui.settings.SettingsScreen
 import com.tinyfish.jeekmusic.ui.settings.SyncConflictSummary
 import com.tinyfish.jeekmusic.ui.settings.TabManagerScreen
 import com.tinyfish.jeekmusic.ui.theme.JeekTheme
+import com.tinyfish.jeekmusic.ui.theme.MusicBackground
+import com.tinyfish.jeekmusic.ui.theme.activeSurface
+import com.tinyfish.jeekmusic.ui.theme.musicBackground
 import kotlinx.coroutines.launch
 
 @Composable
@@ -173,7 +176,12 @@ fun JeekMusicApp(viewModel: MainViewModel) {
             dismissButton = { androidx.compose.material3.TextButton(onClick = viewModel.sync::dismissRestore) { androidx.compose.material3.Text(stringResource(android.R.string.cancel)) } },
         )
         CompositionLocalProvider(LocalNavigator provides viewModel, LocalSnackbar provides snackbar, LocalPlaybackStatus provides playbackStatus) {
-            Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
+            Surface(
+                modifier = Modifier.fillMaxSize().semantics { testTagsAsResourceId = true },
+                color = Color.Transparent,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            ) {
+                Spacer(Modifier.fillMaxSize().musicBackground(MusicBackground.Library))
                 UpdatePrompt()
                 TrackMenuHost {
                     val back: () -> Unit = viewModel::backTop
@@ -248,6 +256,8 @@ private fun MainScreen(viewModel: MainViewModel) {
 
     Box(Modifier.fillMaxSize()) {
         Scaffold(
+            containerColor = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onSurface,
             topBar = {
                 MainTopBar(
                     filter = { TagFilterButton(viewModel) },
@@ -299,7 +309,7 @@ private fun MainScreen(viewModel: MainViewModel) {
                     edgePadding = 0.dp,
                     // 默认三个标签平分手机宽度。固定更多艺术家后仍可横向滚动。
                     minTabWidth = (LocalWindowInfo.current.containerDpSize.width / shown.size.coerceAtLeast(3)).coerceIn(90.dp, 160.dp),
-                    containerColor = MaterialTheme.colorScheme.surface,
+                    containerColor = Color.Transparent,
                     divider = {},
                 ) {
                     shown.forEachIndexed { index, tab ->
@@ -440,7 +450,7 @@ private fun TopBarAction(
                 .clip(CircleShape)
                 .clickable(role = Role.Button, onClick = onClick)
                 .padding(4.dp)
-                .background(if (active) colors.primary.copy(alpha = 0.12f) else Color.Transparent, CircleShape)
+                .background(if (active) colors.activeSurface else Color.Transparent, CircleShape)
                 .padding(horizontal = (buttonSize - 32.dp) / 2),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
@@ -456,7 +466,7 @@ private fun MainTopBar(
     timer: @Composable () -> Unit,
     buttons: @Composable (buttonSize: Dp, collapsed: Boolean) -> Unit,
 ) {
-    Surface(color = MaterialTheme.colorScheme.surface) {
+    Surface(color = Color.Transparent) {
         SubcomposeLayout(
             Modifier
                 .windowInsetsPadding(TopAppBarDefaults.windowInsets)

@@ -23,6 +23,19 @@ class ThemeColorTest {
         }
         for (dark in listOf(true, false)) for (color in ThemeColor.entries) {
             val s = themeScheme(color, dark)
+            for (background in MusicBackground.entries) {
+                val stops = s.backgroundStops(background)
+                assertTrue(stops.distinct().size > 1)
+                for (stop in stops) {
+                    assertEquals(1f, stop.alpha, 0f)
+                    for (text in listOf(s.onSurface, s.onSurfaceVariant)) {
+                        assertTrue("$color dark=$dark: $text on $background $stop", contrast(text, stop) >= 4.5f)
+                    }
+                }
+            }
+            for (text in listOf(s.primary, s.onSurfaceVariant)) {
+                assertTrue("$color dark=$dark: $text on current row", contrast(text, s.activeSurface) >= 4.5f)
+            }
             val active = s.primary.copy(alpha = 0.12f).compositeOver(s.surface)
             for ((text, background) in listOf(s.primary to active, s.onPrimary to s.primary,
                 s.onPrimaryContainer to s.primaryContainer, s.onSurfaceVariant to s.surfaceContainerHigh)) {

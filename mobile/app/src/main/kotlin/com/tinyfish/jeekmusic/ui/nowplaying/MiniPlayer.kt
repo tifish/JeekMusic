@@ -32,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
@@ -44,6 +45,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tinyfish.jeekmusic.R
 import com.tinyfish.jeekmusic.ui.components.Artwork
 import com.tinyfish.jeekmusic.ui.components.formatDuration
+import com.tinyfish.jeekmusic.ui.theme.MusicBackground
+import com.tinyfish.jeekmusic.ui.theme.musicBackground
 
 /**
  * 底部悬浮迷你播放条（需求 T-7）：封面、标题、艺术家、上一首 / 播放暂停 / 下一首，点击展开播放页。
@@ -72,14 +75,14 @@ fun MiniPlayer(viewModel: PlayerViewModel, onExpand: () -> Unit) {
     ) {
         Surface(
             shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            color = Color.Transparent,
             contentColor = MaterialTheme.colorScheme.onSurface,
             shadowElevation = 1.dp,
             modifier = Modifier.fillMaxWidth().testTag("mini_player"),
         ) {
             // 整个播放条都能左右拖动，按拖动距离相对调整进度（拖满一个屏宽 = 整首歌）；点击仍然打开播放页
             Column(
-                Modifier.pointerInput(duration) {
+                Modifier.musicBackground(MusicBackground.MiniPlayer).pointerInput(duration) {
                     if (duration <= 0) return@pointerInput
                     detectHorizontalDragGestures(
                         onDragStart = { seek.dragging = currentProgress },

@@ -27,17 +27,47 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: write
+  contents: read
+
+defaults:
+  run:
+    working-directory: mobile
 
 jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: true
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Lint and unit tests
+        run: ./gradlew :jeektools-update:lintDebug :jeektools-update:testDebugUnitTest :app:lintDebug :app:testDebugUnitTest
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: reports
+          path: mobile/app/build/reports/
+          if-no-files-found: ignore
+
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
       PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
-    defaults:
-      run:
-        working-directory: mobile
+    outputs:
+      publish: ${{ steps.package.outputs.publish }}
+      last: ${{ steps.package.outputs.last }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -77,27 +107,59 @@ jobs:
           echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
           echo "JEEK_STOREFILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
 
-      - name: Lint, unit tests, release build
+      - name: Build release APK
         env:
           JEEK_STOREPASSWORD: ${{ secrets.STORE_PASSWORD }}
           JEEK_KEYALIAS: ${{ secrets.KEY_ALIAS }}
           JEEK_KEYPASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew :jeektools-update:lintDebug :jeektools-update:testDebugUnitTest :app:lintDebug :app:testDebugUnitTest :app:assembleRelease
+        run: ./gradlew :app:assembleRelease
 
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: reports
+          name: release-reports
           path: mobile/app/build/reports/
           if-no-files-found: ignore
 
-      - name: Prepare release
+      - name: Stage signed APK
+        id: package
         if: env.PUBLISH == 'true'
         run: |
-          count=$(git rev-list --count HEAD)
-          echo "VERSION=$count" >> "$GITHUB_ENV"
-          echo "DISPLAY_VERSION=v$count" >> "$GITHUB_ENV"
           cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/JeekMusic-android.apk"
+          echo "last=${LAST_RELEASE_COMMIT:-}" >> "$GITHUB_OUTPUT"
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        if: env.PUBLISH == 'true'
+        with:
+          name: JeekMusic-android
+          path: JeekMusic-android.apk
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+
+  release:
+    needs: [verify, build]
+    if: needs.build.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: true
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: JeekMusic-android
+
+      - name: Prepare release
+        env:
+          LAST_RELEASE_COMMIT: ${{ needs.build.outputs.last }}
+        run: |
+          count=$(git rev-list --count HEAD)
           # 更新说明：上一个版本之后改动了 mobile/ 的提交标题
           last="${LAST_RELEASE_COMMIT:-}"
           if [ -z "$last" ] || ! git cat-file -e "${last}^{commit}" 2>/dev/null; then
@@ -115,7 +177,6 @@ jobs:
             --output "$GITHUB_WORKSPACE/android-latest.json"
 
       - uses: softprops/action-gh-release@v3
-        if: env.PUBLISH == 'true'
         with:
           tag_name: latest
           name: Jeek Music 最新版
@@ -133,7 +194,6 @@ jobs:
           make_latest: false
 
       - name: Sync release to CNB
-        if: env.PUBLISH == 'true'
         continue-on-error: true
         working-directory: ${{ github.workspace }}
         env:

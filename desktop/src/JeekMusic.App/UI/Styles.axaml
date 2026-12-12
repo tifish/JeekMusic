@@ -53,6 +53,7 @@
         </ResourceDictionary.ThemeDictionaries>
         <SolidColorBrush x:Key="ArtistAccentBrush" Color="{DynamicResource SystemAccentColor}" />
         <SolidColorBrush x:Key="ArtistAccentSubtleBrush" Color="{DynamicResource SystemAccentColor}" Opacity="0.14" />
+        <SolidColorBrush x:Key="SongSelectionBrush" Color="{DynamicResource SystemAccentColor}" Opacity="0.42" />
       </ResourceDictionary>
     </Styles.Resources>
 
@@ -196,6 +197,17 @@
     <Style Selector="ToggleButton.icon:checked /template/ ContentPresenter#PART_ContentPresenter">
         <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
         <Setter Property="Foreground" Value="{DynamicResource OnAccentBrush}" />
+    </Style>
+
+    <Style Selector="MenuItem#QuickTagPanel ToggleButton:checked /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource OnAccentBrush}" />
+    </Style>
+    <Style Selector="MenuItem#QuickTagPanel ToggleButton:checked:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource AccentHoverBrush}" />
+    </Style>
+    <Style Selector="MenuItem#QuickTagPanel ToggleButton:checked:pressed /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource AccentPressedBrush}" />
     </Style>
 
     <!-- 胶囊操作按钮（播放全部 / 随机播放 / 筛选） -->
@@ -472,8 +484,11 @@
         <Setter Property="Fill" Value="{DynamicResource RowHoverBrush}" />
         <Setter Property="Opacity" Value="1" />
     </Style>
-    <!-- Paint the existing full-row layer, not the title cell. Selection retains its
-         theme fill/opacity; the current-track outline also survives horizontal scroll. -->
+    <!-- Tint only the fill so Fluent keeps its hover/focus opacity and the
+         current-track outline remains visible across the entire selection. -->
+    <Style Selector="DataGrid#Table DataGridRow:selected /template/ Rectangle#BackgroundRectangle">
+        <Setter Property="Fill" Value="{DynamicResource SongSelectionBrush}" />
+    </Style>
     <Style Selector="DataGrid#Table DataGridRow.current /template/ Rectangle#BackgroundRectangle">
         <Setter Property="Stroke" Value="{DynamicResource CurrentTrackBorderBrush}" />
         <Setter Property="StrokeThickness" Value="1" />

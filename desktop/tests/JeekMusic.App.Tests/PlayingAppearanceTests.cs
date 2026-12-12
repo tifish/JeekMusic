@@ -1,13 +1,17 @@
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Presenters;
+using ToggleButton = Avalonia.Controls.Primitives.ToggleButton;
 using Rectangle = Avalonia.Controls.Shapes.Rectangle;
 using Avalonia.Headless;
 using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Styling;
+using Avalonia.Themes.Fluent;
 using Avalonia.VisualTree;
+using JeekMusic.Settings;
 using JeekMusic.UI;
 using JeekMusic.UI.ViewModels;
 
@@ -17,6 +21,77 @@ namespace JeekMusic.App.Tests;
 public sealed class PlayingAppearanceTests
 {
     const string LongTitle = "远方的灯火 — 夜航与归途（管弦乐现场录音 / The Long Journey Home, Live）";
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SongSelectionAndQuickTagTextRemainReadableAcrossPalettes(bool dark)
+    {
+        using var session = HeadlessUnitTestSession.StartNew(typeof(LayoutRenderingApplication));
+        await session.Dispatch(() =>
+        {
+            var app = Application.Current!;
+            app.RequestedThemeVariant = dark ? ThemeVariant.Dark : ThemeVariant.Light;
+            var fluent = app.Styles.OfType<FluentTheme>().Single();
+            fluent.Palettes[ThemeVariant.Light] = new ColorPaletteResources();
+            fluent.Palettes[ThemeVariant.Dark] = new ColorPaletteResources();
+            using var h = new PlayingVisibilityTests.Harness();
+            h.Table.SelectedItem = h.Rows[2];
+            var row = Row(h, 2);
+            var cells = row.GetVisualDescendants().OfType<DataGridCell>().ToArray();
+            Assert.True(cells[0].Focus(NavigationMethod.Tab));
+            var title = row.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Classes.Contains("song-title"));
+            foreach (var color in Enum.GetValues<ThemeColor>())
+            {
+                ThemePalette.Apply(app, color);
+                foreach (var hover in new[] { false, true })
+                {
+                    ((IPseudoClasses)row.Classes).Set(":pointerover", hover);
+                    h.Pump();
+                    var palette = ThemePalette.For(color);
+                    Assert.Equal(dark ? palette.Dark : palette.Light, BrushColor(Background(row).Fill));
+                    using var frame = h.Window.CaptureRenderedFrame();
+                    Assert.NotNull(frame);
+                    var point = cells[1].TranslatePoint(new Point(4, row.Bounds.Height - 5), h.Window)!.Value;
+                    var fill = Pixel(frame, h.Window, point);
+                    var ratio = Contrast(fill, BrushColor(title.Foreground));
+                    Assert.True(ratio >= 4.5, $"{color}, dark={dark}, hover={hover}, fill={fill}, contrast={ratio:F2}");
+                }
+            }
+
+            var menu = new ContextMenu();
+            var item = h.Window.QuickTagCorrectionItem([h.Track(2)]);
+            menu.Items.Add(item);
+            menu.Open(h.Table);
+            h.Pump();
+            var buttons = item.GetVisualDescendants().OfType<ToggleButton>().ToArray();
+            Assert.Equal(12, buttons.Length);
+            Assert.Equal(4, buttons.Count(b => b.IsChecked == true));
+            foreach (var button in buttons) button.IsChecked = true;
+            foreach (var color in Enum.GetValues<ThemeColor>())
+            {
+                ThemePalette.Apply(app, color);
+                foreach (var state in new[] { "normal", "hover", "pressed" })
+                {
+                    foreach (var button in buttons)
+                    {
+                        ((IPseudoClasses)button.Classes).Set(":pointerover", state != "normal");
+                        ((IPseudoClasses)button.Classes).Set(":pressed", state == "pressed");
+                    }
+                    h.Pump();
+                    foreach (var button in buttons)
+                    {
+                        var presenter = button.GetVisualDescendants().OfType<ContentPresenter>().Single(p => p.TemplatedParent == button);
+                        var text = presenter.GetVisualDescendants().OfType<TextBlock>().Single();
+                        var ratio = Contrast(BrushColor(presenter.Background), BrushColor(text.Foreground));
+                        Assert.True(ratio >= 4.5, $"{button.Name}, {color}, dark={dark}, {state}, contrast={ratio:F2}");
+                    }
+                }
+            }
+            menu.Close();
+        }, CancellationToken.None);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -193,21 +268,23 @@ public sealed class PlayingAppearanceTests
         // the outline. This catches a title-only mark or a fill hidden by the template.
         var cells = current.GetVisualDescendants().OfType<DataGridCell>().Where(c => c.IsVisible).Skip(1).Take(3).ToArray();
         Assert.Equal(3, cells.Length);
-        var colors = cells.Select(cell => Pixel(cell.TranslatePoint(new Point(4, cell.Bounds.Height - 4), window)!.Value)).ToArray();
+        var colors = cells.Select(cell => Pixel(frame, window, cell.TranslatePoint(new Point(4, cell.Bounds.Height - 4), window)!.Value)).ToArray();
         Assert.All(colors, color => Assert.Equal(colors[0], color));
         var ordinaryPoint = ordinary.TranslatePoint(new Point(4, ordinary.Bounds.Height - 4), window)!.Value;
-        Assert.NotEqual(Pixel(new Point(cells[0].TranslatePoint(new Point(4, 0), window)!.Value.X, ordinaryPoint.Y)), colors[0]);
+        Assert.NotEqual(Pixel(frame, window, new Point(cells[0].TranslatePoint(new Point(4, 0), window)!.Value.X, ordinaryPoint.Y)), colors[0]);
+    }
 
-        int Pixel(Point point)
+    static Color Pixel(Bitmap frame, Window window, Point point)
+    {
+        var buffer = System.Runtime.InteropServices.Marshal.AllocHGlobal(4);
+        try
         {
-            var buffer = System.Runtime.InteropServices.Marshal.AllocHGlobal(4);
-            try
-            {
-                frame.CopyPixels(new PixelRect((int)(point.X * window.RenderScaling), (int)(point.Y * window.RenderScaling), 1, 1), buffer, 4, 4);
-                return System.Runtime.InteropServices.Marshal.ReadInt32(buffer);
-            }
-            finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(buffer); }
+            frame.CopyPixels(new PixelRect((int)(point.X * window.RenderScaling), (int)(point.Y * window.RenderScaling), 1, 1), buffer, 4, 4);
+            var color = Color.FromUInt32((uint)System.Runtime.InteropServices.Marshal.ReadInt32(buffer));
+            return frame.Format == Avalonia.Platform.PixelFormat.Rgba8888
+                ? Color.FromArgb(color.A, color.B, color.G, color.R) : color;
         }
+        finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(buffer); }
     }
 
     static void AssertNoDecoration(Control content)

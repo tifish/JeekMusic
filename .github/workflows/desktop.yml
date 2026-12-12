@@ -38,6 +38,11 @@ defaults:
 
 jobs:
   test:
+    strategy:
+      fail-fast: false
+      # Headless UI tests need separate runners to avoid starving the dispatcher.
+      matrix:
+        group: [ui, remaining]
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
@@ -71,9 +76,7 @@ jobs:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
         run: |
-          python desktop/tools/test_build_workflow.py
-          dotnet build desktop/JeekMusic.slnx -c Release
-          bash desktop/tools/test-ci.sh
+          bash desktop/tools/test-ci.sh "${{ matrix.group }}"
 
   build:
     runs-on: windows-latest

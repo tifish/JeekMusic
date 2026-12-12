@@ -88,6 +88,28 @@ class MeshReplicaTest {
     }
 
     @Test
+    fun replayUsesMarkersAndAppliesLargeCachesAlongsideArtistCoversInBoundedPages() {
+        val rows = MemoryRows()
+        val mesh = MeshReplica(rows) { 1000L }
+        mesh.ensureInitialized("phone")
+        val payload = GroupUserData.canonical(JSONObject().put("analyzer_version", 7).put("size", 1)
+            .put("duration_ms", 2).put("start_ms", 0).put("features", JSONObject().put("data", "a".repeat(360_000))))
+        val keys = (1..3).map { GroupUserData.tupleKey("features", "collection:music/$it.mp3", "7:1:2:0") }
+        mesh.capture(keys.associateWith { GroupSeed(payload) })
+        mesh.reapplyCaches()
+        for (key in keys) assertEquals("", rows.read("apply:mesh", key))
+        val cover = GroupMutation("mesh", 1, "artist-cover:周深", GroupVersion(GroupClock(10, 0), "pc", "inc", 1),
+            GroupUserData.canonical("collection:music/1.mp3"))
+        mesh.mergeIncoming(listOf(cover))
+        val first = mesh.pendingApply()
+        assertEquals(3, first.size)
+        assertEquals(cover, first.first())
+        assertEquals(payload, first[1].payload)
+        mesh.projected(emptyMap(), first)
+        assertEquals(payload, mesh.pendingApply().single().payload)
+    }
+
+    @Test
     fun legacyPagesAdvancePastCoversAndIngressRejectsLocalPaths() {
         val mesh = MeshReplica(MemoryRows()) { 1000L }
         mesh.ensureInitialized("phone")

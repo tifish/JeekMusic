@@ -48,7 +48,7 @@ public sealed partial class SyncFeature : IFeature
         _device["platform"] = "windows";
         _device["app_version"] = typeof(SyncFeature).Assembly.GetName().Version?.ToString();
         File.WriteAllText(AppPaths.Device, _device.ToJsonString());
-        _timer = UiTimer(TimeSpan.FromSeconds(2), DispatcherPriority.Background, () => { _timer.Stop(); _ = Synchronize(); });
+        _timer = UiTimer(TimeSpan.FromSeconds(2), DispatcherPriority.Background, () => { _timer.Stop(); _ = SynchronizeScheduled(); });
         app.GroupSync.Bind(this);
         app.Library.SnapshotChanged += Schedule;
         app.Library.SyncFolderChanged += _ => Dispatcher.UIThread.Post(Schedule);
@@ -62,6 +62,17 @@ public sealed partial class SyncFeature : IFeature
         app.OnExit += Stop;
         SettingsWindow.Register(L.T("同步"), 80, BuildSettings);
         Schedule();
+    }
+
+    async Task SynchronizeScheduled()
+    {
+        try { await Synchronize(); }
+        catch (GroupSyncException e)
+        {
+            Log.Warn("sync", "同步失败：" + e.Code);
+            Status = L.T("同步失败：") + e.Code;
+            Changed?.Invoke();
+        }
     }
 
     void Schedule()

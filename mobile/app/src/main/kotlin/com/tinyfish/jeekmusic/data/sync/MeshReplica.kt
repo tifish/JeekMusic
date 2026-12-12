@@ -265,8 +265,16 @@ class MeshReplica(private val rows: GroupRows, private val now: () -> Long) {
             .put("incarnation", meta.getString("incarnation"))
     }
 
-    fun pendingApply(): List<GroupMutation> =
-        rows.scan(APPLY_KIND).map { GroupSyncContract.readMutation(JSONObject(it.value)).copy(generation = 1) }
+    fun pendingApply(): List<GroupMutation> = buildList {
+        var bytes = 0
+        for (row in rows.scan(APPLY_KIND)) {
+            // Replay markers reference the winner. Full mutations from older queues remain readable.
+            val raw = row.value.ifEmpty { rows.read(REGISTER_KIND, row.key) ?: throw GroupSyncException("projection_changed") }
+            bytes += raw.toByteArray(Charsets.UTF_8).size
+            if (isNotEmpty() && bytes > 1_048_576) break
+            add(GroupSyncContract.readMutation(JSONObject(raw)).copy(generation = 1))
+        }
+    }
 
     fun reapplyCaches(currentProjection: Map<String, GroupSeed>? = null, canApply: ((String) -> Boolean)? = null) {
         var after = ""
@@ -283,7 +291,7 @@ class MeshReplica(private val rows: GroupRows, private val now: () -> Long) {
                         if (local.payload == payload) continue
                     }
                 }
-                rows.put(APPLY_KIND, row.key, row.value, row.cursor)
+                rows.put(APPLY_KIND, row.key, "", row.cursor)
             }
             if (page.isEmpty()) break
             after = page.last().key

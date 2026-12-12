@@ -98,6 +98,7 @@ public sealed class MeshSyncTests
     {
         var catalog = McpTools.BuildCatalog();
         var mesh = Assert.Single(catalog, t => t!["name"]!.GetValue<string>() == "sync_mesh")!;
+        Assert.Contains("maxBytes", mesh["description"]!.GetValue<string>());
         Assert.False(mesh["inputSchema"]!["additionalProperties"]!.GetValue<bool>());
         Assert.Equal(new[] { "status", "sync" }, mesh["inputSchema"]!["properties"]!["action"]!["enum"]!.AsArray().Select(v => v!.GetValue<string>()));
         Assert.DoesNotContain(catalog, t => t!["name"]!.GetValue<string>() == "sync_groups");

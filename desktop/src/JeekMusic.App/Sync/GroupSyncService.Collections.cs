@@ -128,9 +128,10 @@ public sealed partial class GroupSyncService
         var references = before.References
             .Where(p => after.References.TryGetValue(p.Key, out var next) && next != p.Value)
             .ToDictionary(p => p.Value, p => after.References[p.Key], StringComparer.Ordinal);
-        mesh.RebindReferences(reference => references.GetValueOrDefault(reference, reference), feature!.GroupProjection(after));
-        mesh.Capture(feature.GroupProjection(after));
-        mesh.ReapplyCaches();
+        var projection = feature!.GroupProjection(after);
+        mesh.RebindReferences(reference => references.GetValueOrDefault(reference, reference), projection);
+        mesh.Capture(projection);
+        mesh.ReapplyCaches(projection, key => CanReplayCache(after, key));
         projectedLibraryVersion = -1;
     }
 

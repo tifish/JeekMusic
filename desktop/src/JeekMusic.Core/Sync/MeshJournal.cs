@@ -346,7 +346,19 @@ public sealed class MeshJournal(IGroupRows rows, Func<long> now)
     }
 
     public IReadOnlyList<GroupMutation> PendingApply()
-        => rows.Scan(ApplyKind).Select(r => GroupSyncContract.ReadMutation(JsonNode.Parse(r.Value)!.AsObject()) with { Generation = 1 }).ToArray();
+    {
+        var pending = new List<GroupMutation>();
+        int bytes = 0;
+        foreach (var row in rows.Scan(ApplyKind))
+        {
+            // Cache replay markers refer to the winner in this transaction. Older queues contain the full mutation.
+            var raw = row.Value.Length == 0 ? rows.Read(RegisterKind, row.Key) ?? throw new GroupSyncException("projection_changed") : row.Value;
+            bytes += Encoding.UTF8.GetByteCount(raw);
+            if (pending.Count > 0 && bytes > 1_048_576) break;
+            pending.Add(GroupSyncContract.ReadMutation(JsonNode.Parse(raw)!.AsObject()) with { Generation = 1 });
+        }
+        return pending;
+    }
 
     public void ReapplyCaches(IReadOnlyDictionary<string, GroupSeed>? currentProjection = null, Func<string, bool>? canApply = null)
     {
@@ -364,7 +376,8 @@ public sealed class MeshJournal(IGroupRows rows, Func<long> now)
                     var payload = node?["payload"] is null ? null : S(node["payload"]);
                     if (local.Payload == payload) continue;
                 }
-                rows.Put(ApplyKind, row.Key, row.Value, row.Cursor);
+                // Replaying a whole library must not duplicate every analysis payload against the storage quota.
+                rows.Put(ApplyKind, row.Key, "", row.Cursor);
             }
             if (page.Count == 0) break;
             after = page[^1].Key;

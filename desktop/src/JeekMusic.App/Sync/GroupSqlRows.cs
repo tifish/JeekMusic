@@ -16,6 +16,14 @@ internal sealed class GroupSqlRows(LibraryDb db) : IGroupRows
     long _quotaBytes;
     bool _quotaDirty;
 
+    internal JsonObject StorageStatus()
+    {
+        var quota = JsonNode.Parse(Read("quota", "global") ?? throw new IOException("Missing group storage quota"))!.AsObject();
+        quota["maxBytes"] = MaximumBytes;
+        quota["maxRows"] = MaximumRows;
+        return quota;
+    }
+
     void FlushQuota()
     {
         if (!_quotaDirty) return;

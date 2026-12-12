@@ -572,7 +572,9 @@ class SyncService @Inject constructor(
                         val colon = rest.indexOf(':')
                         val length = if (colon > 0) rest.substring(0, colon).toIntOrNull() else null
                         val body = if (length != null) rest.substring(colon + 1) else ""
-                        length != null && body.length > length && body[length] == ':' && match(body.substring(0, length)) != null
+                        length != null && length > 0 && body.length > length && body[length] == ':' &&
+                            (kind != "features" || body.startsWith("${TagRepository.ANALYZER_VERSION}:", length + 1)) &&
+                            match(body.substring(0, length)) != null
                     }
                 }
                 while (true) {

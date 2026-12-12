@@ -103,6 +103,38 @@ public sealed class GroupJournalTests
     }
 
     [Fact]
+    public void ReplayingLargeCachesKeepsRoomForArtistCoverAndBoundsEachApplyPage()
+    {
+        using var server = new Fixture();
+        Setup(server);
+        var version = JeekMusic.Analysis.AnalysisFeature.AnalyzerVersion;
+        var payload = GroupUserData.Canonical(new JsonObject
+        {
+            ["analyzer_version"] = version, ["size"] = 1, ["duration_ms"] = 2, ["start_ms"] = 0,
+            ["features"] = new JsonObject { ["data"] = new string('a', 360_000) }
+        });
+        var entries = Enumerable.Range(1, 3).Select(i => Change(
+            GroupUserData.TupleKey("features", $"collection:music/{i}.mp3", $"{version}:1:2:0"), payload, i)).ToArray();
+        server.Tx(() => server.Journal.Capture(entries.ToDictionary(m => m.Key, m => new GroupSeed(m.Payload))));
+        var context = new SyncFeature.GroupContext(new(), s => s, _ => "track");
+        Assert.False(GroupSyncService.CanReplayCache(context, GroupUserData.TupleKey("features", "collection:music/1.mp3", "1:1:2:0")));
+        var before = server.Rows.StorageStatus();
+        Assert.Equal(256L * 1024 * 1024, before["maxBytes"]!.GetValue<long>());
+        server.Tx(() => server.Journal.ReapplyCaches(null, key => GroupSyncService.CanReplayCache(context, key)));
+        var queued = server.Rows.StorageStatus();
+        Assert.InRange(queued["bytes"]!.GetValue<long>() - before["bytes"]!.GetValue<long>(), 1, 1024);
+        Assert.Equal(before["rows"]!.GetValue<long>() + 3, queued["rows"]!.GetValue<long>());
+        var cover = Change("artist-cover:周深", GroupUserData.Canonical(JsonValue.Create("collection:music/1.mp3")), 4);
+        server.Tx(() => server.Journal.MergeIncoming([cover]));
+        var first = server.Journal.PendingApply();
+        Assert.Equal(3, first.Count);
+        Assert.Equal(cover, first[0]);
+        Assert.Equal(payload, first[1].Payload);
+        server.Tx(() => server.Journal.Projected(new Dictionary<string, GroupSeed>(), first));
+        Assert.Equal(payload, Assert.Single(server.Journal.PendingApply()).Payload);
+    }
+
+    [Fact]
     public void CaptureHandlesLargeUnchangedProjectionAndStillCapturesEditsAndDeletions()
     {
         using var server = new Fixture();

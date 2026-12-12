@@ -108,6 +108,7 @@ public sealed partial class GroupSyncService
             var result = active ? mesh.Info() : new JsonObject { ["deviceId"] = feature?.DeviceId ?? "" };
             result["mode"] = "mesh";
             result["artistCoverProtocol"] = 1;
+            result["storage"] = app.Library.SyncRows.StorageStatus();
             result["joined"] = active;
             result["meshId"] = meshId;
             result["lastError"] = lastError;
@@ -170,7 +171,7 @@ public sealed partial class GroupSyncService
                     mesh.Capture(projection);
                 }
                 if (captureLocal && projectedLibraryVersion != libraryVersion)
-                    mesh.ReapplyCaches(projection, key => GroupUserData.TryParseCacheKey(key) is { } parsed && context.Match(parsed.Reference) is not null);
+                    mesh.ReapplyCaches(projection, key => CanReplayCache(context, key));
                 while (applyPending)
                 {
                     var apply = mesh.PendingApply();
@@ -196,6 +197,14 @@ public sealed partial class GroupSyncService
     {
         var text = app.Db.GetValue("group_collection_bindings");
         return text is null ? new Dictionary<string, string>() : JsonNode.Parse(text)!.AsObject().ToDictionary(p => p.Key, p => S(p.Value));
+    }
+
+    internal static bool CanReplayCache(SyncFeature.GroupContext context, string key)
+    {
+        if (GroupUserData.TryParseCacheKey(key) is not { } parsed) return false;
+        if (parsed.Kind == "features" && !parsed.Suffix.StartsWith($"{Analysis.AnalysisFeature.AnalyzerVersion}:", StringComparison.Ordinal))
+            return false;
+        return context.Match(parsed.Reference) is not null;
     }
 
     public void CaptureLocal()
@@ -532,6 +541,10 @@ public sealed partial class GroupSyncService
         catch (OperationCanceledException)
         {
             lastError = "cancelled";
+        }
+        catch (GroupSyncException e)
+        {
+            lastError = e.Code;
         }
         finally
         {

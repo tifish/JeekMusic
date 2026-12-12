@@ -913,7 +913,8 @@ public sealed partial class LanSyncService : IDisposable
                 if ((e is UnauthorizedAccessException || lease.Device is null) && !IPAddress.IsLoopback(clientIp))
                     _admission.RecordFailure(clientIp.ToString(), DateTime.UtcNow);
                 var kind = e is UnauthorizedAccessException ? "auth_error" : e is LanBusyException ? "busy" : "protocol_error";
-                RecordLanEvent(kind, stage, e.GetType().Name, currentOp, isProxied, clientIp, elapsedMs: started.ElapsedMilliseconds);
+                var reason = e is JeekMusic.Core.Sync.GroupSyncException failure ? failure.Code : e.GetType().Name;
+                RecordLanEvent(kind, stage, reason, currentOp, isProxied, clientIp, elapsedMs: started.ElapsedMilliseconds);
                 try
                 {
                     using var errorDeadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token); errorDeadline.CancelAfter(TimeSpan.FromSeconds(2));

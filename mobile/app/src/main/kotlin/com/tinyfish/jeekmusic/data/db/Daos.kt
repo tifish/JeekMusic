@@ -101,6 +101,12 @@ interface TrackDao {
     @Query("SELECT * FROM track")
     fun observeAll(): Flow<List<TrackEntity>>
 
+    @Query("SELECT track_key, folder_id FROM track")
+    fun observeFolderKeys(): Flow<List<TrackFolderKey>>
+
+    @Query("SELECT track_key, date_modified, modified_nanos, size, start_ms, end_ms, duration_ms FROM track")
+    fun observeLanguageKeys(): Flow<List<TrackLanguageKey>>
+
     @Query("SELECT COUNT(*) FROM track")
     fun observeCount(): Flow<Int>
 
@@ -153,6 +159,23 @@ interface TrackDao {
 
     @Query("SELECT id FROM track WHERE album_key = :albumKey")
     suspend fun idsByAlbum(albumKey: String): List<Long>
+}
+
+data class TrackFolderKey(
+    @ColumnInfo(name = "track_key") val trackKey: String,
+    @ColumnInfo(name = "folder_id") val folderId: Long,
+)
+
+data class TrackLanguageKey(
+    @ColumnInfo(name = "track_key") val trackKey: String,
+    @ColumnInfo(name = "date_modified") val dateModified: Long,
+    @ColumnInfo(name = "modified_nanos") val modifiedNanos: Int?,
+    val size: Long,
+    @ColumnInfo(name = "start_ms") val startMs: Long?,
+    @ColumnInfo(name = "end_ms") val endMs: Long?,
+    @ColumnInfo(name = "duration_ms") val durationMs: Long,
+) {
+    fun languageSignature() = "$dateModified:$modifiedNanos:$size:$startMs:$endMs:$durationMs"
 }
 
 @Dao
@@ -447,9 +470,6 @@ interface TagDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertTags(tags: List<TrackTagEntity>)
-
-    @Query("SELECT * FROM track_tag WHERE track_key = :trackKey")
-    suspend fun tags(trackKey: String): List<TrackTagEntity>
 
     @Query("SELECT DISTINCT track_key FROM track_tag WHERE source='MANUAL' AND value IS NOT NULL AND dimension IN ('MOOD','VOICE','GENRE','CALMNESS')")
     fun observeManualKeys(): Flow<List<String>>

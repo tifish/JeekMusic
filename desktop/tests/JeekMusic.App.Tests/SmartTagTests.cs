@@ -229,8 +229,7 @@ public sealed class SmartTagTests
         using var h=new Harness(); var t=h.Tracks[0];
         h.App.Settings.Current.Sensitivity="STRICT";
         var m=new ModelScores(-3,-1,0,.003*(Math.Exp(3)-1),0);
-        var evidence=new AnalysisEvidence(6,[new(0,10000,false,160000,1,1,m,Enumerable.Repeat(m,12).ToArray(),null)],[],true,null,1,1,"not_needed");
-        var data=FeaturesData.Of(null,m) with { AnalysisEvidence=evidence.ToJson() };
+        var data=FeaturesData.Of(null,m) with { AnalysisEvidence="""{"contract":6}""" };
         foreach(var track in h.Tracks) h.App.Db.SaveFeatures(new FeaturesRow(track.TrackKey,AnalysisFeature.Signature(track),6,data.ToJson(),false));
         h.App.Db.SetTagOverride(h.Tracks[1].TrackKey,"MOOD","NON_SPORT",123);
         h.App.Db.SetTagOverride(h.Tracks[1].TrackKey,"CALMNESS","CALM",124);

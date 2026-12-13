@@ -43,6 +43,7 @@ class SyncNetworkPolicy @Inject constructor(
 
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private val sockets = mutableMapOf<Socket, SocketBinding>()
+    @Volatile private var latestCallbackWifiNetwork: Network? = null
     @Volatile private var latestCallbackWifiSsid: String? = null
     private val _state = MutableStateFlow(snapshot())
     val state = _state.asStateFlow()
@@ -72,13 +73,27 @@ class SyncNetworkPolicy @Inject constructor(
     }
 
     private fun createNetworkCallback(): ConnectivityManager.NetworkCallback {
-        fun handleCapabilities(capabilities: NetworkCapabilities) {
+        fun handleAvailable(network: Network) {
+            if (isWifi(network) && latestCallbackWifiNetwork != network) {
+                latestCallbackWifiNetwork = network
+                latestCallbackWifiSsid = null
+            }
+            refresh()
+        }
+
+        fun handleCapabilities(network: Network, capabilities: NetworkCapabilities) {
             if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
-                WifiSyncHelper.extractSsidFromCapabilities(capabilities)?.let { ssid ->
+                val switched = latestCallbackWifiNetwork != network
+                latestCallbackWifiNetwork = network
+                val ssid = WifiSyncHelper.extractSsidFromCapabilities(capabilities)
+                if (ssid != null) {
                     latestCallbackWifiSsid = ssid
                     recordKnownWifiSsid(ssid)
+                } else if (switched) {
+                    latestCallbackWifiSsid = null
                 }
             } else if (wifiNetwork() == null) {
+                latestCallbackWifiNetwork = null
                 latestCallbackWifiSsid = null
             }
             refresh()
@@ -86,21 +101,24 @@ class SyncNetworkPolicy @Inject constructor(
 
         fun handleLost(network: Network) {
             synchronized(sockets) { sockets.filterValues { it.network == network }.keys.toList().forEach { runCatching { it.close() } } }
-            if (wifiNetwork() == null) latestCallbackWifiSsid = null
+            if (latestCallbackWifiNetwork == network || wifiNetwork() == null) {
+                latestCallbackWifiNetwork = null
+                latestCallbackWifiSsid = null
+            }
             refresh()
         }
 
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             object : ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
-                override fun onAvailable(network: Network) = refresh()
-                override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = handleCapabilities(capabilities)
+                override fun onAvailable(network: Network) = handleAvailable(network)
+                override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = handleCapabilities(network, capabilities)
                 override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) = refresh()
                 override fun onLost(network: Network) = handleLost(network)
             }
         } else {
             object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) = refresh()
-                override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = handleCapabilities(capabilities)
+                override fun onAvailable(network: Network) = handleAvailable(network)
+                override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = handleCapabilities(network, capabilities)
                 override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) = refresh()
                 override fun onLost(network: Network) = handleLost(network)
             }

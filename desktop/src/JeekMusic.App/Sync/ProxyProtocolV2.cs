@@ -17,12 +17,40 @@ internal static class ProxyProtocolV2
     internal static IPAddress Normalize(IPAddress address) =>
         address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
 
+    /// <summary>
+    /// Only loopback or private/link-local reverse proxies (e.g. local frpc or LAN router) are trusted
+    /// to supply a PROXY protocol v2 client address; direct public peers cannot spoof rate-limit IPs.
+    /// </summary>
+    internal static bool IsTrustedProxySource(IPAddress address)
+    {
+        address = Normalize(address);
+        if (IPAddress.IsLoopback(address)) return true;
+        if (address.AddressFamily == AddressFamily.InterNetwork)
+        {
+            var b = address.GetAddressBytes();
+            return b[0] == 10
+                || (b[0] == 172 && b[1] is >= 16 and <= 31)
+                || (b[0] == 192 && b[1] == 168)
+                || (b[0] == 169 && b[1] == 254);
+        }
+        if (address.AddressFamily == AddressFamily.InterNetworkV6)
+        {
+            if (address.IsIPv6LinkLocal) return true;
+            var b = address.GetAddressBytes();
+            return (b[0] & 0xFE) == 0xFC; // fc00::/7 ULA
+        }
+        return false;
+    }
+
     internal static async Task<(IPAddress ClientIp, bool IsProxied, Stream Stream)> UnwrapAsync(
         Stream stream,
         IPAddress rawRemote,
-        CancellationToken cancel)
+        CancellationToken cancel,
+        Func<IPAddress, bool>? allowProxy = null)
     {
         var normalized = Normalize(rawRemote);
+        if (!(allowProxy ?? IsTrustedProxySource)(normalized))
+            return (normalized, false, stream);
 
         var first = new byte[1];
         var read = await stream.ReadAsync(first, cancel).ConfigureAwait(false);

@@ -11,15 +11,20 @@ import urllib.request
 
 os.environ.update(OMP_NUM_THREADS="2", MKL_NUM_THREADS="2", OPENBLAS_NUM_THREADS="2", HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", CUDA_VISIBLE_DEVICES="")
 HERE = Path(__file__).resolve().parent
-CONTRACT = json.loads((HERE / "components.json").read_text())
+CONTRACT = json.loads((HERE / "components.json").read_text(encoding="utf-8"))
 WORKER_PHASE = "startup"
 # Decoder-only compatibility: previously successful vectors had exact-length finite PCM.
-PREVIOUS_VECTOR_WORKERS = ("cc9ea8a8e6daffa64cc62619c94d5a62cc2454afdc0c1743934e0e5feed1f237", "c6c7d0f8bf572afd2cb010d6dec94fb2eb95e39c44909304f991f8cea9aca181")
+PREVIOUS_VECTOR_WORKERS = (
+    "cc9ea8a8e6daffa64cc62619c94d5a62cc2454afdc0c1743934e0e5feed1f237",
+    "c6c7d0f8bf572afd2cb010d6dec94fb2eb95e39c44909304f991f8cea9aca181",
+    "a0acd881c29e0c38c6f6dd3706e7e9d17ec64223c998efc9f19e84d23461b15b",
+    "9785d092009d773aff38fa2fb6787cc0c7f3f574aa114f4d71015740028ab140",
+)
 EXTRACTOR = "clap-htsat-unfused@" + CONTRACT["revision"] + "/center10-rms01-v1"
 
 
 HEAD_PATH=HERE/"head_protocol.json"
-if not HEAD_PATH.exists(): HEAD_PATH=HERE.parents[4]/"shared/testcases/personal-tag-heads-v2.json"
+if not HEAD_PATH.exists(): HEAD_PATH=HERE.parents[4]/"shared/contracts/personal-tag-heads-v2.json"
 HEAD_CONTRACT=json.loads(HEAD_PATH.read_text(encoding="utf-8"))
 HEADS=HEAD_CONTRACT["heads"]
 
@@ -244,7 +249,7 @@ def extract(root, rows, deadline):
     model_dir = root / "model"
     for name, meta in CONTRACT["files"].items():
         if sha(model_dir / name) != meta["sha256"]: raise ValueError("Component hash mismatch")
-    config = json.loads((model_dir / "config.json").read_text())
+    config = json.loads((model_dir / "config.json").read_text(encoding="utf-8"))
     model = ClapAudioModelWithProjection(ClapAudioConfig(**config["audio_config"]))
     # Official checkpoint only; weights_only disables pickle code execution; mmap avoids a second full text model.
     weights = torch.load(model_dir / "pytorch_model.bin", map_location="cpu", weights_only=True, mmap=True)
@@ -268,7 +273,7 @@ def extract(root, rows, deadline):
                 if previous.exists():
                     target = previous; break  # Preserve original provenance and bytes.
         if target.exists():
-            saved = json.loads(target.read_text()); result.append({**row, "vector": saved["vector"], "perturbations": saved["perturbations"]}); continue
+            saved = json.loads(target.read_text(encoding="utf-8")); result.append({**row, "vector": saved["vector"], "perturbations": saved["perturbations"]}); continue
         perturbations = {}
         for condition, shift, gain in (("base",0,1.0),("minus6",0,10**(-6/20)),("plus6",0,10**(6/20)),("minus2",-2000,1.0),("plus2",2000,1.0)):
             vectors = []

@@ -63,8 +63,8 @@ public sealed partial class PreferenceTraining
     }
     // Only this exact decoder-only revision may reuse successful vectors/validated heads from the previous worker.
     // Previously successful inputs were already exactly 480000 finite samples; trim changes only rejected overshoot.
-    static readonly string[] PreviousCompatibleWorkers=["cc9ea8a8e6daffa64cc62619c94d5a62cc2454afdc0c1743934e0e5feed1f237","c6c7d0f8bf572afd2cb010d6dec94fb2eb95e39c44909304f991f8cea9aca181"];
-    static readonly string[] CompatibleDecoderWorkers=["a0acd881c29e0c38c6f6dd3706e7e9d17ec64223c998efc9f19e84d23461b15b","9785d092009d773aff38fa2fb6787cc0c7f3f574aa114f4d71015740028ab140"];
+    static readonly string[] PreviousCompatibleWorkers=["cc9ea8a8e6daffa64cc62619c94d5a62cc2454afdc0c1743934e0e5feed1f237","c6c7d0f8bf572afd2cb010d6dec94fb2eb95e39c44909304f991f8cea9aca181","a0acd881c29e0c38c6f6dd3706e7e9d17ec64223c998efc9f19e84d23461b15b","9785d092009d773aff38fa2fb6787cc0c7f3f574aa114f4d71015740028ab140"];
+    static readonly string[] CompatibleDecoderWorkers=["45d1ec3d47bcc962ce2fca4fe357aa8b05247f38bf2417a5b9bcf136d8e25197","922b6cce04e5274e3aaa3c5cd7a8627e9a3a897f278b790f9bd0f2247155a686","42cb6f6c7a7fd33436604e5f73f19c124faf3ed5cab17484a17a989c01315d97","84935636df4ce9836f23c9694a85cf9ac9e8af647eea94bf6382bdb3ae4f0ddd","a0acd881c29e0c38c6f6dd3706e7e9d17ec64223c998efc9f19e84d23461b15b","9785d092009d773aff38fa2fb6787cc0c7f3f574aa114f4d71015740028ab140"];
     bool CompatibleWorker(string hash)=>hash==FileHash(Worker) || PreviousCompatibleWorkers.Contains(hash) && CompatibleDecoderWorkers.Contains(FileHash(Worker));
     static async Task<string> DrainWorker(StreamReader reader,CancellationToken ct)
     {

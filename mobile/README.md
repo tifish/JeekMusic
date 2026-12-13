@@ -62,14 +62,14 @@ keyPassword=...
 | `tools/scan_id3.py` | 统计曲库的 ID3 标签情况 |
 | `tools/ui.sh` | 模拟器 UI 自动化（按文字 / testTag 点击、截图、添加音乐文件夹） |
 | `tools/measure-startup.sh` | 冷启动耗时测量（不依赖 Macrobenchmark，国产 ROM 也能用） |
-| `tools/calibration-pcm.sh`、`tools/calibration/` | 智能标签校准：导出 16kHz PCM，在 PC 上跑 YAMNet，用人工标注（`labels.tsv`）评估准确度、调阈值 |
+| `tools/calibration/` | 智能标签校准与分组评估脚本（`grouped_evaluate.py` 等） |
 | `tools/store-screenshots.sh` | 截取应用商店截图 |
 
 ## 许可证
 
 [MIT](../LICENSE)
 
-运动分析采用 Analyzer 6 / Rules 8，保留原运动阈值并增加有条件的持续节奏证据；旧缓存渐进升级。实际修复范围、许可和验证见 [运动 v8](../docs/workout-music-v8.md)。
+智能标签分析采用 CLAP2-XXS QInt8（Analyzer 7 / Rules 11），按四维（运动/人声/古典/安静）本地零样本分类；旧版本缓存自动清理并按需重算。
 
 
 演唱语言的筛选面板显示实际已保存结果、待识别数量，以及明确语种/纯音乐/未知的数量，包含电脑同步来的有效结果；本机任务进度单独标注。后台同步任务也交换语言等用户元数据，即使音乐文件没有变化也会更新；后台执行时机由 Android 调度，不保证即时。手机仍需手动启动本地语言识别，已有结果不会被重复计算或被排队中的旧任务覆盖。

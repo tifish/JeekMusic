@@ -106,17 +106,6 @@ public class PortTests
     }
 
     [Fact]
-    public void YamnetGroups()
-    {
-        var means = new float[YamnetScores.Classes];
-        means[24] = 0.5f; // Singing
-        means[232] = 0.2f; // Classical music
-        var s = YamnetScores.Scores(means);
-        Assert.True(s.Vocal > 5);
-        Assert.True(s.Classical > 5);
-    }
-
-    [Fact]
     public void FftOfImpulseIsFlat()
     {
         var fft = new Fft(8);

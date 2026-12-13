@@ -165,10 +165,10 @@ class LibraryDaoTest {
         val folder = addFolder("Calmness/")
         val track = track(folder, "Calmness/", "Sonata Op. 1.mp3")
         tracks.insert(listOf(track))
-        val m = com.tinyfish.jeekmusic.analysis.ModelScores(-3.0, -1.0, .015, .005, 0.0)
+        val m = com.tinyfish.jeekmusic.analysis.ModelScores(-0.15, -0.05, 0.15, -0.10, 0.0)
         val e = com.tinyfish.jeekmusic.analysis.AnalysisEvidence(listOf(
-            com.tinyfish.jeekmusic.analysis.SegmentEvidence(0, 9750, false, 156000, 1, 1, m, List(10) { m }, null)), emptyList(), true, null, 1)
-        val f = TrackFeaturesEntity(track.trackKey, "0:0", 5, null, 0.0, -20.0, 0.0, 0.0, 0.0, 0.0, 0,
+            com.tinyfish.jeekmusic.analysis.SegmentEvidence(0, 10000, false, 320000, 1, 1, m, listOf(m), null)), emptyList(), true, null, 1, contract = 7)
+        val f = TrackFeaturesEntity(track.trackKey, "0:0", 7, null, 0.0, -20.0, 0.0, 0.0, 0.0, 0.0, 0,
             vocalScore = m.vocal, classicalScore = m.classical, calmLevel = m.calm, energyLevel = m.energy,
             orchestraLevel = m.orchestra, analysisEvidence = e.toJson())
         val dao = db.tagDao()
@@ -180,14 +180,10 @@ class LibraryDaoTest {
             settings.setTagRulesVersion(6)
             repository.recomputeIfRulesChanged()
             assertEquals(com.tinyfish.jeekmusic.analysis.TagRepository.RULES_VERSION, settings.current().tagRulesVersion)
-            val migrated = dao.currentFeatures(track.trackKey)!!
-            assertEquals(6,migrated.analyzerVersion)
-            assertEquals(f.copy(analyzerVersion=6,analysisEvidence=migrated.analysisEvidence),migrated)
-            val migratedEvidence = com.tinyfish.jeekmusic.analysis.AnalysisEvidence.parse(migrated.analysisEvidence)!!
-            assertTrue(migratedEvidence.baseEvidenceReused)
-            assertEquals("not_needed",migratedEvidence.rhythmState)
-            assertEquals(e.aggregate(),migratedEvidence.aggregate())
-            assertEquals(0, dao.pending(6, 10).size)
+            val retained = dao.currentFeatures(track.trackKey)!!
+            assertEquals(7, retained.analyzerVersion)
+            assertEquals(e.aggregate(), com.tinyfish.jeekmusic.analysis.AnalysisEvidence.parse(retained.analysisEvidence)!!.aggregate())
+            assertEquals(0, dao.pending(7, 10).size)
             assertEquals(calm, repository.info(track.trackKey).tags[dim])
             assertEquals(com.tinyfish.jeekmusic.analysis.Tag.NON_SPORT, repository.info(track.trackKey).tags[com.tinyfish.jeekmusic.analysis.TagDimension.MOOD])
             repository.setManual(track.trackKey, dim, com.tinyfish.jeekmusic.analysis.Tag.NON_CALM)
@@ -204,16 +200,16 @@ class LibraryDaoTest {
             assertEquals(calm, repository.info(track.trackKey).tags[dim])
             assertEquals(false, dim in repository.info(track.trackKey).manual)
             assertEquals("QUIET", dao.overrides(track.trackKey).single().value)
-            assertEquals(migrated, dao.currentFeatures(track.trackKey))
+            assertEquals(retained, dao.currentFeatures(track.trackKey))
             val filter = com.tinyfish.jeekmusic.data.settings.TagFilter(mood = com.tinyfish.jeekmusic.analysis.Tag.NON_SPORT, calmness = calm)
             settings.setTagFilter(filter)
             assertEquals(filter, com.tinyfish.jeekmusic.data.settings.SettingsRepository(context).current().tagFilter)
             settings.setTagFilter(com.tinyfish.jeekmusic.data.settings.TagFilter())
             assertEquals(false, settings.current().tagFilter.isActive)
-            dao.saveFeatures(migrated.copy(failed = true, analysisAttempts = 3))
+            dao.saveFeatures(retained.copy(failed = true, analysisAttempts = 3))
             repository.recomputeAll()
             assertEquals(null, repository.info(track.trackKey).tags[dim])
-            assertEquals(0, dao.pending(6, 10).size)
+            assertEquals(0, dao.pending(7, 10).size)
         } finally {
             settings.setTagFilter(previous.tagFilter)
             settings.setTagRulesVersion(previous.tagRulesVersion)

@@ -87,7 +87,11 @@ public sealed class SystemState
     {
         using var key = Registry.CurrentUser.OpenSubKey(RunKey, writable: true);
         if (key is null) return;
-        if (enabled) key.SetValue("JeekMusic", $"\"{Environment.ProcessPath}\" --tray");
+        if (enabled)
+        {
+            if (string.IsNullOrEmpty(Environment.ProcessPath)) return;
+            key.SetValue("JeekMusic", $"\"{Environment.ProcessPath}\" --tray");
+        }
         else key.DeleteValue("JeekMusic", throwOnMissingValue: false);
     }
 

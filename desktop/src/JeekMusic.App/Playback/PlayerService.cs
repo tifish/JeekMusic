@@ -1015,7 +1015,10 @@ public sealed partial class PlayerService : IDisposable
             // The first start belongs to LoadCurrent (including an internal rebuild).
             // Later starts of the same entry are mpv's single-track repeats.
             if (_currentFileStarted && IsPlaying && Queue.Repeat == RepeatMode.One && CurrentTrack is { } repeated)
+            {
                 PlaybackStarted?.Invoke(repeated);
+                TrackCompleted?.Invoke();
+            }
             _currentFileStarted = true;
             return;
         }

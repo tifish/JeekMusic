@@ -196,7 +196,6 @@ class SettingsRepository @Inject constructor(
         val FILTER_CHINESE=stringPreferencesKey("filter_chinese")
         val FILTER_ENGLISH=stringPreferencesKey("filter_english")
         val FILTER_MANUAL=booleanPreferencesKey("filter_manual")
-        val SENSITIVITY = stringPreferencesKey("mood_sensitivity")
         val ONLINE_LYRICS = booleanPreferencesKey("online_lyrics")
         /** 旧版本"仅 Wi-Fi 下自动获取"开关，读取时兼容。 */
         val AUTO_FETCH = booleanPreferencesKey("auto_fetch_lyrics_wifi")
@@ -242,10 +241,6 @@ class SettingsRepository @Inject constructor(
     suspend fun setLowPowerMode(mode: LowPowerMode) = context.dataStore.edit { it[Keys.LOW_POWER] = mode.name }
 
     suspend fun setAnalysisMode(mode: AnalysisMode) = context.dataStore.edit { it[Keys.ANALYSIS_MODE] = mode.name }
-
-    /** Deprecated compatibility write; all old values normalize to loose. */
-    @Suppress("UNUSED_PARAMETER")
-    suspend fun setSensitivity(sensitivity: Sensitivity) = context.dataStore.edit { it[Keys.SENSITIVITY] = Sensitivity.NORMAL.name }
 
     suspend fun setOnlineLyrics(enabled: Boolean) = context.dataStore.edit { it[Keys.ONLINE_LYRICS] = enabled }
 

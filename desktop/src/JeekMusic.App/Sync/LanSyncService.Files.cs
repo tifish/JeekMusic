@@ -12,10 +12,11 @@ public sealed partial class LanSyncService
     int _refreshingFiles;
     public long ConflictCount { get; private set; }
     public async Task<JsonObject> FileConflicts(string action="list",string? id=null,string? choice=null,int offset=0) {
-        await _fileWork.WaitAsync();
+        await _fileWork.WaitAsync().ConfigureAwait(false);
         var previousCount=ConflictCount;
         try {
             return await Task.Run(()=> {
+                if(_disposed)throw new ObjectDisposedException(nameof(LanSyncService));
                 _fileStore??=new LanFileSyncStore(Path.Combine(AppPaths.DataDir,"lan-file-sync"));
                 if(action=="list") {
                     var page=_fileStore.ConflictPage(offset);
@@ -26,8 +27,8 @@ public sealed partial class LanSyncService
                 var scope=_fileStore.ConflictScope(id);var owner=_fileStore.ConflictOwner(scope);
                 lock(_gate)if(Devices[owner.Device] is not JsonObject device || device["revoked"]?.GetValue<bool>()==true)throw new UnauthorizedAccessException();
                 return _fileStore.ChooseConflict(scope,RootPath(owner.Root),id,choice);
-            });
-        } finally { if(_fileStore!=null)ConflictCount=_fileStore.PendingConflictCount;_fileWork.Release();if(action!="list" || previousCount!=ConflictCount)Notify(); }
+            }).ConfigureAwait(false);
+        } finally { if(!_disposed && _fileStore!=null)ConflictCount=_fileStore.PendingConflictCount;_fileWork.Release();if(!_disposed && (action!="list" || previousCount!=ConflictCount))Notify(); }
     }
     readonly HashSet<string> _retiringUploads=new();
     void RetireFileUploads(string device) {
@@ -42,18 +43,18 @@ public sealed partial class LanSyncService
             try {
                 await Task.Delay(1000);
                 for(var batch=0;batch<8;batch++) {
-                    if(!await _fileWork.WaitAsync(TimeSpan.FromSeconds(5)))return;
+                    if(!await _fileWork.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false))return;
                     IReadOnlyList<(string Id,string Root,string Path)> rows;
-                    try { _fileStore??=new LanFileSyncStore(Path.Combine(AppPaths.DataDir,"lan-file-sync"));rows=_fileStore.PendingRefresh(); }finally { _fileWork.Release(); }
+                    try { if(_disposed)return;_fileStore??=new LanFileSyncStore(Path.Combine(AppPaths.DataDir,"lan-file-sync"));rows=_fileStore.PendingRefresh(); }finally { _fileWork.Release(); }
                     if(rows.Count==0)return;
                     var completed=new List<string>();
                     foreach(var group in rows.GroupBy(r=>r.Root)) {
                         long? folderId;lock(_gate)folderId=Roots[group.Key]?["revoked"]?.GetValue<bool>()==true?null:Roots[group.Key]?["folderId"]?.GetValue<long>();
-                        if(folderId!=null && await _app.Library.RefreshSyncedFilesAsync(folderId.Value,group.Select(r=>r.Path).Distinct().ToArray()))completed.AddRange(group.Select(r=>r.Id));
+                        if(folderId!=null && await _app.Library.RefreshSyncedFilesAsync(folderId.Value,group.Select(r=>r.Path).Distinct().ToArray()).ConfigureAwait(false))completed.AddRange(group.Select(r=>r.Id));
                     }
                     if(completed.Count==0)return;
-                    if(!await _fileWork.WaitAsync(TimeSpan.FromSeconds(5)))return;
-                    try { _fileStore!.Refreshed(completed); }finally { _fileWork.Release(); }
+                    if(!await _fileWork.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false))return;
+                    try { if(!_disposed)_fileStore?.Refreshed(completed); }finally { _fileWork.Release(); }
                 }
             }catch(Exception e) when(e is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException) { /* Durable refresh receipts remain pending. */ }
             finally { Interlocked.Exchange(ref _refreshingFiles,0); }

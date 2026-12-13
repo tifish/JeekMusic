@@ -7,17 +7,20 @@ public sealed class AnalysisEvidenceTests
     [Fact]
     public void SharedAggregationAndSerialization()
     {
-        foreach (var item in SharedCases.Load("analysis-v5.json")["cases"]!.AsArray())
-        {
-            var e = AnalysisEvidence.Parse(item!["evidence"]!.ToJsonString())!;
-            Assert.True(e.Complete);
-            var a = e.Aggregate()!;
-            Assert.Equal(item["vocal"]!.GetValue<bool>(), a.Vocal >= TagClassifier.VocalThreshold);
-            Assert.Equal(item["sport"]!.GetValue<bool>(), a.Sport >= 3.25);
-            Assert.Equal(a, AnalysisEvidence.Parse(e.ToJson())!.Aggregate());
-            var f = new TrackFeatures(5, null, 0, -20, 0, 0, 0, 0, -5, -5, .1, .1, 0, e.ToJson());
-            Assert.Equal(Tag.CLASSICAL, TagClassifier.Classify(f, Sensitivity.NORMAL, true)[TagDimension.GENRE]);
-        }
+        var calm = new ModelScores(-0.15, 0.10, 0.14, -0.08, 0.0);
+        var sport = new ModelScores(0.12, -0.10, 0.05, 0.11, 0.0);
+        var e7 = new AnalysisEvidence(7, [
+            new(0, 10000, false, 320000, 1, 1, calm, [calm], null),
+            new(20000, 30000, false, 320000, 1, 1, sport, [sport], null),
+        ], [], true, null, 42);
+        Assert.True(e7.Complete);
+        var a = e7.Aggregate()!;
+        Assert.Equal(a, AnalysisEvidence.Parse(e7.ToJson())!.Aggregate());
+        Assert.Contains("voice_segment_conflict", e7.Reasons());
+        Assert.Contains("mood_segment_conflict", e7.Reasons());
+        Assert.Null(AnalysisEvidence.Parse("""{"contract":5,"segments":[],"additional_reasons":[],"feature_complete":true,"elapsed_ms":1}"""));
+        var f = new TrackFeatures(7, null, 0, -20, 0, 0, 0, 0, calm.Vocal, -0.10, calm.Calm, calm.Energy, 0, e7.ToJson());
+        Assert.Equal(Tag.CLASSICAL, TagClassifier.Classify(f, Sensitivity.NORMAL, true)[TagDimension.GENRE]);
     }
     [Theory]
     [InlineData(40000)] [InlineData(45000)] [InlineData(100000)] [InlineData(300000)]

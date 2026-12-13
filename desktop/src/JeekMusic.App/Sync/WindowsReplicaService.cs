@@ -269,8 +269,14 @@ public sealed partial class WindowsReplicaService
         timer.Stop();
         lifetime.Cancel();
         lock (controlGate) foreach (var source in running.Values) source.Cancel();
-        work.Wait();
-        try { files?.Dispose(); store.Dispose(); } finally { work.Release(); }
+        if (work.Wait(TimeSpan.FromSeconds(5)))
+        {
+            try { files?.Dispose(); store.Dispose(); } finally { work.Release(); }
+        }
+        else
+        {
+            Log.Warn("sync", "WindowsReplicaService exit wait timed out; skipping synchronous store dispose");
+        }
     }
 
     public JsonObject Conflicts(string mappingId, string? conflictId = null, string? replicaId = null, string? version = null, int offset = 0)

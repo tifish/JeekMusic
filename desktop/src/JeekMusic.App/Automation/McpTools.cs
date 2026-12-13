@@ -524,6 +524,7 @@ public sealed class McpTools
             return (track, path);
         });
         bool force = a["force"]?.GetValue<bool>() ?? false;
+        AudioTagger? sharedModel = null;
         analysisBatch.Start(ids, a["budgetSeconds"]?.GetValue<int>() ?? 60, async (id, token) => {
             var (track, path) = captured[id];
             var row = app.Db.Features(track.TrackKey);
@@ -531,14 +532,9 @@ public sealed class McpTools
             bool skip = !force && row?.AnalyzerVersion == AnalysisVersions.AnalyzerVersion && retained?.CurrentComplete == true;
             if (!skip)
             {
-                AudioTagger? model = null;
-                try
-                {
-                    var data = await TrackAnalyzer.Analyze(path, track, token, (pcm, ct) => (model ??= new AudioTagger()).AnalyzeWindows(pcm, ct));
-                    if (!data.CurrentComplete) throw new InvalidDataException("Incomplete model evidence; previous result retained");
-                    app.SmartTags.CommitAnalysis(track, data, token);
-                }
-                finally { model?.Dispose(); }
+                var data = await TrackAnalyzer.Analyze(path, track, token, (pcm, ct) => (sharedModel ??= new AudioTagger()).AnalyzeWindows(pcm, ct));
+                if (!data.CurrentComplete) throw new InvalidDataException("Incomplete model evidence; previous result retained");
+                app.SmartTags.CommitAnalysis(track, data, token);
             }
             var explanation = app.SmartTags.Explain(track);
             var evidence = AnalysisEvidence.Parse(FeaturesData.Parse(app.Db.Features(track.TrackKey)?.Data)?.AnalysisEvidence);
@@ -546,7 +542,7 @@ public sealed class McpTools
                 ["analyzerVersion"] = AnalysisVersions.AnalyzerVersion, ["baseEvidenceReused"] = evidence?.BaseEvidenceReused,
                 ["workoutAvailable"] = explanation["automatic"]?["MOOD"] is not null,
                 ["automatic"] = explanation["automatic"]?.DeepClone(), ["final"] = explanation["final"]?.DeepClone() };
-        });
+        }, onFinished: () => { sharedModel?.Dispose(); sharedModel = null; });
         return analysisBatch.Read();
     }
 

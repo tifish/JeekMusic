@@ -10,6 +10,14 @@ namespace JeekMusic.Platform;
 /// </summary>
 internal sealed unsafe partial class DeviceAudioFormat : IDeviceAudioFormat
 {
+    readonly Lock _probeCacheGate = new();
+    readonly Dictionary<string, (long CapturedTicks, List<EndpointAudioFormat> Supported)> _probeCache = new(StringComparer.Ordinal);
+    static readonly long ProbeCacheTtlTicks = TimeSpan.FromSeconds(10).Ticks;
+
+    void InvalidateProbeCache()
+    {
+        lock (_probeCacheGate) _probeCache.Clear();
+    }
     public IDisposable? TryAcquireControl(string device, out string? diagnostic)
     {
         diagnostic = null;
@@ -72,6 +80,7 @@ internal sealed unsafe partial class DeviceAudioFormat : IDeviceAudioFormat
             if (currentDevice != expectedDevice || currentMix != expectedMix)
                 return new("external-change", "Windows format changed externally; the old baseline was not restored.");
             if (currentDevice == baseline.Device && currentMix == baseline.Mix) return new("restored");
+            InvalidateProbeCache();
             access.SetBytes(baseline.DeviceBytes, baseline.MixBytes);
             using var independent = new Access(baseline.DeviceId);
             if (ToInfo(independent.PropertyFormat()) != baseline.Device || ToInfo(independent.Mix()) != baseline.Mix)
@@ -108,13 +117,30 @@ internal sealed unsafe partial class DeviceAudioFormat : IDeviceAudioFormat
             var layouts = new List<(int Channels, uint Mask)> { (actual?.Channels ?? mix.Channels, actual?.ChannelMask ?? mix.ChannelMask) };
             if (source.ChannelMask is { } mask && source.Channels is > 0 && !layouts.Contains((source.Channels.Value, mask)))
                 layouts.Insert(0, (source.Channels.Value, mask));
-            var supported = new List<EndpointAudioFormat>();
-            foreach (var rate in ProbeRates.Concat(new[] { source.SampleRate ?? 0, mix.SampleRate }).Where(r => r is > 0 and <= 1536000).Distinct().Order())
-            foreach (var layout in layouts)
-            foreach (var precision in new[] { (16, 16, "pcm"), (24, 24, "pcm"), (32, 24, "pcm"), (32, 32, "pcm"), (32, 32, "float") })
+            var rates = ProbeRates.Concat(new[] { source.SampleRate ?? 0, mix.SampleRate }).Where(r => r is > 0 and <= 1536000).Distinct().Order().ToArray();
+            var cacheKey = access.Id + "|" + string.Join(',', layouts.Select(l => $"{l.Channels}:{l.Mask}")) + "|" + string.Join(',', rates);
+            List<EndpointAudioFormat>? supported = null;
+            var nowTicks = Environment.TickCount64 * TimeSpan.TicksPerMillisecond;
+            lock (_probeCacheGate)
             {
-                var candidate = new EndpointAudioFormat(rate, precision.Item1, precision.Item2, layout.Channels, layout.Mask, precision.Item3);
-                if (access.Supports(ToWave(candidate))) supported.Add(candidate);
+                if (_probeCache.TryGetValue(cacheKey, out var cached) && nowTicks - cached.CapturedTicks < ProbeCacheTtlTicks)
+                    supported = cached.Supported;
+            }
+            if (supported is null)
+            {
+                supported = new List<EndpointAudioFormat>();
+                foreach (var rate in rates)
+                foreach (var layout in layouts)
+                foreach (var precision in new[] { (16, 16, "pcm"), (24, 24, "pcm"), (32, 24, "pcm"), (32, 32, "pcm"), (32, 32, "float") })
+                {
+                    var candidate = new EndpointAudioFormat(rate, precision.Item1, precision.Item2, layout.Channels, layout.Mask, precision.Item3);
+                    if (access.Supports(ToWave(candidate))) supported.Add(candidate);
+                }
+                lock (_probeCacheGate)
+                {
+                    if (_probeCache.Count >= 16) _probeCache.Clear();
+                    _probeCache[cacheKey] = (nowTicks, supported);
+                }
             }
             var canSet = access.PolicyAvailable && actual is not null;
             if (!access.PolicyAvailable) diagnostic ??= "IPolicyConfig unavailable; the Windows endpoint format cannot be changed.";
@@ -144,6 +170,7 @@ internal sealed unsafe partial class DeviceAudioFormat : IDeviceAudioFormat
             MemoryMarshal.Write(mixBytes, in mix);
             try
             {
+                InvalidateProbeCache();
                 access.Set(wave, mixBytes);
                 using var independent = new Access(device);
                 // Device bits/layout come from documented IPropertyStore PKEY_AudioEngine_DeviceFormat,

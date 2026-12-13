@@ -15,7 +15,7 @@ public sealed class AnalysisBatchJob : IDisposable
     int budget;
     long? current;
 
-    public void Start(long[] trackIds, int seconds, Func<long, CancellationToken, Task<JsonObject>> analyze)
+    public void Start(long[] trackIds, int seconds, Func<long, CancellationToken, Task<JsonObject>> analyze, Action? onFinished = null)
     {
         if (trackIds.Length is < 1 or > 20 || trackIds.Distinct().Count() != trackIds.Length)
             throw new ArgumentException("Requires 1–20 distinct trackIds");
@@ -45,6 +45,7 @@ public sealed class AnalysisBatchJob : IDisposable
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested)
                 { lock (gate) { state = state == "cancelling" ? "cancelled" : "budget_exhausted"; current = null; elapsed.Stop(); } }
+                finally { onFinished?.Invoke(); }
             });
         }
     }

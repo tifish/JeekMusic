@@ -17,8 +17,6 @@ import javax.inject.Inject
 class PcmDecoder @Inject constructor(
     @param:ApplicationContext private val context: Context,
 ) {
-    fun windows(startMs: Long, durationMs: Long) = PcmContract.windows(startMs, durationMs)
-
     // Fail closed: never substitute the physical file head for a CUE subtrack.
     fun decode(uri: Uri, windowsMs: List<LongRange>, rate: Int = AudioTagger.SAMPLE_RATE,
         checkCancelled: () -> Unit = {}): FloatArray? = decodeWindows(uri, windowsMs, rate, checkCancelled)
@@ -94,9 +92,12 @@ class PcmDecoder @Inject constructor(
                         buffer.limit(info.offset + info.size)
                         val channels = outputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
                         val sampleRate = outputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-                        val floatPcm = outputFormat.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
-                            outputFormat.getInteger(MediaFormat.KEY_PCM_ENCODING) == AudioFormat.ENCODING_PCM_FLOAT
-                        val frameBytes = channels * if (floatPcm) 4 else 2
+                        val encoding = if (outputFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                            outputFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                        } else {
+                            AudioFormat.ENCODING_PCM_16BIT
+                        }
+                        val frameBytes = channels * bytesPerSample(encoding)
                         val total = info.size / frameBytes
                         fun frameAt(time: Long) = kotlin.math.ceil((time - info.presentationTimeUs) * sampleRate / 1_000_000.0).toInt().coerceIn(0, total)
                         val first = frameAt(startUs)
@@ -119,24 +120,64 @@ class PcmDecoder @Inject constructor(
         downsample(decoded.copyOf(count), sourceRate, rate).forEach(out::add)
     }
 
+    private fun bytesPerSample(encoding: Int): Int = when (encoding) {
+        AudioFormat.ENCODING_PCM_8BIT -> 1
+        AudioFormat.ENCODING_PCM_FLOAT -> 4
+        AudioFormat.ENCODING_PCM_24BIT_PACKED -> 3
+        AudioFormat.ENCODING_PCM_32BIT -> 4
+        else -> 2
+    }
+
     private fun appendMono(buffer: java.nio.ByteBuffer, format: MediaFormat, out: FloatList) {
         val channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
         // Arithmetic mean, finite and bounded, identical to desktop v5.
         val scale = 1.0 / channels
         val encoding = if (format.containsKey(MediaFormat.KEY_PCM_ENCODING)) format.getInteger(MediaFormat.KEY_PCM_ENCODING) else AudioFormat.ENCODING_PCM_16BIT
-        if (encoding == AudioFormat.ENCODING_PCM_FLOAT) {
-            val floats = buffer.asFloatBuffer()
-            while (floats.remaining() >= channels) {
-                var sum = 0.0
-                repeat(channels) { sum += PcmContract.sample(floats.get()) }
-                out.add((sum * scale).toFloat())
+        when (encoding) {
+            AudioFormat.ENCODING_PCM_FLOAT -> {
+                val floats = buffer.asFloatBuffer()
+                while (floats.remaining() >= channels) {
+                    var sum = 0.0
+                    repeat(channels) { sum += PcmContract.sample(floats.get()) }
+                    out.add((sum * scale).toFloat())
+                }
             }
-        } else {
-            val shorts = buffer.asShortBuffer()
-            while (shorts.remaining() >= channels) {
-                var sum = 0.0
-                repeat(channels) { sum += shorts.get() / 32768f }
-                out.add((sum * scale).toFloat())
+            AudioFormat.ENCODING_PCM_24BIT_PACKED -> {
+                val frameBytes = channels * 3
+                while (buffer.remaining() >= frameBytes) {
+                    var sum = 0.0
+                    repeat(channels) {
+                        val b0 = buffer.get().toInt() and 0xFF
+                        val b1 = buffer.get().toInt() and 0xFF
+                        val b2 = buffer.get().toInt() // sign-extended MSB
+                        val sample = (b2 shl 16) or (b1 shl 8) or b0
+                        sum += sample / 8388608.0
+                    }
+                    out.add((sum * scale).toFloat())
+                }
+            }
+            AudioFormat.ENCODING_PCM_32BIT -> {
+                val ints = buffer.asIntBuffer()
+                while (ints.remaining() >= channels) {
+                    var sum = 0.0
+                    repeat(channels) { sum += ints.get() / 2147483648.0 }
+                    out.add((sum * scale).toFloat())
+                }
+            }
+            AudioFormat.ENCODING_PCM_8BIT -> {
+                while (buffer.remaining() >= channels) {
+                    var sum = 0.0
+                    repeat(channels) { sum += ((buffer.get().toInt() and 0xFF) - 128) / 128.0 }
+                    out.add((sum * scale).toFloat())
+                }
+            }
+            else -> {
+                val shorts = buffer.asShortBuffer()
+                while (shorts.remaining() >= channels) {
+                    var sum = 0.0
+                    repeat(channels) { sum += shorts.get() / 32768f }
+                    out.add((sum * scale).toFloat())
+                }
             }
         }
     }

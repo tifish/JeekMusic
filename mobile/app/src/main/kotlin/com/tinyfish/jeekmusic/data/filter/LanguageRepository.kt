@@ -3,20 +3,22 @@ package com.tinyfish.jeekmusic.data.filter
 import androidx.room.withTransaction
 import com.tinyfish.jeekmusic.analysis.SingingLanguage
 import com.tinyfish.jeekmusic.data.db.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
 class LanguageRepository @Inject constructor(private val db: JeekDatabase) {
-    private val library = combine(db.trackDao().observeAll(), db.languageDao().observeAll()) { tracks, entries ->
+    private val library = combine(db.trackDao().observeLanguageKeys(), db.languageDao().observeAll()) { tracks, entries ->
         val signatures = tracks.associate { it.trackKey to it.languageSignature() }
         val results = entries.filter { signatures[it.trackKey] == it.signature && it.state != "auto" }.groupBy { it.trackKey }.mapValues { (_, values) ->
             (values.firstOrNull { it.source == "MANUAL" } ?: values.first()).result()
         }
         tracks.size to results
-    }
+    }.flowOn(Dispatchers.Default)
     val results = library.map { it.second }
     val coverage = library.map { (total, results) -> LanguageCoverage(total, results.size,
         results.values.count { it.state == "known" }, results.values.count { it.state == "instrumental" }, results.values.count { it.state == "unknown" }) }

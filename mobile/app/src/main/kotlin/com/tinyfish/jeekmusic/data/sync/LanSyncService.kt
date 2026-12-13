@@ -47,7 +47,6 @@ class LanSyncService @Inject constructor(
     private val ledgerStore: LanSyncLedger,
     private val fileDatabase: LanFileDatabase,
     internal val localFileIndex: com.tinyfish.jeekmusic.data.scanner.LocalFileIndex,
-    private val tree: DocumentTree,
     private val library: LibraryRepository,
     private val scanner: LibraryScanner,
     internal val db: JeekDatabase,
@@ -378,7 +377,6 @@ class LanSyncService @Inject constructor(
     }
     private val _revision = MutableStateFlow(0)
     val revision = _revision.asStateFlow()
-    private val partials = File(context.filesDir, "lan-partials").apply { mkdirs() }
     // Loaded only inside gate on IO, never during UI/Hilt construction. This service is the
     // only ledger writer; its gate serializes all mutations, including local recovery/cleanup.
     private var ledger = JSONObject()
@@ -864,11 +862,6 @@ class LanSyncService @Inject constructor(
             }
         }
     }
-    private fun folder(m: JSONObject): LibraryFolderEntity {
-        LanMappingTargets.requireCurrent(m)
-        require(DocumentsContract.getTreeDocumentId(Uri.parse(m.getString("treeUri")))==m.getString("documentId")) { "Mapping must use the selected directory itself" }
-        return LibraryFolderEntity(treeUri=m.getString("treeUri"),treeDocumentId=m.getString("documentId"),volumeName=m.getString("volume"),relativePath=m.getString("relative"),displayName=m.getString("name"),addedAt=0)
-    }
     private fun localBoundary(folder: LibraryFolderEntity, path: String = "") {
         val volume = context.getSystemService(StorageManager::class.java).storageVolumes.singleOrNull { it.mediaStoreVolumeName == folder.volumeName }?.directory ?: error("Storage offline")
         val root = File(volume, folder.relativePath.trimEnd('/'))
@@ -879,8 +872,6 @@ class LanSyncService @Inject constructor(
             require(target.canonicalPath == target.absolutePath) { "Linked destination rejected" }
         }
     }
-    @Deprecated("Bidirectional sync has no local-only cleanup")
-    suspend fun clean(root: String): Unit=throw IllegalStateException("Remove the mapping to keep files. Ordinary tracked deletions propagate during sync.")
     fun resolveConflict(id: String,choice: String) {
         scope.launch(Dispatchers.IO) {
             try {

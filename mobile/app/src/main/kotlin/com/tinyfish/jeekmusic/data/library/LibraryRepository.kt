@@ -60,7 +60,7 @@ class LibraryRepository @Inject constructor(
     private val sorter: SongSorter,
 ) {
     /** 根级音乐文件夹；歌曲数只算符合筛选的（需求 M-6），文件夹本身总是显示。 */
-    val folders: Flow<List<FolderWithCount>> = combine(folderDao.observeWithCounts(null,null,null), trackDao.observeAll(), tagFilter.allowedKeys) { folders, tracks, allowed ->
+    val folders: Flow<List<FolderWithCount>> = combine(folderDao.observeWithCounts(null,null,null), trackDao.observeFolderKeys(), tagFilter.allowedKeys) { folders, tracks, allowed ->
         val counts = tracks.filterByTags(allowed) { it.trackKey }.groupingBy { it.folderId }.eachCount()
         folders.map { it.copy(trackCount = counts[it.folder.id] ?: 0) }
     }.flowOn(Dispatchers.Default)

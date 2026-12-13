@@ -1,360 +1,134 @@
 {
-  "description": "智能标签分类（需求 M-1、M-8、M-10）。scores 是校准曲库里真实歌曲的 YAMNet 得分（mobile/tools/calibration/）；mood / voice / genre 是单个维度的判断；classify 是完整的分类（features 的模型得分为 null 表示还没用模型分析过，expected 里 null 表示这个维度没有结果）；tagOf 是存储名 → 标签（兼容旧值）",
-  "scores": {
-    "pokerFace": {
-      "vocal": 2.164,
-      "classical": -5.564,
-      "calm": 0.0005,
-      "energy": 0.1898,
-      "orchestra": 0.0
-    },
-    "baby": {
-      "vocal": 3.53,
-      "classical": -5.373,
-      "calm": 0.0013,
-      "energy": 0.1592,
-      "orchestra": 0.0
-    },
-    "starFish": {
-      "vocal": 0.563,
-      "classical": -3.074,
-      "calm": 0.094,
-      "energy": 0.0208,
-      "orchestra": 0.0023
-    },
-    "nocturne": {
-      "vocal": -3.824,
-      "classical": 0.969,
-      "calm": 0.0444,
-      "energy": 0.0008,
-      "orchestra": 0.0
-    },
-    "gymnopedie": {
-      "vocal": -4.975,
-      "classical": 0.742,
-      "calm": 0.0224,
-      "energy": 0.0001,
-      "orchestra": 0.0626
-    },
-    "hungarianDance": {
-      "vocal": -3.195,
-      "classical": 2.29,
-      "calm": 0.0031,
-      "energy": 0.0016,
-      "orchestra": 0.253
-    },
-    "jupiter": {
-      "vocal": -4.195,
-      "classical": 0.468,
-      "calm": 0.0085,
-      "energy": 0.0039,
-      "orchestra": 0.1634
-    },
-    "violinCover": {
-      "vocal": -5.78,
-      "classical": -2.63,
-      "calm": 0.0042,
-      "energy": 0.0065,
-      "orchestra": 0.0026
-    },
-    "upbeat": {
-      "vocal": 1.0,
-      "classical": -3.0,
-      "calm": 0.004,
-      "energy": 0.12,
-      "orchestra": 0.0
-    },
-    "jazz": {
-      "vocal": -3.0,
-      "classical": -1.0,
-      "calm": 0.01,
-      "energy": 0.01,
-      "orchestra": 0.0
-    },
-    "pianPianXiHuanNi": {
-      "vocal": -1.3,
-      "classical": -2.918,
-      "calm": 0.05,
-      "energy": 0.0,
-      "orchestra": 0.0
-    }
-  },
-  "mood": [
-    {
-      "description": "舞曲 → 运动",
-      "scores": "pokerFace",
-      "sensitivity": "NORMAL",
-      "expected": "SPORT"
-    },
-    {
-      "description": "舞曲 → 运动",
-      "scores": "baby",
-      "sensitivity": "NORMAL",
-      "expected": "SPORT"
-    },
-    {
-      "description": "慢歌 → 非运动（周深 - 星鱼）",
-      "scores": "starFish",
-      "sensitivity": "NORMAL",
-      "expected": "NON_SPORT"
-    },
-    {
-      "description": "肖邦夜曲 → 非运动",
-      "scores": "nocturne",
-      "sensitivity": "NORMAL",
-      "expected": "NON_SPORT"
-    },
-    {
-      "description": "慢板 → 非运动",
-      "scores": "gymnopedie",
-      "sensitivity": "NORMAL",
-      "expected": "NON_SPORT"
-    },
-    {
-      "description": "大编制管弦乐的快板以前\"都不是\"，现在算非运动",
-      "scores": "hungarianDance",
-      "sensitivity": "NORMAL",
-      "expected": "NON_SPORT"
-    },
-    {
-      "description": "管弦乐 → 非运动",
-      "scores": "jupiter",
-      "sensitivity": "NORMAL",
-      "expected": "NON_SPORT"
-    },
-    {
-      "description": "固定普通：旧 LOOSE 输入不能恢复宽松门槛",
-      "scores": "upbeat",
-      "sensitivity": "LOOSE",
-      "expected": "NON_SPORT"
-    },
-    {
-      "description": "固定普通：旧 NORMAL 输入不能恢复宽松门槛",
-      "scores": "upbeat",
-      "sensitivity": "NORMAL",
-      "expected": "NON_SPORT"
-    },
-    {
-      "description": "固定普通：旧 STRICT 输入不能恢复宽松门槛",
-      "scores": "upbeat",
-      "sensitivity": "STRICT",
-      "expected": "NON_SPORT"
-    },
-    {
-      "description": "舞曲在严格档也是运动",
-      "scores": "pokerFace",
-      "sensitivity": "STRICT",
-      "expected": "SPORT"
-    }
-  ],
-  "voice": [
-    {
-      "description": "人声",
-      "scores": "pokerFace",
-      "expected": "VOCAL"
-    },
-    {
-      "description": "人声",
-      "scores": "starFish",
-      "expected": "VOCAL"
-    },
-    {
-      "description": "纯音乐",
-      "scores": "nocturne",
-      "expected": "INSTRUMENTAL"
-    },
-    {
-      "description": "小提琴翻奏流行歌",
-      "scores": "violinCover",
-      "expected": "INSTRUMENTAL"
-    }
-  ],
-  "genre": [
-    {
-      "description": "流行",
-      "scores": "pokerFace",
-      "expected": "NON_CLASSICAL"
-    },
-    {
-      "description": "流行",
-      "scores": "starFish",
-      "expected": "NON_CLASSICAL"
-    },
-    {
-      "description": "肖邦夜曲",
-      "scores": "nocturne",
-      "expected": "CLASSICAL"
-    },
-    {
-      "description": "管弦乐",
-      "scores": "jupiter",
-      "expected": "CLASSICAL"
-    },
-    {
-      "description": "爵士、配乐等以前\"都不是\"的，现在算非古典",
-      "scores": "jazz",
-      "expected": "NON_CLASSICAL"
-    },
-    {
-      "description": "小提琴翻奏流行歌不算古典",
-      "scores": "violinCover",
-      "expected": "NON_CLASSICAL"
-    },
-    {
-      "description": "区瑞强 - 偏偏喜欢你：旧算法（钢琴、弦乐也算古典）得分 0.82，被判为古典",
-      "scores": "pianPianXiHuanNi",
-      "expected": "NON_CLASSICAL"
-    }
-  ],
+  "description": "智能标签分类（需求 M-1、M-8、M-10）：CLAP2-XXS v7 四维零样本分类、曲名古典补救及 tagOf 旧存储名兼容。",
   "classify": [
     {
-      "description": "v3 的得分 0.0 在旧阈值下是非古典",
+      "description": "v7 动感人声舞曲：运动、人声、非古典、非安静（即使 calm 达阈值也因运动互斥为非安静）",
       "sensitivity": "NORMAL",
       "classicalTitle": false,
       "features": {
-        "analyzerVersion": 3,
-        "bpm": null,
-        "bpmConfidence": 0.0,
-        "loudness": -20.0,
-        "loudnessRange": 5.0,
-        "onsetRate": 1.0,
-        "centroidHz": 1000.0,
-        "lowRatio": 0.3,
-        "vocalScore": -4.0,
-        "classicalScore": 0.0,
-        "calmLevel": 0.01,
-        "energyLevel": 0.01,
+        "analyzerVersion": 7,
+        "bpm": 128.0,
+        "bpmConfidence": 3.0,
+        "loudness": -7.5,
+        "loudnessRange": 4.0,
+        "onsetRate": 3.5,
+        "centroidHz": 1800.0,
+        "lowRatio": 0.45,
+        "vocalScore": 0.12,
+        "classicalScore": -0.15,
+        "calmLevel": 0.05,
+        "energyLevel": 0.11,
         "orchestraLevel": 0.0
-      },
-      "expected": {
-        "MOOD": "NON_SPORT",
-        "VOICE": "INSTRUMENTAL",
-        "GENRE": "NON_CLASSICAL"
-      }
-    },
-    {
-      "description": "v4 的得分 0.0 在新阈值下是古典",
-      "sensitivity": "NORMAL",
-      "classicalTitle": false,
-      "features": {
-        "analyzerVersion": 4,
-        "bpm": null,
-        "bpmConfidence": 0.0,
-        "loudness": -20.0,
-        "loudnessRange": 5.0,
-        "onsetRate": 1.0,
-        "centroidHz": 1000.0,
-        "lowRatio": 0.3,
-        "vocalScore": -4.0,
-        "classicalScore": 0.0,
-        "calmLevel": 0.01,
-        "energyLevel": 0.01,
-        "orchestraLevel": 0.0
-      },
-      "expected": {
-        "MOOD": "NON_SPORT",
-        "VOICE": "INSTRUMENTAL",
-        "GENRE": "CLASSICAL"
-      }
-    },
-    {
-      "description": "模型判为非古典",
-      "sensitivity": "NORMAL",
-      "classicalTitle": false,
-      "features": {
-        "analyzerVersion": 4,
-        "bpm": null,
-        "bpmConfidence": 0.0,
-        "loudness": -20.0,
-        "loudnessRange": 5.0,
-        "onsetRate": 1.0,
-        "centroidHz": 1000.0,
-        "lowRatio": 0.3,
-        "vocalScore": -4.0,
-        "classicalScore": -2.0,
-        "calmLevel": 0.01,
-        "energyLevel": 0.01,
-        "orchestraLevel": 0.0
-      },
-      "expected": {
-        "MOOD": "NON_SPORT",
-        "VOICE": "INSTRUMENTAL",
-        "GENRE": "NON_CLASSICAL"
-      }
-    },
-    {
-      "description": "曲名补救：模型判为非古典，曲名有古典标志时算古典",
-      "sensitivity": "NORMAL",
-      "classicalTitle": true,
-      "features": {
-        "analyzerVersion": 4,
-        "bpm": null,
-        "bpmConfidence": 0.0,
-        "loudness": -20.0,
-        "loudnessRange": 5.0,
-        "onsetRate": 1.0,
-        "centroidHz": 1000.0,
-        "lowRatio": 0.3,
-        "vocalScore": -4.0,
-        "classicalScore": -2.0,
-        "calmLevel": 0.01,
-        "energyLevel": 0.01,
-        "orchestraLevel": 0.0
-      },
-      "expected": {
-        "MOOD": "NON_SPORT",
-        "VOICE": "INSTRUMENTAL",
-        "GENRE": "CLASSICAL"
-      }
-    },
-    {
-      "description": "没有模型得分时只用旧规则判断运动",
-      "sensitivity": "NORMAL",
-      "classicalTitle": false,
-      "features": {
-        "analyzerVersion": 2,
-        "bpm": 118.0,
-        "bpmConfidence": 7.0,
-        "loudness": -7.9,
-        "loudnessRange": 5.0,
-        "onsetRate": 3.41,
-        "centroidHz": 1439.0,
-        "lowRatio": 0.51,
-        "vocalScore": null,
-        "classicalScore": null,
-        "calmLevel": null,
-        "energyLevel": null,
-        "orchestraLevel": null
       },
       "expected": {
         "MOOD": "SPORT",
-        "VOICE": null,
-        "GENRE": null
+        "VOICE": "VOCAL",
+        "GENRE": "NON_CLASSICAL",
+        "CALMNESS": "NON_CALM"
       }
     },
     {
-      "description": "没有模型得分、曲名有古典标志：只能判断出古典",
+      "description": "v7 舒缓古典纯音乐：非运动、纯音乐、古典、安静",
+      "sensitivity": "NORMAL",
+      "classicalTitle": false,
+      "features": {
+        "analyzerVersion": 7,
+        "bpm": 72.0,
+        "bpmConfidence": 1.2,
+        "loudness": -22.0,
+        "loudnessRange": 10.0,
+        "onsetRate": 0.8,
+        "centroidHz": 900.0,
+        "lowRatio": 0.25,
+        "vocalScore": -0.18,
+        "classicalScore": 0.14,
+        "calmLevel": 0.16,
+        "energyLevel": -0.12,
+        "orchestraLevel": 0.0
+      },
+      "expected": {
+        "MOOD": "NON_SPORT",
+        "VOICE": "INSTRUMENTAL",
+        "GENRE": "CLASSICAL",
+        "CALMNESS": "CALM"
+      }
+    },
+    {
+      "description": "v7 曲名补救：模型判为非古典，曲名有古典标志时算古典",
       "sensitivity": "NORMAL",
       "classicalTitle": true,
       "features": {
-        "analyzerVersion": 2,
-        "bpm": 80.0,
-        "bpmConfidence": 7.0,
+        "analyzerVersion": 7,
+        "bpm": null,
+        "bpmConfidence": 0.0,
         "loudness": -20.0,
         "loudnessRange": 5.0,
         "onsetRate": 1.0,
         "centroidHz": 1000.0,
         "lowRatio": 0.3,
-        "vocalScore": null,
-        "classicalScore": null,
-        "calmLevel": null,
-        "energyLevel": null,
-        "orchestraLevel": null
+        "vocalScore": -0.10,
+        "classicalScore": -0.08,
+        "calmLevel": 0.01,
+        "energyLevel": -0.05,
+        "orchestraLevel": 0.0
       },
       "expected": {
         "MOOD": "NON_SPORT",
+        "VOICE": "INSTRUMENTAL",
+        "GENRE": "CLASSICAL",
+        "CALMNESS": "NON_CALM"
+      }
+    },
+    {
+      "description": "历史旧版本分析结果（< v7）不再生成自动标签，仅保留曲名古典补救",
+      "sensitivity": "NORMAL",
+      "classicalTitle": true,
+      "features": {
+        "analyzerVersion": 6,
+        "bpm": 120.0,
+        "bpmConfidence": 5.0,
+        "loudness": -8.0,
+        "loudnessRange": 5.0,
+        "onsetRate": 3.0,
+        "centroidHz": 1200.0,
+        "lowRatio": 0.4,
+        "vocalScore": 1.0,
+        "classicalScore": -1.0,
+        "calmLevel": 0.01,
+        "energyLevel": 0.2,
+        "orchestraLevel": 0.0
+      },
+      "expected": {
+        "MOOD": null,
         "VOICE": null,
-        "GENRE": "CLASSICAL"
+        "GENRE": "CLASSICAL",
+        "CALMNESS": null
+      }
+    },
+    {
+      "description": "固定阈值策略：旧 LOOSE/STRICT 枚举输入与 NORMAL 一致",
+      "sensitivity": "LOOSE",
+      "classicalTitle": false,
+      "features": {
+        "analyzerVersion": 7,
+        "bpm": null,
+        "bpmConfidence": 0.0,
+        "loudness": -12.0,
+        "loudnessRange": 5.0,
+        "onsetRate": 2.0,
+        "centroidHz": 1200.0,
+        "lowRatio": 0.3,
+        "vocalScore": 0.05,
+        "classicalScore": -0.05,
+        "calmLevel": -0.02,
+        "energyLevel": 0.02,
+        "orchestraLevel": 0.0
+      },
+      "expected": {
+        "MOOD": "NON_SPORT",
+        "VOICE": "VOCAL",
+        "GENRE": "NON_CLASSICAL",
+        "CALMNESS": "NON_CALM"
       }
     }
   ],

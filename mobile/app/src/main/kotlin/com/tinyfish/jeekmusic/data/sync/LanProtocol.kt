@@ -58,6 +58,8 @@ internal class LanProtocol(
     var requestCount=0L
         private set
     @Volatile private var cancelled = false
+    @Volatile private var probeSockets: MutableSet<Socket>? = null
+    @Volatile private var probeLatch: java.util.concurrent.CountDownLatch? = null
     private val activePlan = java.util.concurrent.atomic.AtomicReference<String?>(null)
     internal val pendingPlanJobId: String? get() = activePlan.get()
     @Volatile internal var remoteCancellationState = "none"
@@ -69,7 +71,13 @@ internal class LanProtocol(
             remoteCancellationState=try { LanProtocol(connection, networkPolicy).use { it.call("plan_cancel",JSONObject().put("job",id)).optString("state","unreachable") } } catch(_: Exception) { "unreachable" }
         } } catch(_: java.util.concurrent.RejectedExecutionException) { remoteCancellationState="unreachable" }
     }
-    fun cancel() { cancelled = true; runCatching { active?.close() }; cancelRemotePlan() }
+    fun cancel() {
+        cancelled = true
+        runCatching { active?.close() }
+        probeSockets?.toList()?.forEach { s -> runCatching { networkPolicy?.release(s) ?: s.close() } }
+        probeLatch?.countDown()
+        cancelRemotePlan()
+    }
     override fun close() { runCatching { active?.close() }; rawSocket?.let { networkPolicy?.release(it) }; rawSocket = null; active = null; input = null; output = null; authenticated = false }
     private fun pause(milliseconds: Long) {
         var remaining = milliseconds
@@ -295,58 +303,66 @@ internal class LanProtocol(
         val remaining = java.util.concurrent.atomic.AtomicInteger(pending.size)
         val done = java.util.concurrent.CountDownLatch(1)
         val sockets = java.util.concurrent.ConcurrentHashMap.newKeySet<Socket>()
-
-        val threads = pending.map { ep ->
-            Thread({
-                var localSocket: Socket? = null
-                try {
-                    if (cancelled || winner.get() != null || fatal.get() != null) return@Thread
-                    val opened = openEndpoint(ep, pin, LAN_CONNECT_TIMEOUT_MS) { s ->
-                        localSocket = s
-                        sockets.add(s)
-                        if (cancelled || winner.get() != null || fatal.get() != null) runCatching { s.close() }
-                    }
-                    if (!cancelled && winner.compareAndSet(null, opened)) {
-                        sockets.remove(opened.rawSocket)
-                        done.countDown()
-                    } else {
-                        opened.closeQuietly(networkPolicy)
-                    }
-                } catch (e: Exception) {
-                    if (winner.get() == null) {
-                        if (isFatalConnectError(e)) {
-                            fatal.compareAndSet(null, e)
+        probeSockets = sockets
+        probeLatch = done
+        try {
+            if (cancelled) throw java.io.IOException("LAN transfer cancelled")
+            val threads = pending.map { ep ->
+                Thread({
+                    var localSocket: Socket? = null
+                    try {
+                        if (cancelled || winner.get() != null || fatal.get() != null) return@Thread
+                        val opened = openEndpoint(ep, pin, LAN_CONNECT_TIMEOUT_MS) { s ->
+                            localSocket = s
+                            sockets.add(s)
+                            if (cancelled || winner.get() != null || fatal.get() != null) runCatching { s.close() }
+                        }
+                        if (!cancelled && winner.compareAndSet(null, opened)) {
+                            sockets.remove(opened.rawSocket)
                             done.countDown()
                         } else {
-                            firstIo.compareAndSet(null, e)
+                            opened.closeQuietly(networkPolicy)
                         }
+                    } catch (e: Exception) {
+                        if (winner.get() == null) {
+                            if (isFatalConnectError(e)) {
+                                fatal.compareAndSet(null, e)
+                                done.countDown()
+                            } else {
+                                firstIo.compareAndSet(null, e)
+                            }
+                        }
+                    } finally {
+                        localSocket?.let { sockets.remove(it) }
+                        if (remaining.decrementAndGet() == 0) done.countDown()
                     }
-                } finally {
-                    localSocket?.let { sockets.remove(it) }
-                    if (remaining.decrementAndGet() == 0) done.countDown()
+                }, "LAN probe ${ep.host}:${ep.port}").apply {
+                    isDaemon = true
+                    start()
                 }
-            }, "LAN probe ${ep.host}:${ep.port}").apply {
-                isDaemon = true
-                start()
             }
-        }
 
-        done.await()
-        val chosen = winner.get()
-        // Close losing sockets promptly so background probes don't linger.
-        sockets.forEach { s -> runCatching { networkPolicy?.release(s) ?: s.close() } }
-        if (chosen != null) {
-            if (cancelled) {
-                chosen.closeQuietly(networkPolicy)
-                throw java.io.IOException("LAN transfer cancelled")
+            done.await()
+            val chosen = winner.get()
+            // Close losing sockets promptly so background probes don't linger.
+            sockets.forEach { s -> runCatching { networkPolicy?.release(s) ?: s.close() } }
+            if (chosen != null) {
+                if (cancelled) {
+                    chosen.closeQuietly(networkPolicy)
+                    throw java.io.IOException("LAN transfer cancelled")
+                }
+                adopt(chosen, viaLan = true)
+                return true
             }
-            adopt(chosen, viaLan = true)
-            return true
+            if (cancelled) throw java.io.IOException("LAN transfer cancelled")
+            threads.forEach { runCatching { it.join(50) } }
+            fatal.get()?.let { throw it }
+            firstIo.get()?.let(onFirstError)
+            return false
+        } finally {
+            probeSockets = null
+            probeLatch = null
         }
-        threads.forEach { runCatching { it.join(50) } }
-        fatal.get()?.let { throw it }
-        firstIo.get()?.let(onFirstError)
-        return false
     }
 
     private fun isFatalConnectError(e: Exception): Boolean = isFatalConnectError(e, cancelled)

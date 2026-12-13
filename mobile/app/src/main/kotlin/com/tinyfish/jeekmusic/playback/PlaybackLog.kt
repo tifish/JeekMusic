@@ -7,6 +7,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -19,17 +20,20 @@ import javax.inject.Singleton
 @Singleton
 class PlaybackLog @Inject constructor(@param:ApplicationContext context: Context) {
     private val file = File(context.getExternalFilesDir(null) ?: context.filesDir, "playback-log.txt")
+    private val writer = Executors.newSingleThreadExecutor { task -> Thread(task, "PlaybackLog").apply { isDaemon = true } }
     private val format = SimpleDateFormat("MM-dd HH:mm:ss", Locale.US)
 
-    @Synchronized
     fun add(event: String) {
         Log.i(TAG, event)
-        runCatching {
-            if (file.length() > MAX_BYTES) {
-                val text = file.readText()
-                file.writeText(text.substring(text.length / 2).substringAfter('\n'))
+        val now = Date()
+        writer.execute {
+            runCatching {
+                if (file.length() > MAX_BYTES) {
+                    val text = file.readText()
+                    file.writeText(text.substring(text.length / 2).substringAfter('\n'))
+                }
+                file.appendText("${format.format(now)} $event\n")
             }
-            file.appendText("${format.format(Date())} $event\n")
         }
     }
 

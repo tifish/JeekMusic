@@ -89,14 +89,14 @@ public sealed class LanSecurityTests
         await unwrapped.ReadExactlyAsync(remaining);
         Assert.Equal(tlsClientHello, remaining);
 
-        // Public/non-RFC1918 proxy IP also has PROXY v2 header parsed (no source IP restriction).
+        // Untrusted public remote IP must not spoof client IP via PROXY v2 header.
         var (pubClientIp, pubProxied, pubUnwrapped) = await ProxyProtocolV2.UnwrapAsync(
             new MemoryStream(proxiedPayload), System.Net.IPAddress.Parse("198.51.100.9"), CancellationToken.None);
-        Assert.True(pubProxied);
-        Assert.Equal("203.0.113.42", pubClientIp.ToString());
-        var pubRemaining = new byte[tlsClientHello.Length];
+        Assert.False(pubProxied);
+        Assert.Equal("198.51.100.9", pubClientIp.ToString());
+        var pubRemaining = new byte[proxiedPayload.Length];
         await pubUnwrapped.ReadExactlyAsync(pubRemaining);
-        Assert.Equal(tlsClientHello, pubRemaining);
+        Assert.Equal(proxiedPayload, pubRemaining);
 
         // Direct TLS client without PROXY header (LAN or public): passes through untouched with exact bytes.
         var (lanIp, lanProxied, lanStream) = await ProxyProtocolV2.UnwrapAsync(

@@ -37,6 +37,7 @@ import com.tinyfish.jeekmusic.data.library.PlayingFiles
 import com.tinyfish.jeekmusic.data.settings.LowPowerMode
 import com.tinyfish.jeekmusic.data.settings.SettingsRepository
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -65,7 +66,11 @@ class PlaybackService : MediaLibraryService() {
     @Inject lateinit var embedDownloaded: EmbedDownloadedScheduler
     @Inject lateinit var playbackLog: PlaybackLog
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, error ->
+            if (::playbackLog.isInitialized) playbackLog.add("playback coroutine failed: ${error.javaClass.simpleName}: ${error.message}")
+        },
+    )
     private val mainHandler = Handler(Looper.getMainLooper())
     private var session: MediaLibrarySession? = null
     private var navigationController: ListenableFuture<MediaController>? = null
@@ -317,8 +322,23 @@ class PlaybackService : MediaLibraryService() {
 
     private fun savePositionBlocking() {
         val player = session?.player ?: return
-        if (player.mediaItemCount == 0) return
-        runBlocking { persistence.saveState(player.currentMediaItemIndex, player.currentPosition, player.shuffleModeEnabled, player.repeatMode) }
+        val pendingQueue = saveQueueJob?.isActive == true
+        if (pendingQueue) {
+            saveQueueJob?.cancel()
+            saveQueueJob = null
+        }
+        val items = if (pendingQueue) savedItemsOf(player) else null
+        if (items == null && player.mediaItemCount == 0) return
+        val index = player.currentMediaItemIndex
+        val position = player.currentPosition
+        val shuffle = player.shuffleModeEnabled
+        val repeat = player.repeatMode
+        runCatching {
+            runBlocking {
+                if (items != null) persistence.saveQueue(items)
+                if (player.mediaItemCount > 0) persistence.saveState(index, position, shuffle, repeat)
+            }
+        }
     }
 
     /** 队列变化（防抖 1 秒）、暂停、模式变化时保存；播放中每 10 秒保存一次进度。 */

@@ -50,7 +50,6 @@ import androidx.lifecycle.viewModelScope
 import com.tinyfish.jeekmusic.R
 import com.tinyfish.jeekmusic.analysis.Tag
 import com.tinyfish.jeekmusic.analysis.TagDimension
-import com.tinyfish.jeekmusic.analysis.TagClassifier
 import com.tinyfish.jeekmusic.analysis.modelScores
 import com.tinyfish.jeekmusic.analysis.TagInfo
 import com.tinyfish.jeekmusic.analysis.TagRepository
@@ -496,8 +495,8 @@ private fun SongInfoDialog(track: TrackEntity, viewModel: TrackMenuViewModel, on
                             "low %.0f%%".format(f.lowRatio * 100),
                         ).joinToString(" · ") + (
                             m?.let {
-                                "\nvocal %.2f · classical %.2f · sport %.2f · orchestra %.2f".format(
-                                    it.vocal, it.classical, TagClassifier.sportScore(it), it.orchestra,
+                                "\nvocal %.3f · classical %.3f · sport %.3f · calm %.3f".format(
+                                    it.vocal, it.classical, it.energy, it.calm,
                                 )
                             } ?: ""
                         ),

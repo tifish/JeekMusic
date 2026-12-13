@@ -67,6 +67,8 @@ public sealed class AppServices : IDisposable, IAsyncDisposable
         {
             Settings = settings ?? new SettingsStore();
             L.Initialize(Settings.Current.Language);
+            if (db is null && Settings.Current.LaunchAtStartup)
+                try { SystemState.SetLaunchAtStartup(true); } catch (Exception e) { Log.Warn("app", "刷新开机启动路径失败", e); }
         }
         Updates = new(Settings);
         using (LifecycleTimings.Measure("startupWork.libraryDb")) Db = db ?? new LibraryDb(AppPaths.Database);

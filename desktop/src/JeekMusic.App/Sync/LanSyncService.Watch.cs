@@ -9,6 +9,8 @@ public sealed partial class LanSyncService
     string _watchReason = "startup";
     long _watchEvents;
     bool _watchStateLoaded;
+    long _watchPersistGen;
+    readonly Lock _watchFileGate = new();
     LanManifestCache _manifestCache => _app.Library.FileIndex;
 
     string WatchStatePath => Path.Combine(Path.GetDirectoryName(Path.GetFullPath(_configPath))!, "lan-watch-state.json");
@@ -48,22 +50,29 @@ public sealed partial class LanSyncService
 
     void PersistWatchStateLocked()
     {
-        try
+        var folders = new JsonObject();
+        foreach (var (folderId, rev) in _folderChanges)
+            folders[folderId.ToString(System.Globalization.CultureInfo.InvariantCulture)] = rev;
+        var obj = new JsonObject
         {
-            var folders = new JsonObject();
-            foreach (var (folderId, rev) in _folderChanges)
-                folders[folderId.ToString(System.Globalization.CultureInfo.InvariantCulture)] = rev;
-            var obj = new JsonObject
+            ["epoch"] = _watchEpoch,
+            ["folders"] = folders,
+        };
+        var json = obj.ToJsonString();
+        var gen = Interlocked.Increment(ref _watchPersistGen);
+        var target = WatchStatePath;
+        _ = Task.Run(() =>
+        {
+            lock (_watchFileGate)
             {
-                ["epoch"] = _watchEpoch,
-                ["folders"] = folders,
-            };
-            SyncFeature.AtomicWrite(WatchStatePath, obj.ToJsonString());
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            // Best-effort persistence; in-memory counter remains monotonic.
-        }
+                if (Volatile.Read(ref _watchPersistGen) != gen) return;
+                try { SyncFeature.AtomicWrite(target, json); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    // Best-effort persistence; in-memory counter remains monotonic.
+                }
+            }
+        });
     }
 
     void OnFileMetadataChanged(long folder)

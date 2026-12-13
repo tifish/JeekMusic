@@ -44,10 +44,13 @@ public sealed class ArtistListBox : ListBox
     public IReadOnlyList<ArtistLetter> Groups => _groups;
     ScrollViewer? _scroll;
     ScrollContentPresenter? _viewport;
-    bool _queued, _attached;
+    bool _queued, _attached, _dirty = true;
     int? _targetIndex;
     int _alignmentPasses;
     int _firstVisible = -1, _lastVisible = -1;
+    Rect _lastBounds;
+    Size _lastExtent, _lastViewport;
+    Vector _lastOffset;
 
     protected override Type StyleKeyOverride => typeof(ListBox);
 
@@ -128,16 +131,26 @@ public sealed class ArtistListBox : ListBox
     }
 
     void OnScrollChanged(object? sender, ScrollChangedEventArgs e) => QueueRead();
-    void OnLayoutUpdated(object? sender, EventArgs e) => QueueRead();
+    void OnLayoutUpdated(object? sender, EventArgs e)
+    {
+        if (_targetIndex is not null || _dirty) { QueueRead(); return; }
+        var extent = _scroll?.Extent ?? default;
+        var viewport = _scroll?.Viewport ?? default;
+        var offset = _scroll?.Offset ?? default;
+        if (Bounds == _lastBounds && extent == _lastExtent && viewport == _lastViewport && offset == _lastOffset) return;
+        _lastBounds = Bounds; _lastExtent = extent; _lastViewport = viewport; _lastOffset = offset;
+        QueueRead();
+    }
 
     void QueueRead()
     {
-        if (_queued || !_attached || !IsEffectivelyVisible) return;
+        if (!_attached || !IsEffectivelyVisible) { _dirty = true; return; }
+        if (_queued) return;
         _queued = true;
         Dispatcher.UIThread.Post(() =>
         {
             _queued = false;
-            if (!_attached || !IsEffectivelyVisible) { _targetIndex = null; return; }
+            if (!_attached || !IsEffectivelyVisible) { _targetIndex = null; _dirty = true; return; }
             ReadViewport();
         }, DispatcherPriority.Loaded);
     }
@@ -156,7 +169,12 @@ public sealed class ArtistListBox : ListBox
     void ReadViewport()
     {
         _viewport ??= _scroll?.GetVisualDescendants().OfType<ScrollContentPresenter>().FirstOrDefault();
-        if (_viewport is null || _scroll is null || _viewport.Bounds.Height <= 0) return;
+        if (_viewport is null || _scroll is null || _viewport.Bounds.Height <= 0) { _dirty = true; return; }
+        _dirty = false;
+        _lastBounds = Bounds;
+        _lastExtent = _scroll.Extent;
+        _lastViewport = _scroll.Viewport;
+        _lastOffset = _scroll.Offset;
         if (_targetIndex is { } target)
         {
             // Variable-height virtualization can refine the extent after realization.

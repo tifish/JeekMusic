@@ -14,9 +14,12 @@ import com.tinyfish.jeekmusic.data.preference.LearningFailure
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.viewModelScope
 import com.tinyfish.jeekmusic.R
 import com.tinyfish.jeekmusic.data.preference.PreferenceService
 import com.tinyfish.jeekmusic.data.preference.PreferenceStore
@@ -35,7 +38,15 @@ class PreferenceViewModel @Inject constructor(val service: PreferenceService): V
     val busy=MutableStateFlow(false)
     init {
         viewModelScope.launch { service.revision.collect { refresh() } }
-        viewModelScope.launch { while(true) { try { withContext(Dispatchers.IO) { service.trainingStatus() }; refresh() } catch(e: kotlinx.coroutines.CancellationException) { throw e } catch(_: Exception) { }; kotlinx.coroutines.delay(5000) } }
+    }
+    suspend fun pollOnce() {
+        try {
+            withContext(Dispatchers.IO) { service.trainingStatus() }
+            refresh()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
     }
     suspend fun refresh()=withContext(Dispatchers.IO) { snapshot.value=service.status() }
     fun run(block: suspend () -> Unit) {
@@ -46,6 +57,15 @@ class PreferenceViewModel @Inject constructor(val service: PreferenceService): V
 
 @Composable
 fun PreferencePanel(vm: PreferenceViewModel=hiltViewModel()) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner, vm) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                vm.pollOnce()
+                kotlinx.coroutines.delay(5000)
+            }
+        }
+    }
     val data by vm.snapshot.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()

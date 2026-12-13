@@ -47,7 +47,7 @@ Windows 专用数据库位于私有数据目录 `preferences.db`；Android 位�
 
 ## 本地计算、材料与门槛
 
-共用的机器可读契约是 [personal-tag-heads-v2.json](../shared/testcases/personal-tag-heads-v2.json)，由 Core 和生产 worker 使用。以下是预定研发门槛，不是测量结果。
+共用的机器可读契约是 [personal-tag-heads-v2.json](../shared/contracts/personal-tag-heads-v2.json)，由 Core 和生产 worker 使用。以下是预定研发门槛，不是测量结果。
 
 | 维度 | 训练材料 / 节点 | 固定个人分数弃权边界 | 开发 / 独立尝试数 |
 |---|---|---|---|

@@ -40,6 +40,8 @@ public sealed class PreferenceFeature : IFeature
         panel.Children.Add(start); panel.Children.Add(stop);
         panel.Children.Add(message); panel.Children.Add(rows);
         bool busy=false;
+        string? lastSnapshotJson = null;
+        DispatcherTimer? timer = null;
         async void Run(Func<Task> action) { if(busy) return; busy=true; try { await action(); message.Text=""; } catch(Exception) { message.Text=L.T("学习操作未完成，请检查当前状态后重试。"); } finally { busy=false; Refresh(); } }
         start.Click+=(_,_)=>Run(async()=> {
             var state=s.Training.LearningStatus(); var confirm=S(state["state"])=="download_required";
@@ -57,6 +59,10 @@ public sealed class PreferenceFeature : IFeature
         void Refresh()
         {
             var snapshot=s.Status(); var workflow=snapshot["learning"]!; var running=workflow["running"]?.GetValue<bool>()==true;
+            if (timer is not null) timer.Interval = running ? TimeSpan.FromSeconds(1) : TimeSpan.FromSeconds(2);
+            var snapshotJson = snapshot.ToJsonString() + "|" + busy;
+            if (snapshotJson == lastSnapshotJson) return;
+            lastSnapshotJson = snapshotJson;
             status.Text=StateText(S(workflow["state"]));
             var failure=workflow["failure"];
             failureReason.IsVisible=failure!=null; diagnosticExpander.IsVisible=failure!=null;
@@ -88,7 +94,7 @@ public sealed class PreferenceFeature : IFeature
                 rows.Children.Add(box);
             }
         }
-        var timer=new DispatcherTimer { Interval=TimeSpan.FromSeconds(1) }; timer.Tick+=(_,_)=>Refresh(); timer.Start();
+        timer=new DispatcherTimer { Interval=TimeSpan.FromSeconds(2) }; timer.Tick+=(_,_)=>Refresh(); timer.Start();
         panel.DetachedFromVisualTree+=(_,_)=>timer.Stop(); Refresh(); return panel;
     }
 }

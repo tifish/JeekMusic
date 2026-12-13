@@ -122,100 +122,36 @@ public sealed record TrackFeatures(
     public AudioFeatures ToFeatures() => new(Bpm, BpmConfidence, Loudness, LoudnessRange, OnsetRate, CentroidHz, LowRatio);
 }
 
-/// <summary>
-/// 根据模型得分分类（移动端 TagClassifier.kt，移动端设计 §6.4）。阈值用 109 首真实歌曲的人工标注校准
-/// （mobile/tools/calibration/）；v8 音乐周期分支为未校准的保守支持条件。
-/// 规则只依赖单首歌自己的证据，新增歌曲不会改变已有歌曲的标签。
-/// </summary>
+/// <summary>CLAP2-XXS 零样本分类（AnalyzerVersion = 7）。</summary>
 public static class TagClassifier
 {
-    /// <summary>人声和乐器之比的阈值：校准集里纯音乐最高 −2.83、人声最低 −1.72，取中间。</summary>
-    public const double VocalThreshold = -2.3;
-
-    /// <summary>古典曲风类和其他曲风类之比的阈值：在两个标注集上扫过 −1.5～0.3，−0.4 的准确率都最高。</summary>
-    public const double ClassicalThreshold = -0.4;
-
-    /// <summary>从这个分析版本起 classical_score 只用曲风类；更早的结果在重新分析前沿用旧阈值。</summary>
-    private const int GenreOnlyVersion = 4;
-
-    /// <param name="f">分析结果</param>
-    /// <param name="sensitivity">Legacy compatibility input; all values use normal.</param>
+    /// <param name="f">分析结果（v7 CLAP2-XXS）</param>
+    /// <param name="sensitivity">Legacy compatibility input; all values use fixed v7 thresholds.</param>
     /// <param name="classicalTitle">歌名或专辑名里有古典作品的标志（<see cref="ClassicalTitles"/>），模型判为非古典时用它补救（需求 M-10）</param>
-    /// <returns>每个维度的标签；没有结果的维度不在字典里或值为 null</returns>
+    /// <returns>每个维度的标签；未分析或旧版本结果仅返回曲名古典补救（如有）</returns>
     public static IReadOnlyDictionary<TagDimension, Tag?> Classify(TrackFeatures f, Sensitivity sensitivity, bool classicalTitle = false)
     {
-        if (f.ModelScores() is not { } m)
+        if (f.AnalyzerVersion != AnalysisVersions.AnalyzerVersion || f.ModelScores() is not { } m)
         {
-            var legacy = new Dictionary<TagDimension, Tag?> { [TagDimension.MOOD] = LegacyMoodClassifier.Classify(f.ToFeatures(), sensitivity) };
-            // 还没用模型分析的歌：只凭曲名判断得出古典，判断不出非古典
-            if (classicalTitle) legacy[TagDimension.GENRE] = Tag.CLASSICAL;
-            return legacy;
+            var fallback = new Dictionary<TagDimension, Tag?>();
+            if (classicalTitle) fallback[TagDimension.GENRE] = Tag.CLASSICAL;
+            return fallback;
         }
-        if (f.AnalyzerVersion == 7)
-        {
-            var ev7 = global::JeekMusic.Core.Analysis.AnalysisEvidence.Parse(f.AnalysisEvidence);
-            var a7 = ev7?.Contract == 7 && ev7.Complete ? ev7.Aggregate() : null;
-            double vocal = a7?.Vocal ?? m.Vocal;
-            double classical = a7?.Classical ?? m.Classical;
-            double sport = a7?.Sport ?? m.Energy;
-            double calm = a7?.Calm ?? m.Calm;
-            bool isSport = sport >= Clap2Model.SportThreshold;
-            return new Dictionary<TagDimension, Tag?>
-            {
-                [TagDimension.MOOD] = isSport ? Tag.SPORT : Tag.NON_SPORT,
-                [TagDimension.VOICE] = vocal >= Clap2Model.VocalThreshold ? Tag.VOCAL : Tag.INSTRUMENTAL,
-                [TagDimension.GENRE] = classicalTitle || classical >= Clap2Model.ClassicalThreshold ? Tag.CLASSICAL : Tag.NON_CLASSICAL,
-                [TagDimension.CALMNESS] = !isSport && calm >= Clap2Model.CalmThreshold ? Tag.CALM : Tag.NON_CALM,
-            };
-        }
-        var evidence = f.AnalyzerVersion is 5 or 6 ? global::JeekMusic.Core.Analysis.AnalysisEvidence.Parse(f.AnalysisEvidence) : null;
-        var a = evidence?.Complete == true ? evidence.Aggregate() : null;
-        var genre = a is not null ? (a.Classical >= ClassicalThreshold ? Tag.CLASSICAL : Tag.NON_CLASSICAL) :
-            f.AnalyzerVersion >= GenreOnlyVersion ? Genre(m) : LegacyGenre(m);
+        var ev7 = global::JeekMusic.Core.Analysis.AnalysisEvidence.Parse(f.AnalysisEvidence);
+        var a7 = ev7?.Contract == AnalysisVersions.AnalyzerVersion && ev7.Complete ? ev7.Aggregate() : null;
+        double vocal = a7?.Vocal ?? m.Vocal;
+        double classical = a7?.Classical ?? m.Classical;
+        double sport = a7?.Sport ?? m.Energy;
+        double calm = a7?.Calm ?? m.Calm;
+        bool isSport = sport >= Clap2Model.SportThreshold;
         return new Dictionary<TagDimension, Tag?>
         {
-            [TagDimension.MOOD] = a is null ? Mood(m, sensitivity) : WorkoutEvidence.Classify(evidence!, sensitivity),
-            [TagDimension.VOICE] = a is null ? Voice(m) : a.Vocal >= VocalThreshold ? Tag.VOCAL : Tag.INSTRUMENTAL,
-            [TagDimension.GENRE] = classicalTitle ? Tag.CLASSICAL : genre,
-            [TagDimension.CALMNESS] = CalmnessEvidence.From(evidence)?.Tag,
+            [TagDimension.MOOD] = isSport ? Tag.SPORT : Tag.NON_SPORT,
+            [TagDimension.VOICE] = vocal >= Clap2Model.VocalThreshold ? Tag.VOCAL : Tag.INSTRUMENTAL,
+            [TagDimension.GENRE] = classicalTitle || classical >= Clap2Model.ClassicalThreshold ? Tag.CLASSICAL : Tag.NON_CLASSICAL,
+            [TagDimension.CALMNESS] = !isSport && calm >= Clap2Model.CalmThreshold ? Tag.CALM : Tag.NON_CALM,
         };
     }
-
-    /// <summary>运动 / 非运动（需求 M-1）：总有一个，慢歌、中速的歌、管弦乐等都算非运动。</summary>
-    public static Tag Mood(ModelScores m, Sensitivity sensitivity) => SportScore(m) >= sensitivity.Sport() ? Tag.SPORT : Tag.NON_SPORT;
-
-    public static Tag Voice(ModelScores m) => m.Vocal >= VocalThreshold ? Tag.VOCAL : Tag.INSTRUMENTAL;
-
-    /// <summary>古典 / 非古典（需求 M-1）：总有一个，爵士、电影配乐等都算非古典。</summary>
-    public static Tag Genre(ModelScores m) => m.Classical >= ClassicalThreshold ? Tag.CLASSICAL : Tag.NON_CLASSICAL;
-
-    /// <summary>v3 的 classical_score 把钢琴、弦乐等乐器也算作古典，阈值不同；只在重新分析完成前使用。</summary>
-    private static Tag LegacyGenre(ModelScores m) => m.Classical >= 0.5 ? Tag.CLASSICAL : Tag.NON_CLASSICAL;
-
-    /// <summary>ln(动感 / 舒缓)。</summary>
-    public static double SportScore(ModelScores m) => Math.Log(m.Energy + 0.003) - Math.Log(m.Calm + 0.003);
-}
-
-/// <summary>
-/// 旧的规则分类器（v2，只看响度、低频、节奏等手工特征）：只用于还没用模型重新分析过的歌，
-/// 保证升级后到重新分析完成之前"运动"不会突然变空（移动端 TagClassifier.kt）。
-/// </summary>
-public static class LegacyMoodClassifier
-{
-    public static Tag Classify(AudioFeatures features, Sensitivity sensitivity) =>
-        SportScore(features) is { } sport && sport >= sensitivity.Legacy() ? Tag.SPORT : Tag.NON_SPORT;
-
-    private static double? SportScore(AudioFeatures f)
-    {
-        if (f.Bpm is not { } bpm) return null;
-        if (bpm is < 105.0 or > 185.0 || f.BpmConfidence < 1.3 || f.Loudness < -12) return null;
-        return 0.35 * Norm(f.Loudness, -12.0, -7.0) +
-               0.30 * Norm(f.LowRatio, 0.2, 0.6) +
-               0.20 * Math.Clamp(1 - Math.Abs(Math.Log2(bpm / 130.0)), 0.0, 1.0) +
-               0.15 * Norm(f.OnsetRate, 2.5, 4.5);
-    }
-
-    private static double Norm(double value, double low, double high) => Math.Clamp((value - low) / (high - low), 0.0, 1.0);
 }
 
 /// <summary>分析算法和分类规则的版本（移动端 TagRepository.kt）。</summary>

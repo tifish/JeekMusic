@@ -213,7 +213,13 @@ public sealed partial class SyncFeature : IFeature
         if (_app.GroupSync.Active)
         {
             if(incoming is not null)throw new GroupSyncException("upgrade_required");
-            await Task.Run(_app.GroupSync.CaptureLocal, cancel);return;
+            await Task.Run(_app.GroupSync.CaptureLocal, cancel);
+            if (!_stopped)
+            {
+                Status = L.F($"上次同步 {DateTime.Now:HH:mm:ss}");
+                Changed?.Invoke();
+            }
+            return;
         }
         if (_running && incoming is null) { _again = true; return; }
         await _mergeGate.WaitAsync(cancel);
@@ -229,7 +235,13 @@ public sealed partial class SyncFeature : IFeature
             if(_app.GroupSync.Active)
             {
                 if(incoming is not null)throw new GroupSyncException("upgrade_required");
-                await Task.Run(_app.GroupSync.CaptureLocal, cancel);return;
+                await Task.Run(_app.GroupSync.CaptureLocal, cancel);
+                if (!_stopped)
+                {
+                    Status = L.F($"上次同步 {DateTime.Now:HH:mm:ss}");
+                    Changed?.Invoke();
+                }
+                return;
             }
             _devices = LatestPerDevice(files, Str(_device["id"]));
             var refs = References();
@@ -436,8 +448,11 @@ public sealed partial class SyncFeature : IFeature
         var panel = new StackPanel { Spacing = 8 };
         GroupSyncSettings.Build(panel,c);
         LanSyncSettings.Build(panel, c);
-        panel.Children.Add(Note(L.T("主动 LAN 直接合并数据库用户数据，不经过每设备 inbox。目录同步是独立兼容适配器；关闭不删除旧文件，也不影响 LAN。布局、播放位置、输出设备、路径与凭证始终留在本机。")));
-        if(!_app.GroupSync.Active)panel.Children.Add(Toggle(L.T("目录同步兼容（Syncthing / format 2）"), DirectoryEnabled, enabled => { _app.Db.SetValue("legacy_directory_sync",enabled?"1":"0"); Schedule(); }));
+        if (!_app.GroupSync.Active)
+        {
+            panel.Children.Add(Note(L.T("主动 LAN 直接合并数据库用户数据，不经过每设备 inbox。目录同步是独立兼容适配器；关闭不删除旧文件，也不影响 LAN。布局、播放位置、输出设备、路径与凭证始终留在本机。")));
+            panel.Children.Add(Toggle(L.T("目录同步兼容（Syncthing / format 2）"), DirectoryEnabled, enabled => { _app.Db.SetValue("legacy_directory_sync", enabled ? "1" : "0"); Schedule(); }));
+        }
         var name = new TextBox { Text = Str(_device["name"]), Width = 280 };
         name.LostFocus += (_, _) => { if (!string.IsNullOrWhiteSpace(name.Text)) { _device["name"] = name.Text.Trim(); File.WriteAllText(AppPaths.Device, _device.ToJsonString()); _lastWritten.Clear(); Schedule(); } };
         panel.Children.Add(Labeled(L.T("本机名称"), name));
@@ -445,20 +460,27 @@ public sealed partial class SyncFeature : IFeature
         void Update() => Dispatcher.UIThread.Post(() => status.Text = Status);
         Changed += Update; status.DetachedFromVisualTree += (_, _) => Changed -= Update;
         panel.Children.Add(SettingsWindow.Action(L.T("立即同步"), () => _ = Synchronize()));
-        foreach (var file in _devices) panel.Children.Add(Note(Str(file["device"]?["name"]) + " — " + DateTimeOffset.FromUnixTimeMilliseconds(Number(file["written_at"])).ToLocalTime().ToString("g")));
-        panel.Children.Add(SubHeading(L.T("30 天内被覆盖的播放列表")));
-        foreach (var history in c.App.Db.SyncHistory().Where(h => h.kind == "PLAYLIST"))
+        if (!_app.GroupSync.Active)
         {
-            var old = JsonNode.Parse(history.content)!.AsObject();
-            panel.Children.Add(SettingsWindow.Action(L.F($"恢复「{Str(old["name"])}」 ({DateTimeOffset.FromUnixTimeMilliseconds(history.replacedAt):g})"), () =>
+            foreach (var file in _devices) panel.Children.Add(Note(Str(file["device"]?["name"]) + " — " + DateTimeOffset.FromUnixTimeMilliseconds(Number(file["written_at"])).ToLocalTime().ToString("g")));
+        }
+        var playlistHistory = c.App.Db.SyncHistory().Where(h => h.kind == "PLAYLIST").ToList();
+        if (playlistHistory.Count > 0)
+        {
+            panel.Children.Add(SubHeading(L.T("30 天内被覆盖的播放列表")));
+            foreach (var history in playlistHistory)
             {
-                var refs = References();
-                var matcher = new BackupRefs.Matcher(refs.GroupBy(x => x.Value.ToLowerInvariant()).Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.First().Key));
-                var uid = Str(old["uid"]); var p = c.App.Db.Playlists().FirstOrDefault(x => x.Uid == uid);
-                var id = p?.Id ?? c.App.Db.CreatePlaylist(Str(old["name"]), uid);
-                c.App.Db.SetPlaylistItems(id, ReadStrings(old["items"]).Select(r => matcher.Match(r.ToLowerInvariant()) is { } key ? (key, (string?)null) : ("foreign:" + r, (string?)r)).ToList(), name: Str(old["name"]));
-                c.App.Playlists.Invalidate();
-            }));
+                var old = JsonNode.Parse(history.content)!.AsObject();
+                panel.Children.Add(SettingsWindow.Action(L.F($"恢复「{Str(old["name"])}」 ({DateTimeOffset.FromUnixTimeMilliseconds(history.replacedAt):g})"), () =>
+                {
+                    var refs = References();
+                    var matcher = new BackupRefs.Matcher(refs.GroupBy(x => x.Value.ToLowerInvariant()).Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.First().Key));
+                    var uid = Str(old["uid"]); var p = c.App.Db.Playlists().FirstOrDefault(x => x.Uid == uid);
+                    var id = p?.Id ?? c.App.Db.CreatePlaylist(Str(old["name"]), uid);
+                    c.App.Db.SetPlaylistItems(id, ReadStrings(old["items"]).Select(r => matcher.Match(r.ToLowerInvariant()) is { } key ? (key, (string?)null) : ("foreign:" + r, (string?)r)).ToList(), name: Str(old["name"]));
+                    c.App.Playlists.Invalidate();
+                }));
+            }
         }
         return panel;
     }

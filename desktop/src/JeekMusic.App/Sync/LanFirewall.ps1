@@ -48,7 +48,7 @@ try {
     $active = @(if ($needed) { Rules 'ActiveStore' | Where-Object { Exact $_ } })
     $satisfied = if ($needed) { $owned.Count -eq 1 -and @($owned | Where-Object { Exact $_ }).Count -eq 1 -and $active.Count -eq 1 } else { $owned.Count -eq 0 }
     $profiles = @(if ($needed) { Get-NetFirewallProfile -PolicyStore ActiveStore | Select-Object Name,Enabled,AllowInboundRules,AllowLocalFirewallRules })
-    $policyBlocked = $needed -and @($profiles | Where-Object { $_.Enabled -and ($_.AllowInboundRules -eq 'False' -or $_.AllowLocalFirewallRules -eq 'False') }).Count -gt 0
+    $policyBlocked = $needed -and @($profiles | Where-Object { ([string]$_.Enabled -eq 'True') -and ([string]$_.AllowInboundRules -eq 'False' -or [string]$_.AllowLocalFirewallRules -eq 'False') }).Count -gt 0
     if ($policyBlocked) { $satisfied = $false }
     $state = if ($policyBlocked) { 'policy_blocked' } elseif ($satisfied -and $needed) { 'configured' } elseif ($satisfied) { 'not_required' } else { 'repair_required' }
     $message = switch ($state) {

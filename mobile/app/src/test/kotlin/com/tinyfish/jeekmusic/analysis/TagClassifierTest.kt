@@ -12,31 +12,10 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/** 用例在 shared/testcases/tag-classifier.json（两端共用），得分取自校准曲库中真实歌曲的 YAMNet 输出（tools/calibration/）。 */
+/** 用例在 shared/testcases/tag-classifier.json（两端共用），覆盖 CLAP2-XXS v7 分类与旧标签兼容。 */
 class TagClassifierTest {
 
     private val file = SharedCases.load("tag-classifier.json")
-    private val scores = file.getJSONObject("scores").let { o ->
-        o.keys().asSequence().associateWith {
-            val s = o.getJSONObject(it)
-            ModelScores(s.getDouble("vocal"), s.getDouble("classical"), s.getDouble("calm"), s.getDouble("energy"), s.getDouble("orchestra"))
-        }
-    }
-
-    private fun scores(c: JSONObject) = scores.getValue(c.getString("scores"))
-
-    @Test
-    fun mood() {
-        for (c in file.cases("mood")) {
-            assertEquals(c.description(), Tag.valueOf(c.getString("expected")), TagClassifier.mood(scores(c), Sensitivity.valueOf(c.getString("sensitivity"))))
-        }
-    }
-
-    @Test
-    fun voiceAndGenre() {
-        for (c in file.cases("voice")) assertEquals(c.description(), Tag.valueOf(c.getString("expected")), TagClassifier.voice(scores(c)))
-        for (c in file.cases("genre")) assertEquals(c.description(), Tag.valueOf(c.getString("expected")), TagClassifier.genre(scores(c)))
-    }
 
     @Test
     fun classify() {

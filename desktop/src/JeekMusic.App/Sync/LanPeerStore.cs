@@ -18,6 +18,10 @@ internal sealed class LanPeerStore
 
     readonly Lock gate = new();
     readonly string path;
+    readonly Dictionary<string, string> _secretCache = new(StringComparer.Ordinal);
+    JsonObject? _cachedState;
+    long _cachedWriteTicks;
+    long _cachedLength = -1;
 
     public LanPeerStore() : this(Path.Combine(AppPaths.DataDir, "sync-peers.json")) { }
     internal LanPeerStore(string storePath) { path = storePath; }
@@ -31,11 +35,15 @@ internal sealed class LanPeerStore
         return DpapiPrefix + Convert.ToBase64String(Win32.ProtectCurrentUser(Encoding.UTF8.GetBytes(secret), TokenEntropy));
     }
 
-    static string UnprotectSecret(string stored)
+    string UnprotectSecret(string stored)
     {
         if (!stored.StartsWith(DpapiPrefix, StringComparison.Ordinal)) return stored;
+        if (_secretCache.TryGetValue(stored, out var cached)) return cached;
         var cipher = Convert.FromBase64String(stored[DpapiPrefix.Length..]);
-        return Encoding.UTF8.GetString(Win32.UnprotectCurrentUser(cipher, TokenEntropy));
+        var plain = Encoding.UTF8.GetString(Win32.UnprotectCurrentUser(cipher, TokenEntropy));
+        if (_secretCache.Count >= 64) _secretCache.Clear();
+        _secretCache[stored] = plain;
+        return plain;
     }
 
     static JsonObject ProtectPeerForDisk(JsonObject connection)
@@ -46,7 +54,7 @@ internal sealed class LanPeerStore
         return copy;
     }
 
-    static JsonObject UnprotectPeerFromDisk(JsonObject stored)
+    JsonObject UnprotectPeerFromDisk(JsonObject stored)
     {
         var copy = stored.DeepClone().AsObject();
         if (copy["token"] is JsonValue v && v.TryGetValue<string>(out var token) && !string.IsNullOrEmpty(token))
@@ -67,15 +75,30 @@ internal sealed class LanPeerStore
         if (!File.ReadAllBytes(temporary).AsSpan().SequenceEqual(bytes)) throw new IOException("PC settings verification failed");
         if (File.Exists(path)) File.Replace(temporary, path, path + ".prev");
         else File.Move(temporary, path);
+        var info = new FileInfo(path);
+        _cachedState = state.DeepClone().AsObject();
+        _cachedWriteTicks = info.LastWriteTimeUtc.Ticks;
+        _cachedLength = info.Length;
     }
 
     JsonObject Read()
     {
-        JsonObject state;
-        if (!File.Exists(path)) state = new JsonObject();
-        else state = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+        var info = new FileInfo(path);
+        if (!info.Exists)
+        {
+            _cachedState = null;
+            _cachedLength = -1;
+            var empty = new JsonObject { ["peers"] = new JsonObject(), ["mesh"] = new JsonObject() };
+            return empty;
+        }
+        if (_cachedState is not null && _cachedWriteTicks == info.LastWriteTimeUtc.Ticks && _cachedLength == info.Length)
+            return _cachedState.DeepClone().AsObject();
+        var state = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
         state["peers"] ??= new JsonObject();
         state["mesh"] ??= new JsonObject();
+        _cachedState = state.DeepClone().AsObject();
+        _cachedWriteTicks = info.LastWriteTimeUtc.Ticks;
+        _cachedLength = info.Length;
         return state;
     }
 
@@ -257,7 +280,7 @@ internal sealed class LanPeerStore
         }
     }
 
-    static string UpsertPeerFromDirectoryLocked(
+    string UpsertPeerFromDirectoryLocked(
         JsonObject peers,
         JsonObject entry,
         string localDeviceId,

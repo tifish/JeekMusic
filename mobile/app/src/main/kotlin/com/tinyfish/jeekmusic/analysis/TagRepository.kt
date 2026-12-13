@@ -150,8 +150,9 @@ class TagRepository @Inject constructor(
         require(edits.all { (dimension, tag) -> tag == null || tag.dimension == dimension })
         val generation = feedback.prepare()
         db.withTransaction {
+            val loadedById = tracks.chunked(500).flatMap { chunk -> db.trackDao().byIds(chunk.map { it.id }) }.associateBy { it.id }
             val current = tracks.map { target ->
-                db.trackDao().byId(target.id)?.also {
+                loadedById[target.id]?.also {
                     check(it.trackKey == target.trackKey && it.dateModified == target.dateModified && it.size == target.size) { "Recording changed" }
                 } ?: error("Recording removed")
             }

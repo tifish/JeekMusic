@@ -67,23 +67,6 @@ public class AnalysisSharedTests
     public void Classifier()
     {
         var file = SharedCases.Load("tag-classifier.json");
-        var scores = file["scores"]!.AsObject().ToDictionary(e => e.Key, e =>
-        {
-            var o = e.Value!.AsObject();
-            return new ModelScores(D(o, "vocal")!.Value, D(o, "classical")!.Value, D(o, "calm")!.Value, D(o, "energy")!.Value, D(o, "orchestra")!.Value);
-        });
-        foreach (var c in file.Cases("mood"))
-        {
-            Assert.True(Enum.Parse<Tag>(c.Str("expected")!) == TagClassifier.Mood(scores[c.Str("scores")!], Enum.Parse<Sensitivity>(c.Str("sensitivity")!)), c.Description());
-        }
-        foreach (var c in file.Cases("voice"))
-        {
-            Assert.True(Enum.Parse<Tag>(c.Str("expected")!) == TagClassifier.Voice(scores[c.Str("scores")!]), c.Description());
-        }
-        foreach (var c in file.Cases("genre"))
-        {
-            Assert.True(Enum.Parse<Tag>(c.Str("expected")!) == TagClassifier.Genre(scores[c.Str("scores")!]), c.Description());
-        }
         foreach (var c in file.Cases("classify"))
         {
             var f = c["features"]!.AsObject();

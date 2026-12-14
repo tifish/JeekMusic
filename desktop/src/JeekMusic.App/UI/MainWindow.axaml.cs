@@ -91,7 +91,8 @@ public partial class MainWindow : Window
         OutputButton.Click += (_, _) => ShowOutputMenu();
         OutputModeButton.Click += (_, _) => ShowOutputMenu(OutputModeButton, includeDevices: false);
         OutputModeButton.ContextRequested += (_, e) => { ShowOutputMenu(OutputModeButton, includeDevices: false); e.Handled = true; };
-        Closed += (_, _) => ActiveOutputMenu?.Close();
+        Closed += (_, _) => { ActiveOutputMenu?.Close(); ActiveListMenu?.Hide(); };
+        LibraryHeader.ContextRequested += OnHeaderContextRequested;
         ArtistList.ContextRequested += OnArtistContextRequested;
         LetterIndex.PointerPressed += OnLetterIndexPressed;
         _app.MainWindow = this;

@@ -1,7 +1,5 @@
 using Avalonia.Controls;
-using Avalonia.Interactivity;
 using Avalonia.VisualTree;
-using JeekMusic.Covers;
 using JeekMusic.Infrastructure;
 using JeekMusic.Library;
 
@@ -9,11 +7,6 @@ namespace JeekMusic.UI;
 
 public partial class MainWindow
 {
-    async void OnChooseArtistCover(object? sender, RoutedEventArgs e)
-    {
-        if (sender is Button { DataContext: ArtistInfo artist }) await ChooseArtistCover(artist);
-    }
-
     async Task ChooseArtistCover(ArtistInfo artist)
     {
         if (_covers is not { } covers) return;

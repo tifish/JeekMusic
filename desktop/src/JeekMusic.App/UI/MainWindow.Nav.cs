@@ -119,6 +119,7 @@ public partial class MainWindow
                 break;
             case NavKind.PinnedArtist:
                 Add(L.T("播放全部"), () => PlaySource(new QueueSource.Artist(node.ArtistKey), node.Title, shuffle: false));
+                if (node.Artist is { } artist) Add(L.T("选择艺术家封面"), async () => await ChooseArtistCover(artist));
                 Add(L.T("取消固定"), () => TogglePin(node.ArtistKey));
                 break;
         }

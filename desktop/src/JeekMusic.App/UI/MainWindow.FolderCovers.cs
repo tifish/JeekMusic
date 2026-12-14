@@ -1,5 +1,3 @@
-using Avalonia.Controls;
-using Avalonia.Interactivity;
 using JeekMusic.Infrastructure;
 using JeekMusic.Library;
 using JeekMusic.UI.ViewModels;
@@ -14,11 +12,6 @@ public partial class MainWindow
         if (Matches(_vm.HeaderFolder)) LoadCoverImage(FolderHeaderImage, force: true);
         foreach (var image in _visibleNavImages)
             if (image.DataContext is NavNode { Folder: { } folder } && Matches(folder)) LoadCoverImage(image, force: true);
-    }
-
-    async void OnChooseFolderCover(object? sender, RoutedEventArgs e)
-    {
-        if (_vm.HeaderFolder is { } node) await ChooseFolderCover(node);
     }
 
     async Task ChooseFolderCover(DirNode node)

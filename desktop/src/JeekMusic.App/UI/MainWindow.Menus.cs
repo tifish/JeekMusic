@@ -101,10 +101,25 @@ public partial class MainWindow
         catch (Exception e) { Infrastructure.Log.Warn("ui", $"在资源管理器中显示失败：{path}", e); _vm.ShowToast(L.T("打开失败：") + e.Message); }
     }
 
+    internal MenuFlyout? ActiveListMenu { get; private set; }
+
     /// <summary>列表标题栏的"更多"菜单（同移动端 U-12）。</summary>
-    void ShowListMenu()
+    void ShowListMenu() => OpenListMenu(ListMoreButton, showAtPointer: false);
+
+    void OnHeaderContextRequested(object? sender, ContextRequestedEventArgs e)
     {
-        CreateListMenu().ShowAt(ListMoreButton);
+        if (_vm.Current is null) return;
+        OpenListMenu(LibraryHeader, showAtPointer: e.TryGetPosition(LibraryHeader, out _));
+        e.Handled = true;
+    }
+
+    void OpenListMenu(Control target, bool showAtPointer)
+    {
+        ActiveListMenu?.Hide();
+        var menu = CreateListMenu();
+        ActiveListMenu = menu;
+        menu.Closed += (_, _) => { if (ReferenceEquals(ActiveListMenu, menu)) ActiveListMenu = null; };
+        menu.ShowAt(target, showAtPointer);
     }
 
     internal MenuFlyout CreateListMenu()
@@ -127,6 +142,7 @@ public partial class MainWindow
         Add(L.T("全部添加到队列"), () => _app.Player.AddToQueue(_vm.Rows.Where(r => r.Track is not null).Select(r => r.Track!.Id).ToList()), any);
         Add(L.T("全选"), () => Table.SelectAll(), any);
         if (_vm.HeaderFolder is { } folder) Add(L.T("选择文件夹封面"), async () => await ChooseFolderCover(folder));
+        if (_vm.HeaderArtist is { } artist) Add(L.T("选择艺术家封面"), async () => await ChooseArtistCover(artist));
         switch (_vm.Current)
         {
             case NavTarget.Playlist p:

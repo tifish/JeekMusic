@@ -98,6 +98,161 @@ public sealed class ArtistListTests
     });
 
     [Fact]
+    public Task ClickingCoversMatchesTitleBehaviorAndNeverOpensCoverDialog() => Run(() =>
+    {
+        using var h = new Harness(["Amber", "Beryl"], allowPlayback: true);
+        h.Window.SetCoverService(h.App.CoverArt);
+        var vm = h.Window.ViewModel;
+
+        // 艺术家列表项头像：不再包装为按钮，点击直接选中并进入艺术家，与点击标题一致。
+        var berylContainer = h.List.ContainerFromIndex(1)!;
+        var avatar = berylContainer.GetVisualDescendants().OfType<Image>().Single(i => i.Name == "ArtistAvatarImage");
+        Assert.Null(avatar.FindAncestorOfType<Button>());
+        Assert.DoesNotContain(avatar.GetSelfAndVisualAncestors().TakeWhile(v => !ReferenceEquals(v, berylContainer)),
+            v => v is InputElement { Cursor: { } c } && c.ToString() == "Hand");
+        Assert.DoesNotContain(avatar.GetSelfAndVisualAncestors().TakeWhile(v => !ReferenceEquals(v, berylContainer)),
+            v => v is Control c && ToolTip.GetTip(c)?.ToString() == L.T("选择艺术家封面"));
+        h.ClickControl(avatar);
+        Assert.Same(h.Artists[1], h.List.SelectedItem);
+        Assert.Equal(new NavTarget.Artists(h.Artists[1].NameKey), vm.Current);
+        Assert.Empty(h.Window.OwnedWindows);
+
+        // 艺术家头部大头像：无按钮、无手型光标、无更换提示，点击不弹封面弹窗。
+        var artistHeader = h.Window.FindControl<Border>("ArtistHeaderCover")!;
+        Assert.Empty(artistHeader.GetVisualDescendants().OfType<Button>());
+        h.ClickControl(artistHeader);
+        Assert.Empty(h.Window.OwnedWindows);
+
+        // 导航栏固定艺术家头像：点击进入对应固定艺术家视图，不弹封面弹窗。
+        h.Window.TogglePin(h.Artists[0].NameKey); h.Pump();
+        var navTree = h.Window.FindControl<TreeView>("NavTree")!;
+        var pinnedContainer = navTree.GetVisualDescendants().OfType<TreeViewItem>()
+            .Single(t => t.DataContext is NavNode { Kind: NavKind.PinnedArtist });
+        var pinnedCover = pinnedContainer.GetVisualDescendants().OfType<Border>().Single(b => b.Classes.Contains("nav-cover"));
+        h.ClickControl(pinnedCover);
+        Assert.Equal(new NavTarget.PinnedArtist(h.Artists[0].NameKey), vm.Current);
+        Assert.Empty(h.Window.OwnedWindows);
+
+        // 导航栏文件夹封面：点击进入文件夹视图，不弹封面弹窗。
+        var foldersRoot = navTree.GetVisualDescendants().OfType<TreeViewItem>()
+            .Single(t => t.DataContext is NavNode { Kind: NavKind.Folders });
+        foldersRoot.IsExpanded = true; h.Pump();
+        var folderContainer = navTree.GetVisualDescendants().OfType<TreeViewItem>()
+            .Single(t => t.DataContext is NavNode { Kind: NavKind.Folder });
+        var folderNavCover = folderContainer.GetVisualDescendants().OfType<Border>().Single(b => b.Classes.Contains("nav-cover"));
+        h.ClickControl(folderNavCover);
+        Assert.Equal(new NavTarget.Folder(h.FolderId, ""), vm.Current);
+        Assert.Empty(h.Window.OwnedWindows);
+
+        // 文件夹头部大封面：无按钮、无手型光标、无更换提示，点击不弹封面弹窗。
+        var folderHeader = h.Window.FindControl<Border>("FolderHeaderCover")!;
+        Assert.Empty(folderHeader.GetVisualDescendants().OfType<Button>());
+        h.ClickControl(folderHeader);
+        Assert.Empty(h.Window.OwnedWindows);
+
+        // 歌曲表格行封面：单击选中、双击播放，与点击歌曲标题一致，不弹封面弹窗。
+        var table = h.Window.FindControl<DataGrid>("Table")!;
+        var firstCover = table.GetVisualDescendants().OfType<Image>().First(i => i.Name == "SongCoverImage");
+        var firstRow = Assert.IsType<SongRow>(firstCover.DataContext);
+        h.ClickControl(firstCover);
+        Assert.Same(firstRow, table.SelectedItem);
+        Assert.Empty(h.Window.OwnedWindows);
+        h.DoubleClickControl(firstCover);
+        Assert.Equal(firstRow.Track!.Id, h.App.Player.CurrentTrack?.Id);
+        Assert.Empty(h.Window.OwnedWindows);
+    });
+
+    [Fact]
+    public Task ContextAndHeaderMenusOpenCoverPickerForFoldersAndArtists() => Run(() =>
+    {
+        using var h = new Harness(["Amber", "Beryl", ""]);
+        h.Window.SetCoverService(h.App.CoverArt);
+        var vm = h.Window.ViewModel;
+
+        void AssertDialogOpens(MenuItem item, string expectedTitle)
+        {
+            item.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+            var deadline = Environment.TickCount64 + 2000;
+            while (h.Window.OwnedWindows.Count == 0 && Environment.TickCount64 < deadline)
+            {
+                h.Pump();
+                if (h.Window.OwnedWindows.Count == 0) Thread.Sleep(10);
+            }
+            var dialog = Assert.Single(h.Window.OwnedWindows);
+            Assert.Equal(expectedTitle, dialog.Title);
+            dialog.Close();
+            h.Pump();
+            Assert.Empty(h.Window.OwnedWindows);
+        }
+
+        // 1. 艺术家列表项头像右键 -> 上下文菜单包含“选择艺术家封面”并能打开选择弹窗。
+        ContextMenu? opened = null;
+        using var sub = ContextMenu.OpenedEvent.AddClassHandler<ContextMenu>((menu, _) => opened = menu);
+        var avatar = h.List.ContainerFromIndex(0)!.GetVisualDescendants().OfType<Image>().Single(i => i.Name == "ArtistAvatarImage");
+        avatar.RaiseEvent(new ContextRequestedEventArgs());
+        h.Pump();
+        var artistMenu = Assert.IsType<ContextMenu>(opened);
+        var chooseArtist = artistMenu.Items.OfType<MenuItem>().Single(i => i.Header?.ToString() == L.T("选择艺术家封面"));
+        artistMenu.Close();
+        AssertDialogOpens(chooseArtist, L.T("选择艺术家封面"));
+
+        // 2. 导航栏固定艺术家右键 -> 包含“选择艺术家封面”并能打开选择弹窗。
+        h.Window.TogglePin(h.Artists[0].NameKey); h.Pump();
+        var navTree = h.Window.FindControl<TreeView>("NavTree")!;
+        var pinnedItem = navTree.GetVisualDescendants().OfType<TreeViewItem>()
+            .Single(t => t.DataContext is NavNode { Kind: NavKind.PinnedArtist });
+        opened = null;
+        pinnedItem.RaiseEvent(new ContextRequestedEventArgs());
+        h.Pump();
+        var pinnedMenu = Assert.IsType<ContextMenu>(opened);
+        var choosePinned = pinnedMenu.Items.OfType<MenuItem>().Single(i => i.Header?.ToString() == L.T("选择艺术家封面"));
+        pinnedMenu.Close();
+        AssertDialogOpens(choosePinned, L.T("选择艺术家封面"));
+
+        // 3. 导航栏文件夹右键 -> 包含“选择文件夹封面”并能打开选择弹窗。
+        var foldersRoot = navTree.GetVisualDescendants().OfType<TreeViewItem>()
+            .Single(t => t.DataContext is NavNode { Kind: NavKind.Folders });
+        foldersRoot.IsExpanded = true; h.Pump();
+        var folderItem = navTree.GetVisualDescendants().OfType<TreeViewItem>()
+            .Single(t => t.DataContext is NavNode { Kind: NavKind.Folder });
+        opened = null;
+        folderItem.RaiseEvent(new ContextRequestedEventArgs());
+        h.Pump();
+        var folderMenu = Assert.IsType<ContextMenu>(opened);
+        var chooseFolderNav = folderMenu.Items.OfType<MenuItem>().Single(i => i.Header?.ToString() == L.T("选择文件夹封面"));
+        folderMenu.Close();
+        AssertDialogOpens(chooseFolderNav, L.T("选择文件夹封面"));
+
+        // 4. 文件夹头部右键（在大封面上触发）& 更多菜单 -> 包含“选择文件夹封面”并能打开选择弹窗。
+        vm.Navigate(new NavTarget.Folder(h.FolderId, "")); h.Pump();
+        var folderHeader = h.Window.FindControl<Border>("FolderHeaderCover")!;
+        folderHeader.RaiseEvent(new ContextRequestedEventArgs());
+        h.Pump();
+        var folderHeaderMenu = Assert.IsType<MenuFlyout>(h.Window.ActiveListMenu);
+        var chooseFolderHeader = folderHeaderMenu.Items.OfType<MenuItem>().Single(i => i.Header?.ToString() == L.T("选择文件夹封面"));
+        folderHeaderMenu.Hide();
+        AssertDialogOpens(chooseFolderHeader, L.T("选择文件夹封面"));
+
+        // 5. 艺术家头部右键（含普通艺术家、固定艺术家、未知艺术家）& 更多菜单 -> 包含“选择艺术家封面”并能打开选择弹窗。
+        foreach (var target in new NavTarget[]
+        {
+            new NavTarget.Artists(h.Artists[0].NameKey),
+            new NavTarget.PinnedArtist(h.Artists[0].NameKey),
+            new NavTarget.Artists(""),
+        })
+        {
+            vm.Navigate(target); h.Pump();
+            var artistHeader = h.Window.FindControl<Border>("ArtistHeaderCover")!;
+            artistHeader.RaiseEvent(new ContextRequestedEventArgs());
+            h.Pump();
+            var artistHeaderMenu = Assert.IsType<MenuFlyout>(h.Window.ActiveListMenu);
+            var chooseArtistHeader = artistHeaderMenu.Items.OfType<MenuItem>().Single(i => i.Header?.ToString() == L.T("选择艺术家封面"));
+            artistHeaderMenu.Hide();
+            AssertDialogOpens(chooseArtistHeader, L.T("选择艺术家封面"));
+        }
+    });
+
+    [Fact]
     public Task ArtistCoverDialogRecyclesRowsWhenScrollingBothWays() => Run(() =>
     {
         using var h = new Harness(Enumerable.Repeat("Amber", 40));
@@ -302,9 +457,11 @@ public sealed class ArtistListTests
         public ScrollViewer Scroll => List.GetVisualDescendants().OfType<ScrollViewer>().First();
         public ScrollContentPresenter Viewport => Scroll.GetVisualDescendants().OfType<ScrollContentPresenter>().First();
         public IReadOnlyList<ArtistInfo> Artists => Window.ViewModel.Artists;
+        readonly bool _allowPlayback;
         public long FolderId { get; }
-        public Harness(IEnumerable<string> names)
+        public Harness(IEnumerable<string> names, bool allowPlayback = false)
         {
+            _allowPlayback = allowPlayback;
             App = new AppServices(new SettingsStore(_settingsPath), new LibraryDb(":memory:"), source =>
                 new PlayerService(source, options => { var e = new OutputModeSwitchTests.FakeEngine(options); _engines.Add(e); return e; }, _endpoint));
             FolderId = App.Db.AddFolder("fake-volume", "\\music\\", "C:\\mock-music\\", "Memory only");
@@ -328,11 +485,21 @@ public sealed class ArtistListTests
             tx.Commit();
             App.Library.RebuildSnapshot(); Pump();
         }
+        public void ClickControl(Control control)
+        {
+            var point = control.TranslatePoint(new Point(control.Bounds.Width / 2, control.Bounds.Height / 2), Window)!.Value;
+            Window.MouseDown(point, MouseButton.Left); Window.MouseUp(point, MouseButton.Left); Pump();
+        }
+        public void DoubleClickControl(Control control)
+        {
+            var point = control.TranslatePoint(new Point(control.Bounds.Width / 2, control.Bounds.Height / 2), Window)!.Value;
+            for (var i = 0; i < 2; i++) { Window.MouseDown(point, MouseButton.Left); Window.MouseUp(point, MouseButton.Left); }
+            Pump();
+        }
         public void ClickLetter(string letter)
         {
             var text = Index.GetVisualDescendants().OfType<TextBlock>().Single(t => t.DataContext is ArtistLetter g && g.Letter == letter);
-            var point = text.TranslatePoint(new Point(text.Bounds.Width / 2, text.Bounds.Height / 2), Window)!.Value;
-            Window.MouseDown(point, MouseButton.Left); Window.MouseUp(point, MouseButton.Left); Pump();
+            ClickControl(text);
         }
         public void Pump()
         {
@@ -352,7 +519,8 @@ public sealed class ArtistListTests
         public void Dispose()
         {
             Window.ViewModel.Player.ProgressVisible = false; Window.Close(); App.Dispose();
-            Assert.Empty(_endpoint.Writes); Assert.Empty(_engines); // Never cold-start even a simulated decoder.
+            Assert.Empty(_endpoint.Writes);
+            if (!_allowPlayback) Assert.Empty(_engines); // Never cold-start even a simulated decoder.
             File.Delete(_settingsPath);
         }
     }

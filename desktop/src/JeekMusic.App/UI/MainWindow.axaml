@@ -191,10 +191,8 @@
                                     <Border Classes="artist-selection" Width="3" Height="26" CornerRadius="2" HorizontalAlignment="Left" Margin="-8,0,0,0"
                                             Background="{DynamicResource ArtistAccentBrush}" />
                                     <Grid ColumnDefinitions="Auto,*">
-                                        <Button Width="38" Height="38" CornerRadius="19" ClipToBounds="True" Background="{DynamicResource ArtistAccentSubtleBrush}"
-                                                Padding="0" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" Cursor="Hand"
-                                                ToolTip.Tip="{ui:Tr &apos;选择艺术家封面&apos;}" AutomationProperties.Name="{ui:Tr &apos;选择艺术家封面&apos;}" Click="OnChooseArtistCover"
-                                                BorderThickness="1" BorderBrush="{DynamicResource SurfaceBorderSubtleBrush}">
+                                        <Border Width="38" Height="38" CornerRadius="19" ClipToBounds="True" Background="{DynamicResource ArtistAccentSubtleBrush}"
+                                                VerticalAlignment="Center" BorderThickness="1" BorderBrush="{DynamicResource SurfaceBorderSubtleBrush}">
                                             <Panel>
                                                 <TextBlock Text="{Binding AvatarText}" FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource ArtistAccentBrush}"
                                                            HorizontalAlignment="Center" VerticalAlignment="Center" />
@@ -203,7 +201,7 @@
                                                            DataContextChanged="OnCoverImageDataContextChanged" />
                                                 </Border>
                                             </Panel>
-                                        </Button>
+                                        </Border>
                                         <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center">
                                             <TextBlock Text="{Binding DisplayName}" Classes="artist-name" FontSize="13" TextTrimming="CharacterEllipsis" x:Name="ArtistName" />
                                             <TextBlock Text="{Binding TrackCountText}" Classes="secondary" FontSize="11" Margin="0,3,0,0" TextTrimming="CharacterEllipsis" />
@@ -248,7 +246,7 @@
                            VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="420" TextAlignment="Center" FontSize="14" />
 
                 <Grid IsVisible="{Binding IsSongs}" RowDefinitions="Auto,Auto,*">
-                    <Border Grid.Row="0" Classes="sleeve" x:Name="LibraryHeader" CornerRadius="18" ClipToBounds="True" Margin="4,2,4,4">
+                    <Border Grid.Row="0" Classes="sleeve" x:Name="LibraryHeader" Background="Transparent" CornerRadius="18" ClipToBounds="True" Margin="4,2,4,4">
                         <Panel>
                             <ui:RecordSleeve Field="{DynamicResource SleeveField}" Label="{DynamicResource SleeveButton}" IsHitTestVisible="False" />
                             <Grid ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto" Margin="16,12" RowSpacing="10">
@@ -261,32 +259,22 @@
                                 <Border Grid.RowSpan="2" x:Name="FolderHeaderCover" Width="88" Height="88" Margin="0,0,14,0"
                                         Classes.hidden="{Binding HeaderFolder, Converter={x:Static ObjectConverters.IsNull}}"
                                         CornerRadius="10" ClipToBounds="True" Background="#25FFFFFF">
-                                    <Button Click="OnChooseFolderCover" Cursor="Hand"
-                                            ToolTip.Tip="{ui:Tr &apos;选择文件夹封面&apos;}" AutomationProperties.Name="{ui:Tr &apos;选择文件夹封面&apos;}"
-                                            HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Padding="0" Background="Transparent"
-                                            HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" BorderThickness="0">
-                                        <Panel>
-                                            <ui:RecordSleeve TrackTitle="{Binding HeaderFolder.Name}" IsHitTestVisible="False"
-                                                             IsVisible="{Binding #FolderHeaderImage.Source, Converter={x:Static ObjectConverters.IsNull}}" />
-                                            <Image x:Name="FolderHeaderImage" DataContext="{Binding HeaderFolder}" Stretch="UniformToFill"
-                                                   Loaded="OnCoverImageLoaded" Unloaded="OnCoverImageUnloaded" DataContextChanged="OnCoverImageDataContextChanged" />
-                                        </Panel>
-                                    </Button>
+                                    <Panel>
+                                        <ui:RecordSleeve TrackTitle="{Binding HeaderFolder.Name}" IsHitTestVisible="False"
+                                                         IsVisible="{Binding #FolderHeaderImage.Source, Converter={x:Static ObjectConverters.IsNull}}" />
+                                        <Image x:Name="FolderHeaderImage" DataContext="{Binding HeaderFolder}" Stretch="UniformToFill"
+                                               Loaded="OnCoverImageLoaded" Unloaded="OnCoverImageUnloaded" DataContextChanged="OnCoverImageDataContextChanged" />
+                                    </Panel>
                                 </Border>
                                 <Border Grid.RowSpan="2" x:Name="ArtistHeaderCover" Width="88" Height="88" Margin="0,0,14,0"
                                         Classes.hidden="{Binding HeaderArtist, Converter={x:Static ObjectConverters.IsNull}}"
                                         CornerRadius="44" ClipToBounds="True" Background="#25FFFFFF">
-                                    <Button DataContext="{Binding HeaderArtist}" Click="OnChooseArtistCover" Cursor="Hand"
-                                            ToolTip.Tip="{ui:Tr &apos;选择艺术家封面&apos;}" AutomationProperties.Name="{ui:Tr &apos;选择艺术家封面&apos;}"
-                                            HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Padding="0" Background="Transparent"
-                                            HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" BorderThickness="0">
-                                        <Panel x:DataType="lib:ArtistInfo">
-                                            <TextBlock Text="{Binding AvatarText}" FontSize="32" FontWeight="SemiBold" Foreground="White"
-                                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                            <Image x:Name="ArtistHeaderImage" Stretch="UniformToFill" Loaded="OnCoverImageLoaded"
-                                                   Unloaded="OnCoverImageUnloaded" DataContextChanged="OnCoverImageDataContextChanged" />
-                                        </Panel>
-                                    </Button>
+                                    <Panel DataContext="{Binding HeaderArtist}">
+                                        <TextBlock x:DataType="lib:ArtistInfo" Text="{Binding AvatarText}" FontSize="32" FontWeight="SemiBold" Foreground="White"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        <Image x:Name="ArtistHeaderImage" Stretch="UniformToFill" Loaded="OnCoverImageLoaded"
+                                               Unloaded="OnCoverImageUnloaded" DataContextChanged="OnCoverImageDataContextChanged" />
+                                    </Panel>
                                 </Border>
                                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
                                     <TextBlock Text="{Binding ContentTitle}" Foreground="White" FontSize="24" FontWeight="Bold" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding ContentTitle}" />

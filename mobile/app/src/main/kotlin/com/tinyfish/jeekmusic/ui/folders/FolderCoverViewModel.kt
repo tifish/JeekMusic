@@ -222,7 +222,7 @@ internal class FolderCoverViewModel @Inject constructor(
 
     fun cover(id: Long, path: String): Flow<Uri?> = resolver.observeCover(id, path)
 
-    // 仅在点击封面打开选择对话框时订阅，加载该目录完整去重候选；走范围索引避免 LIKE 全表扫描。
+    // 仅在打开设置封面对话框时订阅，加载该目录完整去重候选；走范围索引避免 LIKE 全表扫描。
     fun candidates(id: Long, path: String): Flow<FolderCovers> {
         val upper = PathPrefixRange.upperBound(path)
         val underFlow = if (upper == null) tracks.observeAllInFolder(id) else tracks.observeInRange(id, path, upper)

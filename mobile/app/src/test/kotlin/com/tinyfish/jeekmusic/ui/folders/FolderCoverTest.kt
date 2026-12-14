@@ -1,7 +1,9 @@
 package com.tinyfish.jeekmusic.ui.folders
 
+import androidx.compose.runtime.saveable.SaverScope
 import com.tinyfish.jeekmusic.data.db.TrackEntity
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class FolderCoverTest {
@@ -31,5 +33,18 @@ class FolderCoverTest {
         assertEquals(listOf(rescanned), folderCoverCandidates(songs, "", nested.trackKey))
         assertEquals(listOf(root), folderCoverCandidates(songs, "", null))
         assertEquals(listOf(root), folderCoverCandidates(songs, "", "deleted"))
+    }
+
+    @Test fun coverPickerTargetSaverRoundTripsAndRejectsMalformedState() {
+        val scope = SaverScope { true }
+        val target = FolderCoverTarget(id = 42L, path = "Jazz/Live/", name = "Live")
+        val saved = with(FolderCoverTargetSaver) { scope.save(target) }!!
+        assertEquals(target, FolderCoverTargetSaver.restore(saved))
+
+        assertNull(with(FolderCoverTargetSaver) { scope.save(null) })
+        assertNull(FolderCoverTargetSaver.restore(emptyList<Any>()))
+        assertEquals(FolderCoverTarget(7L, "", "Root"), FolderCoverTargetSaver.restore(listOf(7, "", "Root")))
+        assertNull(FolderCoverTargetSaver.restore(listOf("bad", "", "Root")))
+        assertNull(FolderCoverTargetSaver.restore(listOf(1L, "only_two")))
     }
 }

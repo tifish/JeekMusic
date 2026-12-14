@@ -406,7 +406,7 @@ private fun FolderLine(name: String, id: Long? = null, path: String = "", onClic
         if (id == null) {
             Icon(painterResource(R.drawable.ic_folder), contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
-            FolderCover(id, path, name, size = 32.dp, editable = false)
+            FolderCover(id, path, size = 32.dp)
         }
         Text(name, Modifier.padding(start = 16.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }

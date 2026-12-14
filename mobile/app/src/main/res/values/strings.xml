@@ -71,6 +71,7 @@
     <string name="cancel">Cancel</string>
     <string name="replace">Replace</string>
 
+    <string name="menu_set_cover">Set cover</string>
     <string name="menu_set_artist_cover">Set as artist cover</string>
     <string name="artist_cover_set">Artist cover updated</string>
     <string name="artist_cover_unavailable">Song or artist no longer available</string>

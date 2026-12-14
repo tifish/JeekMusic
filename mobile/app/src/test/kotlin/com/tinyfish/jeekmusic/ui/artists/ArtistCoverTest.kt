@@ -1,7 +1,9 @@
 package com.tinyfish.jeekmusic.ui.artists
 
+import androidx.compose.runtime.saveable.SaverScope
 import com.tinyfish.jeekmusic.data.db.TrackEntity
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ArtistCoverTest {
@@ -28,5 +30,17 @@ class ArtistCoverTest {
         val result = artistCoverCandidates(songs, "gone", emptyMap())
         assertEquals(songs, result.tracks)
         assertEquals("gone", result.choice)
+    }
+
+    @Test fun coverPickerTargetSaverRoundTripsAndRejectsMalformedState() {
+        val scope = SaverScope { true }
+        val target = ArtistCoverTarget(nameKey = "amber", name = "Amber")
+        val saved = with(ArtistCoverTargetSaver) { scope.save(target) }!!
+        assertEquals(target, ArtistCoverTargetSaver.restore(saved))
+
+        assertNull(with(ArtistCoverTargetSaver) { scope.save(null) })
+        assertNull(ArtistCoverTargetSaver.restore(emptyList<Any>()))
+        assertNull(ArtistCoverTargetSaver.restore(listOf(123, "Amber")))
+        assertNull(ArtistCoverTargetSaver.restore(listOf("only_one")))
     }
 }

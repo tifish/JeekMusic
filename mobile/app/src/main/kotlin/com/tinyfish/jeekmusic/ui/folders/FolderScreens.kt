@@ -15,7 +15,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.ui.text.font.FontWeight
 import com.tinyfish.jeekmusic.ui.components.RecordSleeve
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import com.tinyfish.jeekmusic.ui.components.PlayShuffleBar
@@ -35,8 +35,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.Box
 import com.tinyfish.jeekmusic.ui.components.LocateCurrentButton
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -104,6 +106,7 @@ fun FolderRootScreen(
         return
     }
     val addFolder = rememberAddFolder()
+    val openCoverPicker = rememberFolderCoverPicker()
     val listState = rememberLazyListState()
     LazyColumn(Modifier.fillMaxSize().verticalScrollbar(listState, draggable = true).testTag("folder_list"), state = listState) {
         item(key = "library") {
@@ -130,6 +133,7 @@ fun FolderRootScreen(
                 name = folder.displayName,
                 detail = songCount(count),
                 onClick = { onOpen(TabRoute.Folder(folder.id, folder.relativePath, folder.displayName)) },
+                onSetCover = { openCoverPicker(folder.id, folder.relativePath, folder.displayName) },
             )
         }
     }
@@ -161,28 +165,55 @@ private fun EmptyLibrary() {
 }
 
 @Composable
-private fun FolderRow(id: Long, path: String, name: String, detail: String, onClick: () -> Unit) {
+private fun FolderRow(
+    id: Long,
+    path: String,
+    name: String,
+    detail: String,
+    onClick: () -> Unit,
+    onSetCover: () -> Unit,
+) {
+    var menuOpen by remember(id, path) { mutableStateOf(false) }
     Row(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 1.dp)
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 10.dp),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClickLabel = stringResource(R.string.action_more),
+                onLongClick = { menuOpen = true },
+            )
+            .padding(start = 10.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        FolderCover(id, path, name)
+        FolderCover(id, path)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
             Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Icon(
-            painterResource(R.drawable.ic_chevron_right),
-            contentDescription = null,
-            modifier = Modifier.size(20.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-        )
+        Box {
+            IconButton(
+                onClick = { menuOpen = true },
+                modifier = Modifier.size(40.dp).testTag("folder_more:$id:$path"),
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_more_vert),
+                    contentDescription = stringResource(R.string.action_more),
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                )
+            }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.menu_set_cover)) },
+                    onClick = { menuOpen = false; onSetCover() },
+                    leadingIcon = { Icon(painterResource(R.drawable.ic_image), contentDescription = null) },
+                    modifier = Modifier.testTag("folder_set_cover"),
+                )
+            }
+        }
     }
 }
 
@@ -251,6 +282,7 @@ fun FolderScreen(
     LaunchedEffect(loaded) { if (loaded) onLoaded() }
 
     val download = rememberListDownload(tracks = viewModel::tracksRecursive)
+    val openCoverPicker = rememberFolderCoverPicker()
     Column(Modifier.fillMaxSize()) {
         // 歌曲数包括子文件夹里的，和上一级列表里显示的一致；筛选时只算符合筛选的（需求 F-9）
         val total = content?.let { data -> data.tracks.size + data.folders.sumOf { it.trackCount } }
@@ -259,16 +291,24 @@ fun FolderScreen(
             subtitle = listOfNotNull(libraryPathLabel(route.relativePath), total?.let { songCount(it) }).joinToString(" · "),
             onBack = onBack,
             actions = {
-                FolderCover(route.folderId, route.relativePath, route.title)
+                FolderCover(route.folderId, route.relativePath)
                 // 下载的是这个文件夹（包括子文件夹）里所有歌的封面、歌词（需求 C-6、LY-13）
                 ListMoreButton(download, selection) { close ->
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.action_play_all_recursive)) },
                         onClick = { close(); viewModel.playAllRecursive(shuffle = false) },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_play), contentDescription = null) },
                     )
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.action_shuffle)) },
                         onClick = { close(); viewModel.playAllRecursive(shuffle = true) },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_shuffle), contentDescription = null) },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.menu_set_cover)) },
+                        onClick = { close(); openCoverPicker(route.folderId, route.relativePath, route.title) },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_image), contentDescription = null) },
+                        modifier = Modifier.testTag("folder_set_cover"),
                     )
                 }
             },
@@ -307,6 +347,7 @@ fun FolderScreen(
                     name = node.name,
                     detail = songCount(node.trackCount),
                     onClick = { onOpen(TabRoute.Folder(route.folderId, node.relativePath, node.name)) },
+                    onSetCover = { openCoverPicker(route.folderId, node.relativePath, node.name) },
                 )
             }
             itemsIndexed(data.tracks, key = { _, t -> t.id }, contentType = { _, _ -> "track" }) { index, track ->

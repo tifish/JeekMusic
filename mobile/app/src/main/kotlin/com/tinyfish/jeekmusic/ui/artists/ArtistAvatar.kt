@@ -24,8 +24,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -270,15 +270,32 @@ internal class ArtistCoverViewModel @Inject constructor(
     }
 }
 
+internal data class ArtistCoverTarget(val nameKey: String, val name: String)
+
+internal val ArtistCoverTargetSaver = listSaver<ArtistCoverTarget?, Any>(
+    save = { target -> if (target == null) emptyList() else listOf(target.nameKey, target.name) },
+    restore = { list ->
+        if (list.size == 2) {
+            val nameKey = list[0] as? String
+            val name = list[1] as? String
+            if (nameKey != null && name != null) ArtistCoverTarget(nameKey, name) else null
+        } else {
+            null
+        }
+    },
+)
+
 @Composable
-internal fun ArtistAvatar(artist: ArtistEntity, viewModel: ArtistCoverViewModel = hiltViewModel()) {
+internal fun ArtistAvatar(
+    artist: ArtistEntity,
+    modifier: Modifier = Modifier,
+    viewModel: ArtistCoverViewModel = hiltViewModel(),
+) {
     val name = artistName(artist)
     val key = artist.nameKey
     val coverFlow = remember(viewModel, key) { viewModel.cover(key) }
     val initialCover = remember(viewModel, key) { viewModel.peekCover(key) }
     val coverTrackId by coverFlow.collectAsStateWithLifecycle(initialCover)
-    var choosing by rememberSaveable(key) { mutableStateOf(false) }
-    val label = stringResource(R.string.artist_cover_choose)
     val colors = MaterialTheme.colorScheme
     val (bg, fg) = when ((key.hashCode() and 0x7fffffff) % 3) {
         0 -> colors.primaryContainer to colors.onPrimaryContainer
@@ -286,8 +303,7 @@ internal fun ArtistAvatar(artist: ArtistEntity, viewModel: ArtistCoverViewModel 
         else -> colors.tertiaryContainer to colors.onTertiaryContainer
     }
     Box(
-        Modifier.size(48.dp).clip(CircleShape).background(bg).testTag("artist_cover:$key")
-            .clickable(onClickLabel = label) { choosing = true },
+        modifier.size(48.dp).clip(CircleShape).background(bg).testTag("artist_cover:$key"),
         contentAlignment = Alignment.Center,
     ) {
         val trackId = coverTrackId
@@ -298,25 +314,34 @@ internal fun ArtistAvatar(artist: ArtistEntity, viewModel: ArtistCoverViewModel 
             Artwork(uri, 48.dp, cornerRadius = 24.dp)
         }
     }
-    if (choosing) {
+}
+
+@Composable
+internal fun rememberArtistCoverPicker(
+    viewModel: ArtistCoverViewModel = hiltViewModel(),
+): (nameKey: String, name: String) -> Unit {
+    val targetState = rememberSaveable(stateSaver = ArtistCoverTargetSaver) { mutableStateOf<ArtistCoverTarget?>(null) }
+    targetState.value?.let { current ->
         ArtistCoverPickerDialog(
-            name = name,
-            nameKey = key,
-            label = label,
+            name = current.name,
+            nameKey = current.nameKey,
             viewModel = viewModel,
-            onDismiss = { choosing = false },
+            onDismiss = { targetState.value = null },
         )
+    }
+    return remember(targetState) {
+        { nameKey, name -> targetState.value = ArtistCoverTarget(nameKey, name) }
     }
 }
 
 @Composable
-private fun ArtistCoverPickerDialog(
+internal fun ArtistCoverPickerDialog(
     name: String,
     nameKey: String,
-    label: String,
-    viewModel: ArtistCoverViewModel,
+    viewModel: ArtistCoverViewModel = hiltViewModel(),
     onDismiss: () -> Unit,
 ) {
+    val label = stringResource(R.string.artist_cover_choose)
     val flow = remember(viewModel, nameKey) { viewModel.candidates(nameKey) }
     val candidates by flow.collectAsStateWithLifecycle(null)
     fun choose(track: TrackEntity?) {
@@ -325,6 +350,7 @@ private fun ArtistCoverPickerDialog(
     }
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("artist_cover_dialog"),
         title = { Text(label) },
         text = {
             Column {

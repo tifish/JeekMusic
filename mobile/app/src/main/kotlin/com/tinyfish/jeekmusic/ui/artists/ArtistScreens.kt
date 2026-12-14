@@ -25,7 +25,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntOffset
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -81,6 +81,8 @@ import com.tinyfish.jeekmusic.ui.navigation.MessageBus
 import com.tinyfish.jeekmusic.ui.navigation.Tab
 import com.tinyfish.jeekmusic.ui.navigation.UiMessage
 import com.tinyfish.jeekmusic.ui.navigation.TabRoute
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.ui.res.painterResource
@@ -128,6 +130,7 @@ fun ArtistListScreen(
         return
     }
     val listState = rememberLazyListState()
+    val openCoverPicker = rememberArtistCoverPicker()
     // 每个字母分组标题在列表中的位置，供右侧索引跳转
     val headerIndex = remember(data) {
         var index = 0
@@ -145,7 +148,13 @@ fun ArtistListScreen(
                     )
                 }
                 items(section.artists, key = { "a:" + it.nameKey }, contentType = { "artist" }) { artist ->
-                    ArtistRow(artist, onClick = { onOpen(artist) })
+                    val name = artistName(artist)
+                    ArtistRow(
+                        artist = artist,
+                        name = name,
+                        onClick = { onOpen(artist) },
+                        onSetCover = { openCoverPicker(artist.nameKey, name) },
+                    )
                 }
             }
         }
@@ -159,15 +168,19 @@ fun ArtistListScreen(
 }
 
 @Composable
-private fun ArtistRow(artist: ArtistEntity, onClick: () -> Unit) {
-    val name = artistName(artist)
+private fun ArtistRow(artist: ArtistEntity, name: String, onClick: () -> Unit, onSetCover: () -> Unit) {
+    var menuOpen by remember(artist.nameKey) { mutableStateOf(false) }
     Row(
         Modifier
             .fillMaxWidth()
             .padding(start = 8.dp, end = 28.dp, top = 1.dp, bottom = 1.dp)
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClickLabel = stringResource(R.string.action_more),
+                onLongClick = { menuOpen = true },
+            )
+            .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ArtistAvatar(artist)
@@ -175,6 +188,27 @@ private fun ArtistRow(artist: ArtistEntity, onClick: () -> Unit) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
             Text(songCount(artist.trackCount), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Box {
+            IconButton(
+                onClick = { menuOpen = true },
+                modifier = Modifier.size(40.dp).testTag("artist_more:${artist.nameKey}"),
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_more_vert),
+                    contentDescription = stringResource(R.string.action_more),
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                )
+            }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.menu_set_cover)) },
+                    onClick = { menuOpen = false; onSetCover() },
+                    leadingIcon = { Icon(painterResource(R.drawable.ic_image), contentDescription = null) },
+                    modifier = Modifier.testTag("artist_set_cover"),
+                )
+            }
         }
     }
 }
@@ -356,8 +390,22 @@ fun ArtistDetailScreen(
 
     val selection = rememberTrackSelection()
     val download = rememberListDownload(tracks = { viewModel.tracks.value.orEmpty() })
+    val openCoverPicker = rememberArtistCoverPicker()
     Column(Modifier.fillMaxSize()) {
         val name = artist?.let { artistName(it) }.orEmpty()
+        val moreItems: (@Composable (close: () -> Unit) -> Unit)? = artist?.let { currentArtist ->
+            { close ->
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.menu_set_cover)) },
+                    onClick = {
+                        close()
+                        openCoverPicker(currentArtist.nameKey, name)
+                    },
+                    leadingIcon = { Icon(painterResource(R.drawable.ic_image), contentDescription = null) },
+                    modifier = Modifier.testTag("artist_set_cover"),
+                )
+            }
+        }
         // 筛选时显示符合筛选的歌曲数
         val subtitle = tracks?.size?.let { songCount(it) } ?: artist?.let { songCount(it.trackCount) }
         if (selection.active) {
@@ -369,7 +417,7 @@ fun ArtistDetailScreen(
                     if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 pinAction()
-                ListMoreButton(download, selection)
+                ListMoreButton(download, selection, moreItems)
             }
         } else {
             SubScreenHeader(
@@ -378,7 +426,7 @@ fun ArtistDetailScreen(
                 onBack = onBack,
                 actions = {
                     pinAction()
-                    ListMoreButton(download, selection)
+                    ListMoreButton(download, selection, moreItems)
                 },
             )
         }

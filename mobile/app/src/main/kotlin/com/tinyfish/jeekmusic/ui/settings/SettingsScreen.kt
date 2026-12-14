@@ -9,7 +9,9 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import com.tinyfish.jeekmusic.ui.components.verticalScrollbar
 import com.jeektools.update.AppUpdater
 import com.jeektools.update.CheckResult
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,6 +24,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -30,6 +34,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import com.tinyfish.jeekmusic.ui.folders.FolderCover
+import com.tinyfish.jeekmusic.ui.folders.rememberFolderCoverPicker
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,6 +42,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -259,6 +265,7 @@ fun SettingsScreen(onBack: () -> Unit, viewModel: SettingsViewModel = hiltViewMo
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val scanState by viewModel.scanState.collectAsStateWithLifecycle()
     val addFolder = rememberAddFolder()
+    val openFolderCoverPicker = rememberFolderCoverPicker()
     val navigator = LocalNavigator.current
     val pendingAnalysis by viewModel.pendingAnalysis.collectAsStateWithLifecycle()
     val analysisStatus by viewModel.analysisStatus.collectAsStateWithLifecycle()
@@ -347,11 +354,17 @@ fun SettingsScreen(onBack: () -> Unit, viewModel: SettingsViewModel = hiltViewMo
                 if (page == SettingsPage.LIBRARY) {
                     item { SettingsSectionHeader(stringResource(R.string.settings_library)) }
                     items(folders, key = { it.folder.id }) { (folder, count) ->
+                        var menuOpen by remember(folder.id) { mutableStateOf(false) }
                         Row(
-                            Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            Modifier
+                                .fillMaxWidth()
+                                .pointerInput(folder.id) {
+                                    detectTapGestures(onLongPress = { menuOpen = true })
+                                }
+                                .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            FolderCover(folder.id, folder.relativePath, folder.displayName)
+                            FolderCover(folder.id, folder.relativePath)
                             Spacer(Modifier.width(16.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(folder.displayName)
@@ -361,8 +374,36 @@ fun SettingsScreen(onBack: () -> Unit, viewModel: SettingsViewModel = hiltViewMo
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            IconButton(onClick = { removing = folder }) {
-                                Icon(painterResource(R.drawable.ic_delete), contentDescription = stringResource(R.string.action_remove))
+                            Box {
+                                IconButton(
+                                    onClick = { menuOpen = true },
+                                    modifier = Modifier.testTag("settings_folder_more:${folder.id}"),
+                                ) {
+                                    Icon(
+                                        painterResource(R.drawable.ic_more_vert),
+                                        contentDescription = stringResource(R.string.action_more),
+                                    )
+                                }
+                                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.menu_set_cover)) },
+                                        onClick = {
+                                            menuOpen = false
+                                            openFolderCoverPicker(folder.id, folder.relativePath, folder.displayName)
+                                        },
+                                        leadingIcon = { Icon(painterResource(R.drawable.ic_image), contentDescription = null) },
+                                        modifier = Modifier.testTag("folder_set_cover"),
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.action_remove)) },
+                                        onClick = {
+                                            menuOpen = false
+                                            removing = folder
+                                        },
+                                        leadingIcon = { Icon(painterResource(R.drawable.ic_delete), contentDescription = null) },
+                                        modifier = Modifier.testTag("settings_folder_remove"),
+                                    )
+                                }
                             }
                         }
                     }

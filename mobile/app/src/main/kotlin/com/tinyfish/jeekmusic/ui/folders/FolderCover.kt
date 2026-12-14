@@ -22,8 +22,8 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -37,43 +37,64 @@ import com.tinyfish.jeekmusic.R
 import com.tinyfish.jeekmusic.playback.MediaItemMapper
 import com.tinyfish.jeekmusic.ui.components.Artwork
 
+internal data class FolderCoverTarget(val id: Long, val path: String, val name: String)
+
+internal val FolderCoverTargetSaver = listSaver<FolderCoverTarget?, Any>(
+    save = { target -> if (target == null) emptyList() else listOf(target.id, target.path, target.name) },
+    restore = { list ->
+        if (list.size == 3) {
+            val id = (list[0] as? Number)?.toLong()
+            val path = list[1] as? String
+            val name = list[2] as? String
+            if (id != null && path != null && name != null) FolderCoverTarget(id, path, name) else null
+        } else {
+            null
+        }
+    },
+)
+
 @Composable
 internal fun FolderCover(
     id: Long,
     path: String,
-    name: String,
     size: Dp = 48.dp,
-    editable: Boolean = true,
+    modifier: Modifier = Modifier,
     viewModel: FolderCoverViewModel = hiltViewModel(),
 ) = key(id, path) {
     val coverFlow = remember(viewModel, id, path) { viewModel.cover(id, path) }
     val initialCover = remember(viewModel, id, path) { viewModel.peekCover(id, path) }
     val cover by coverFlow.collectAsStateWithLifecycle(initialCover)
-    var choosing by rememberSaveable { mutableStateOf(false) }
-    val label = stringResource(R.string.folder_cover_choose)
-    val modifier = Modifier.testTag("folder_cover:$id:$path")
-    Artwork(cover, size, if (editable) modifier.clickable(onClickLabel = label) { choosing = true } else modifier)
-    if (choosing) {
+    Artwork(cover, size, modifier.testTag("folder_cover:$id:$path"))
+}
+
+@Composable
+internal fun rememberFolderCoverPicker(
+    viewModel: FolderCoverViewModel = hiltViewModel(),
+): (id: Long, path: String, name: String) -> Unit {
+    val targetState = rememberSaveable(stateSaver = FolderCoverTargetSaver) { mutableStateOf<FolderCoverTarget?>(null) }
+    targetState.value?.let { current ->
         FolderCoverPickerDialog(
-            id = id,
-            path = path,
-            name = name,
-            label = label,
+            id = current.id,
+            path = current.path,
+            name = current.name,
             viewModel = viewModel,
-            onDismiss = { choosing = false },
+            onDismiss = { targetState.value = null },
         )
+    }
+    return remember(targetState) {
+        { id, path, name -> targetState.value = FolderCoverTarget(id, path, name) }
     }
 }
 
 @Composable
-private fun FolderCoverPickerDialog(
+internal fun FolderCoverPickerDialog(
     id: Long,
     path: String,
     name: String,
-    label: String,
-    viewModel: FolderCoverViewModel,
+    viewModel: FolderCoverViewModel = hiltViewModel(),
     onDismiss: () -> Unit,
 ) {
+    val label = stringResource(R.string.folder_cover_choose)
     val flow = remember(viewModel, id, path) { viewModel.candidates(id, path) }
     val candidates by flow.collectAsStateWithLifecycle(null)
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -84,6 +105,7 @@ private fun FolderCoverPickerDialog(
     }
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("folder_cover_dialog"),
         title = { Text(label) },
         text = {
             Column {

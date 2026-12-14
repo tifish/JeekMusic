@@ -11,9 +11,9 @@ public partial class MainWindow
     void RefreshFolderCovers(DirNode? changed = null)
     {
         bool Matches(DirNode? node) => changed is null || ReferenceEquals(node, changed);
-        if (Matches(_vm.HeaderFolder)) LoadCoverImage(FolderHeaderImage);
+        if (Matches(_vm.HeaderFolder)) LoadCoverImage(FolderHeaderImage, force: true);
         foreach (var image in _visibleNavImages)
-            if (image.DataContext is NavNode { Folder: { } folder } && Matches(folder)) LoadCoverImage(image);
+            if (image.DataContext is NavNode { Folder: { } folder } && Matches(folder)) LoadCoverImage(image, force: true);
     }
 
     async void OnChooseFolderCover(object? sender, RoutedEventArgs e)

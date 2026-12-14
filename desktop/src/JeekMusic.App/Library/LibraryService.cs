@@ -103,21 +103,16 @@ public sealed class LibraryService : ITrackSource, IDisposable
         long gen;
         List<LibraryFolder> folders;
         List<Track> tracks;
-        Dictionary<string, Dictionary<string, (string value, string source)>> rawTags;
+        Dictionary<string, SongTags> tags;
         IReadOnlyDictionary<string, SingingLanguage> languages;
         lock (Db.Gate)
         {
             gen = ++_snapshotReadGen;
             folders = Db.Folders();
             tracks = Db.AllTracks();
-            rawTags = Db.AllTags();
+            tags = Db.AllSongTags();
             languages = Db.Languages(tracks);
         }
-        var tags = rawTags.ToDictionary(kv => kv.Key, kv => new SongTags(
-            kv.Value.GetValueOrDefault("MOOD").value, kv.Value.GetValueOrDefault("VOICE").value, kv.Value.GetValueOrDefault("GENRE").value,
-            kv.Value.GetValueOrDefault("MOOD").source == "MANUAL", kv.Value.GetValueOrDefault("VOICE").source == "MANUAL",
-            kv.Value.GetValueOrDefault("GENRE").source == "MANUAL",
-            kv.Value.GetValueOrDefault("CALMNESS").value, kv.Value.GetValueOrDefault("CALMNESS").source == "MANUAL") { Origins=kv.Value.ToDictionary(d=>d.Key,d=>d.Value.source) });
         var snapshot = new LibrarySnapshot(folders, tracks, tags, languages);
         Dispatcher.UIThread.Post(() =>
         {

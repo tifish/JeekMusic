@@ -12,7 +12,7 @@ internal sealed unsafe partial class DeviceAudioFormat : IDeviceAudioFormat
 {
     readonly Lock _probeCacheGate = new();
     readonly Dictionary<string, (long CapturedTicks, List<EndpointAudioFormat> Supported)> _probeCache = new(StringComparer.Ordinal);
-    static readonly long ProbeCacheTtlTicks = TimeSpan.FromSeconds(10).Ticks;
+    static readonly long ProbeCacheTtlTicks = TimeSpan.FromSeconds(60).Ticks;
 
     void InvalidateProbeCache()
     {

@@ -30,6 +30,8 @@ public sealed class DirNode
     public List<DirNode> Children { get; } = new();
     /// <summary>直接在这个目录里的歌（不含子目录）。</summary>
     public List<Track> Tracks { get; } = new();
+    /// <summary>这个目录和所有子目录里的歌曲总数（不含筛选），建快照时自底向上算好。</summary>
+    public int TotalTrackCount { get; internal set; }
 
     /// <summary>这个目录和所有子目录里的歌。</summary>
     public IEnumerable<Track> AllTracks()
@@ -45,8 +47,26 @@ public sealed record SongTags(string? Mood, string? Voice, string? Genre, bool M
 {
     public string? this[string dimension] => dimension switch { "MOOD" => Mood, "VOICE" => Voice, "GENRE" => Genre, "CALMNESS" => Calmness, _ => null };
     public bool HasManual => Source("MOOD") == "MANUAL" || Source("VOICE") == "MANUAL" || Source("GENRE") == "MANUAL" || Source("CALMNESS") == "MANUAL";
+    public string? MoodSource { get; init; }
+    public string? VoiceSource { get; init; }
+    public string? GenreSource { get; init; }
+    public string? CalmnessSource { get; init; }
     public IReadOnlyDictionary<string,string>? Origins { get; init; }
-    public string? Source(string dimension)=>this[dimension] is null?null:Origins?.GetValueOrDefault(dimension) ?? ((dimension switch { "MOOD"=>MoodManual,"VOICE"=>VoiceManual,"GENRE"=>GenreManual,"CALMNESS"=>CalmnessManual,_=>false })?"MANUAL":"AUTO");
+    public string? Source(string dimension)
+    {
+        if (this[dimension] is null) return null;
+        var direct = dimension switch
+        {
+            "MOOD" => MoodSource,
+            "VOICE" => VoiceSource,
+            "GENRE" => GenreSource,
+            "CALMNESS" => CalmnessSource,
+            _ => null,
+        };
+        if (direct is not null) return direct;
+        if (Origins is not null && Origins.TryGetValue(dimension, out var origin)) return origin;
+        return (dimension switch { "MOOD" => MoodManual, "VOICE" => VoiceManual, "GENRE" => GenreManual, "CALMNESS" => CalmnessManual, _ => false }) ? "MANUAL" : "AUTO";
+    }
 }
 
 /// <summary>
@@ -69,6 +89,9 @@ public sealed class LibrarySnapshot
     public IReadOnlyDictionary<string,SingingLanguage> Languages { get; }
     public int Version { get; }
 
+    readonly Dictionary<long, LibraryFolder> _folderById;
+    readonly Dictionary<long, Dictionary<string, DirNode>> _nodesByFolder;
+
     static int _version;
 
     public static readonly LibrarySnapshot Empty = new([], [], new Dictionary<string, SongTags>());
@@ -77,24 +100,50 @@ public sealed class LibrarySnapshot
     {
         Version = Interlocked.Increment(ref _version);
         Folders = folders;
-        var available = folders.Where(f => f.Available).Select(f => f.Id).ToHashSet();
+        _folderById = new Dictionary<long, LibraryFolder>(folders.Count);
+        var available = new HashSet<long>();
+        foreach (var f in folders)
+        {
+            _folderById[f.Id] = f;
+            if (f.Available) available.Add(f.Id);
+        }
         // 所在的盘不可用的音乐文件夹：歌曲行保留在数据库里，但不出现在浏览视图中（需求 L-8）
-        Tracks = tracks.Where(t => available.Contains(t.FolderId)).ToList();
-        ById = tracks.ToDictionary(t => t.Id);
-        ByKey = tracks.ToDictionary(t => t.TrackKey);
+        var visibleTracks = new List<Track>(tracks.Count);
+        var byId = new Dictionary<long, Track>(tracks.Count);
+        var byKey = new Dictionary<string, Track>(tracks.Count, StringComparer.Ordinal);
+        foreach (var t in tracks)
+        {
+            byId[t.Id] = t;
+            byKey[t.TrackKey] = t;
+            if (available.Contains(t.FolderId)) visibleTracks.Add(t);
+        }
+        Tracks = visibleTracks;
+        ById = byId;
+        ByKey = byKey;
         Tags = tags;
         Languages = languages ?? new Dictionary<string,SingingLanguage>();
 
         // 艺术家（需求 A-2：多艺术家拆分后，一首歌出现在每个艺术家下面；A-5：名称合并忽略大小写和空白）
         var groups = new Dictionary<string, (string name, List<Track> tracks)>();
-        foreach (var t in Tracks)
+        var albums = new Dictionary<string, List<Track>>();
+        var tracksByFolder = new Dictionary<long, List<Track>>(available.Count);
+        foreach (var t in visibleTracks)
         {
             if (t.Artists.Count == 0)
             {
                 Add("", "", t);
-                continue;
             }
-            foreach (var a in t.Artists) Add(ArtistSplitter.NameKey(a), a, t);
+            else
+            {
+                foreach (var a in t.Artists) Add(ArtistSplitter.NameKey(a), a, t);
+            }
+            if (t.AlbumKey is { } albumKey)
+            {
+                if (!albums.TryGetValue(albumKey, out var albumList)) albums[albumKey] = albumList = new List<Track>();
+                albumList.Add(t);
+            }
+            if (!tracksByFolder.TryGetValue(t.FolderId, out var folderTracks)) tracksByFolder[t.FolderId] = folderTracks = new List<Track>();
+            folderTracks.Add(t);
         }
         void Add(string key, string name, Track t)
         {
@@ -103,7 +152,7 @@ public sealed class LibrarySnapshot
         }
         var artists = groups.Select(kv =>
         {
-            var sortKey = kv.Key.Length == 0 ? "￿" : SortKeys.SortKey(kv.Value.name);
+            var sortKey = kv.Key.Length == 0 ? "￿" : SortKeys.SortKeyCached(kv.Value.name);
             return new ArtistInfo
             {
                 Name = kv.Value.name,
@@ -116,17 +165,26 @@ public sealed class LibrarySnapshot
         // "未知艺术家"排在最后（同移动端）
         artists.Sort((a, b) => a.IsUnknown != b.IsUnknown ? (a.IsUnknown ? 1 : -1) : NaturalOrderComparer.Instance.Compare(a.SortKey, b.SortKey) is var c && c != 0 ? c : NaturalOrderComparer.Instance.Compare(a.Name, b.Name));
         Artists = artists;
-        ArtistByKey = artists.ToDictionary(a => a.NameKey);
+        var artistByKey = new Dictionary<string, ArtistInfo>(artists.Count);
+        foreach (var a in artists) artistByKey[a.NameKey] = a;
+        ArtistByKey = artistByKey;
 
-        Albums = Tracks.Where(t => t.AlbumKey is not null).GroupBy(t => t.AlbumKey!).ToDictionary(g => g.Key, g => (IReadOnlyList<Track>)g.ToList());
+        var albumReadOnly = new Dictionary<string, IReadOnlyList<Track>>(albums.Count);
+        foreach (var kv in albums) albumReadOnly[kv.Key] = kv.Value;
+        Albums = albumReadOnly;
 
         // 目录树
-        var roots = new List<DirNode>();
-        foreach (var folder in folders.Where(f => f.Available))
+        var roots = new List<DirNode>(available.Count);
+        _nodesByFolder = new Dictionary<long, Dictionary<string, DirNode>>(available.Count);
+        foreach (var folder in folders)
         {
+            if (!folder.Available) continue;
             var root = new DirNode { Folder = folder, Dir = "", Name = folder.DisplayName };
             var nodes = new Dictionary<string, DirNode>(StringComparer.OrdinalIgnoreCase) { [""] = root };
-            foreach (var t in Tracks.Where(t => t.FolderId == folder.Id)) NodeOf(t.Dir).Tracks.Add(t);
+            if (tracksByFolder.TryGetValue(folder.Id, out var folderTracks))
+            {
+                foreach (var t in folderTracks) NodeOf(t.Dir).Tracks.Add(t);
+            }
             DirNode NodeOf(string dir)
             {
                 if (nodes.TryGetValue(dir, out var n)) return n;
@@ -142,31 +200,37 @@ public sealed class LibrarySnapshot
             foreach (var n in nodes.Values)
             {
                 if (n.Children.Count <= 1) continue;
-                var keys = n.Children.ToDictionary(c => c, c => SortKeys.SortKey(c.Name));
+                var keys = new Dictionary<DirNode, string>(n.Children.Count);
+                foreach (var child in n.Children) keys[child] = SortKeys.SortKeyCached(child.Name);
                 n.Children.Sort((a, b) => NaturalOrderComparer.Instance.Compare(keys[a], keys[b]) is var c && c != 0 ? c : NaturalOrderComparer.Instance.Compare(a.Name, b.Name));
             }
+            ComputeTotals(root);
+            _nodesByFolder[folder.Id] = nodes;
             roots.Add(root);
         }
         Roots = roots;
     }
 
-    public LibraryFolder? Folder(long id) => Folders.FirstOrDefault(f => f.Id == id);
+    static int ComputeTotals(DirNode node)
+    {
+        var total = node.Tracks.Count;
+        foreach (var c in node.Children) total += ComputeTotals(c);
+        node.TotalTrackCount = total;
+        return total;
+    }
+
+    public LibraryFolder? Folder(long id) => _folderById.GetValueOrDefault(id);
 
     /// <summary>找目录节点；目录不存在（被删了、被筛掉了）时返回 null。</summary>
     public DirNode? Node(long folderId, string dir)
     {
-        var root = Roots.FirstOrDefault(r => r.Folder.Id == folderId);
-        if (root is null) return null;
-        if (dir.Length == 0) return root;
-        var node = root;
-        foreach (var part in dir.TrimEnd('\\').Split('\\'))
-        {
-            node = node.Children.FirstOrDefault(c => c.Name.Equals(part, StringComparison.OrdinalIgnoreCase));
-            if (node is null) return null;
-        }
-        return node;
+        if (!_nodesByFolder.TryGetValue(folderId, out var nodes)) return null;
+        if (dir.Length == 0) return nodes.GetValueOrDefault("");
+        if (nodes.TryGetValue(dir, out var exact)) return exact;
+        var normalized = dir[^1] == '\\' ? dir : dir + "\\";
+        return nodes.GetValueOrDefault(normalized);
     }
 
     /// <summary>完整路径；所在的盘不可用时返回 null。</summary>
-    public string? PathOf(Track t) => Folder(t.FolderId) is { Available: true } f ? f.Root + t.Dir + t.FileName : null;
+    public string? PathOf(Track t) => _folderById.TryGetValue(t.FolderId, out var f) && f.Available ? f.Root + t.Dir + t.FileName : null;
 }

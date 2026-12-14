@@ -37,6 +37,9 @@ public sealed partial class MainViewModel : ObservableObject
     readonly Stack<NavTarget> _back = new();
     readonly Stack<NavTarget> _forward = new();
     readonly Dictionary<string, IReadOnlyList<Track>> _temporaryFolders = new(StringComparer.OrdinalIgnoreCase);
+    HashSet<string>? _pinnedArtistKeys;
+    readonly List<SongRow> _markedRows = new();
+    long? _markedTrackId;
     bool _navigating;
     bool _firstContentLogged;
     long? _pendingSourceRevision;
@@ -110,8 +113,13 @@ public sealed partial class MainViewModel : ObservableObject
         _navigating = true;
         try
         {
+            var navOrder = NavOrder();
+            var pinned = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var item in navOrder)
+                if (item.Type == "ARTIST" && item.Ref is { } artistKey) pinned.Add(artistKey);
+            _pinnedArtistKeys = pinned;
             Nav.Clear();
-            foreach (var item in NavOrder())
+            foreach (var item in navOrder)
             {
                 switch (item.Type)
                 {
@@ -158,19 +166,46 @@ public sealed partial class MainViewModel : ObservableObject
     static IEnumerable<NavNode> Flatten(NavNode n) => n.Children.SelectMany(Flatten).Prepend(n);
 
     /// <summary>文件夹树：只显示含有音乐的子文件夹（需求 F-3）；筛选时没有这类歌的不显示，歌曲数只算这类歌（需求 F-9、M-6）。</summary>
-    NavNode? FolderNode(DirNode dir, Func<Track, bool>? filter)
+    NavNode? FolderNode(DirNode dir, Func<Track, bool>? filter) => FolderNodeCore(dir, filter).Node;
+
+    (NavNode? Node, int Count) FolderNodeCore(DirNode dir, Func<Track, bool>? filter)
     {
-        var count = filter is null ? dir.AllTracks().Count() : dir.AllTracks().Count(filter);
-        if (count == 0 && dir.Dir.Length > 0) return null;
-        var node = new NavNode
+        if (filter is null)
+        {
+            var total = dir.TotalTrackCount;
+            if (total == 0 && dir.Dir.Length > 0) return (null, 0);
+            var node = new NavNode
+            {
+                Kind = NavKind.Folder, Title = dir.Name, Icon = dir.Dir.Length == 0 ? Icons.Music : Icons.Folder,
+                Folder = dir, FolderId = dir.Folder.Id, Dir = dir.Dir, CountText = total.ToString("N0"),
+                FolderExpansionKey = FolderExpansionState.DirectoryKey(dir.Folder, dir.Dir),
+            };
+            foreach (var c in dir.Children)
+                if (FolderNodeCore(c, null).Node is { } child) node.Children.Add(child);
+            return (node, total);
+        }
+
+        // 自底向上统计：每首歌只判断一次筛选条件，避免 O(N * depth) 重复遍历子树。
+        var count = 0;
+        for (var i = 0; i < dir.Tracks.Count; i++)
+            if (filter(dir.Tracks[i])) count++;
+        List<NavNode>? children = null;
+        for (var i = 0; i < dir.Children.Count; i++)
+        {
+            var (childNode, childCount) = FolderNodeCore(dir.Children[i], filter);
+            count += childCount;
+            if (childNode is not null) (children ??= new List<NavNode>()).Add(childNode);
+        }
+        if (count == 0 && dir.Dir.Length > 0) return (null, 0);
+        var filteredNode = new NavNode
         {
             Kind = NavKind.Folder, Title = dir.Name, Icon = dir.Dir.Length == 0 ? Icons.Music : Icons.Folder,
             Folder = dir, FolderId = dir.Folder.Id, Dir = dir.Dir, CountText = count.ToString("N0"),
             FolderExpansionKey = FolderExpansionState.DirectoryKey(dir.Folder, dir.Dir),
         };
-        foreach (var c in dir.Children)
-            if (FolderNode(c, filter) is { } child) node.Children.Add(child);
-        return node;
+        if (children is not null)
+            foreach (var child in children) filteredNode.Children.Add(child);
+        return (filteredNode, count);
     }
 
     /// <summary>选中导航栏里对应的项（导航历史、"查看艺术家"等跳转时）。</summary>
@@ -239,8 +274,25 @@ public sealed partial class MainViewModel : ObservableObject
         var filter = ListBuilder.FilterOf(Snapshot, S.TagFilter);
         // 筛选时没有这类歌的艺术家不显示（需求 M-6）
         // Keep snapshot SortKey order within each group; symbols/digits and unknown share one final # group.
-        Artists = Snapshot.Artists.Where(a => filter is null || a.Tracks.Any(filter))
-            .OrderBy(a => a.IndexLetter == "#" ? "[" : a.IndexLetter, StringComparer.Ordinal).ToList();
+        var buckets = new List<ArtistInfo>?[27];
+        var total = 0;
+        foreach (var a in Snapshot.Artists)
+        {
+            if (filter is not null)
+            {
+                var matched = false;
+                for (var i = 0; i < a.Tracks.Count; i++)
+                    if (filter(a.Tracks[i])) { matched = true; break; }
+                if (!matched) continue;
+            }
+            var idx = a.IndexLetter.Length == 1 && a.IndexLetter[0] is >= 'A' and <= 'Z' ? a.IndexLetter[0] - 'A' : 26;
+            (buckets[idx] ??= new List<ArtistInfo>()).Add(a);
+            total++;
+        }
+        var result = new List<ArtistInfo>(total);
+        for (var i = 0; i < buckets.Length; i++)
+            if (buckets[i] is { } bucket) result.AddRange(bucket);
+        Artists = result;
     }
 
     // ── 内容区 ──
@@ -292,7 +344,7 @@ public sealed partial class MainViewModel : ObservableObject
         _ => null,
     };
     public bool CanPinArtist => CurrentArtistKey is not null;
-    public bool IsArtistPinned => CurrentArtistKey is { } key && NavOrder().Any(i => i.Type == "ARTIST" && i.Ref == key);
+    public bool IsArtistPinned => CurrentArtistKey is { } key && (_pinnedArtistKeys?.Contains(key) ?? NavOrder().Any(i => i.Type == "ARTIST" && i.Ref == key));
     public string ArtistPinIcon => IsArtistPinned ? Icons.Unpin : Icons.Pin;
     public string ArtistPinText => IsArtistPinned ? L.T("取消固定") : L.T("固定到导航栏");
 
@@ -392,6 +444,8 @@ public sealed partial class MainViewModel : ObservableObject
         ContentTitle = title;
         HintText = hint;
         ContentSubtitle = "";
+        _markedRows.Clear();
+        _markedTrackId = null;
         Rows = [];
         CurrentSource = null;
     }
@@ -497,6 +551,8 @@ public sealed partial class MainViewModel : ObservableObject
                 if (cts.IsCancellationRequested) return;
                 RowsSnapshotVersion = snapshot.Version;
                 RowsReplacing?.Invoke();
+                _markedRows.Clear();
+                _markedTrackId = null;
                 Rows = rows;
                 ComputingRows = false;
                 if (!_firstContentLogged && rows.Count > 0)
@@ -575,11 +631,35 @@ public sealed partial class MainViewModel : ObservableObject
     void MarkPlaying()
     {
         var id = _app.Player.CurrentTrack?.Id;
-        _markedPlaying = _app.Player.IsPlaying;
-        foreach (var r in Rows)
+        var playing = _app.Player.IsPlaying;
+        _markedPlaying = playing;
+        if (_markedTrackId == id && _markedRows.Count > 0)
         {
-            r.IsCurrent = id.HasValue && r.Track?.Id == id;
-            r.IsPlaying = r.IsCurrent && _markedPlaying;
+            for (var i = 0; i < _markedRows.Count; i++)
+                _markedRows[i].IsPlaying = playing;
+            PlayingChanged?.Invoke();
+            return;
+        }
+        for (var i = 0; i < _markedRows.Count; i++)
+        {
+            _markedRows[i].IsCurrent = false;
+            _markedRows[i].IsPlaying = false;
+        }
+        _markedRows.Clear();
+        _markedTrackId = id;
+        if (id.HasValue)
+        {
+            var rows = Rows;
+            for (var i = 0; i < rows.Count; i++)
+            {
+                var r = rows[i];
+                if (r.Track?.Id == id.Value)
+                {
+                    r.IsCurrent = true;
+                    r.IsPlaying = playing;
+                    _markedRows.Add(r);
+                }
+            }
         }
         PlayingChanged?.Invoke();
     }

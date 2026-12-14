@@ -34,10 +34,63 @@ public sealed partial class CoverService
     readonly LibraryService _library;
     readonly SettingsStore _settings;
     readonly string _cacheDir = AppPaths.CoversDir;
-    readonly ConcurrentDictionary<string, SemaphoreSlim> _locks = new();
-    readonly LinkedList<(string key, Bitmap bitmap)> _lru = new();
+    readonly SemaphoreSlim[] _locks = Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
+    readonly ConcurrentDictionary<string, byte> _missingKeys = new(StringComparer.Ordinal);
+    readonly LinkedList<(string key, Bitmap bitmap)> _smallLru = new();
+    readonly Dictionary<string, LinkedListNode<(string key, Bitmap bitmap)>> _smallLruIndex = new(StringComparer.Ordinal);
+    readonly LinkedList<(string key, Bitmap bitmap)> _largeLru = new();
+    readonly Dictionary<string, LinkedListNode<(string key, Bitmap bitmap)>> _largeLruIndex = new(StringComparer.Ordinal);
     readonly Lock _lruLock = new();
-    const int LruSize = 48;
+    const int SmallLruSize = 128;
+    const int LargeLruSize = 16;
+    const int MissingKeysLimit = 65_536;
+
+    SemaphoreSlim GateFor(string key) => _locks[(uint)StringComparer.Ordinal.GetHashCode(key) & 63];
+
+    void MarkMissing(string key)
+    {
+        if (_missingKeys.Count >= MissingKeysLimit) _missingKeys.Clear();
+        _missingKeys.TryAdd(key, 0);
+    }
+
+    internal Bitmap? GetCachedBitmap(string memKey, bool large)
+    {
+        lock (_lruLock)
+        {
+            var lru = large ? _largeLru : _smallLru;
+            var index = large ? _largeLruIndex : _smallLruIndex;
+            if (!index.TryGetValue(memKey, out var node)) return null;
+            if (node != lru.First)
+            {
+                lru.Remove(node);
+                lru.AddFirst(node);
+            }
+            return node.Value.bitmap;
+        }
+    }
+
+    internal void PutCachedBitmap(string memKey, bool large, Bitmap bitmap)
+    {
+        lock (_lruLock)
+        {
+            var lru = large ? _largeLru : _smallLru;
+            var index = large ? _largeLruIndex : _smallLruIndex;
+            var limit = large ? LargeLruSize : SmallLruSize;
+            if (index.TryGetValue(memKey, out var existing))
+            {
+                lru.Remove(existing);
+                index.Remove(memKey);
+            }
+            var node = lru.AddFirst((memKey, bitmap));
+            index[memKey] = node;
+            while (lru.Count > limit)
+            {
+                var last = lru.Last!;
+                index.Remove(last.Value.key);
+                lru.RemoveLast();
+            }
+        }
+    }
 
     /// <summary>某张专辑（或某首歌）的封面换了；参数是缓存键。界面、SMTC 据此重新加载。</summary>
     public event Action<string>? Changed;
@@ -69,21 +122,32 @@ public sealed partial class CoverService
     {
         var size = large ? LargePx : SmallPx;
         var key = CacheKey(t);
+        if (_missingKeys.ContainsKey(key)) return null;
         var file = CachePath(key, size);
         if (File.Exists(file)) return file;
-        var gate = _locks.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
+        var gate = GateFor(key);
         await gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            if (_missingKeys.ContainsKey(key)) return null;
             var none = Path.Combine(_cacheDir, key + ".none");
-            if (!File.Exists(file) && !File.Exists(none))
+            if (File.Exists(none))
+            {
+                MarkMissing(key);
+                return null;
+            }
+            if (!File.Exists(file))
             {
                 await Task.Run(() =>
                 {
                     var bytes = AlbumImage(t);
                     var scaled = bytes is null ? null : CoverImages.Scaled(bytes, size);
                     ct.ThrowIfCancellationRequested();
-                    if (scaled is null) TryWrite(none, []);
+                    if (scaled is null)
+                    {
+                        TryWrite(none, []);
+                        MarkMissing(key);
+                    }
                     else TryWrite(file, scaled);
                 }, ct).ConfigureAwait(false);
             }
@@ -111,29 +175,16 @@ public sealed partial class CoverService
     public async Task<Bitmap?> BitmapAsync(Track t, bool large, CancellationToken ct = default)
     {
         var memKey = CacheKey(t) + (large ? "L" : "S");
-        lock (_lruLock)
-        {
-            for (var n = _lru.First; n is not null; n = n.Next)
-                if (n.Value.key == memKey)
-                {
-                    _lru.Remove(n);
-                    _lru.AddFirst(n);
-                    return n.Value.bitmap;
-                }
-        }
-        var path = await CachedFileAsync(t, large, ct);
+        if (GetCachedBitmap(memKey, large) is { } cached) return cached;
+        var path = await CachedFileAsync(t, large, ct).ConfigureAwait(false);
         if (path is null) return null;
         var bitmap = await Task.Run(() =>
         {
             try { using var s = File.OpenRead(path); return new Bitmap(s); }
             catch (Exception e) when (e is IOException or ArgumentException or InvalidOperationException) { return null; }
-        }, ct);
+        }, ct).ConfigureAwait(false);
         if (bitmap is null) return null;
-        lock (_lruLock)
-        {
-            _lru.AddFirst((memKey, bitmap));
-            while (_lru.Count > LruSize) _lru.RemoveLast();
-        }
+        PutCachedBitmap(memKey, large, bitmap);
         return bitmap;
     }
 
@@ -142,37 +193,66 @@ public sealed partial class CoverService
     // ── 查找 ──
 
     /// <summary>同专辑的歌（<paramref name="t"/> 排第一）；没有专辑时只有它自己。CUE 整轨的各首共用一个文件，只保留一首。</summary>
-    public IReadOnlyList<Track> AlbumOf(Track t)
+    public IReadOnlyList<Track> AlbumOf(Track t) => EnumerateAlbum(t).ToList();
+
+    IEnumerable<Track> EnumerateAlbum(Track t)
     {
-        var others = t.AlbumKey is { } k && _library.Snapshot.Albums.TryGetValue(k, out var album) ? album.Where(x => x.Id != t.Id) : [];
-        return new[] { t }.Concat(others).DistinctBy(x => x.FolderId + "|" + x.RelativePath.ToLowerInvariant()).ToList();
+        yield return t;
+        if (t.AlbumKey is not { } k || !_library.Snapshot.Albums.TryGetValue(k, out var album) || album.Count <= 1) yield break;
+        var seen = new HashSet<(long FolderId, string Dir, string FileName)>(new TrackPathComparer())
+        {
+            (t.FolderId, t.Dir, t.FileName),
+        };
+        foreach (var x in album)
+        {
+            if (x.Id == t.Id) continue;
+            if (seen.Add((x.FolderId, x.Dir, x.FileName))) yield return x;
+        }
+    }
+
+    sealed class TrackPathComparer : IEqualityComparer<(long FolderId, string Dir, string FileName)>
+    {
+        public bool Equals((long FolderId, string Dir, string FileName) x, (long FolderId, string Dir, string FileName) y) =>
+            x.FolderId == y.FolderId &&
+            string.Equals(x.Dir, y.Dir, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(x.FileName, y.FileName, StringComparison.OrdinalIgnoreCase);
+
+        public int GetHashCode((long FolderId, string Dir, string FileName) obj) =>
+            HashCode.Combine(obj.FolderId, StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Dir), StringComparer.OrdinalIgnoreCase.GetHashCode(obj.FileName));
     }
 
     /// <summary>整张专辑的封面原图（查找顺序见类注释）；都没有时返回 null。</summary>
     public byte[]? AlbumImage(Track t)
     {
-        foreach (var x in AlbumOf(t).Take(MaxAlbumFiles))
-            if (OwnImage(x) is { } bytes) return bytes;
+        Dictionary<long, bool>? hiddenExists = null;
+        var count = 0;
+        foreach (var x in EnumerateAlbum(t))
+        {
+            if (OwnImage(x, ref hiddenExists) is { } bytes) return bytes;
+            if (++count >= MaxAlbumFiles) break;
+        }
         return FolderImage(t);
     }
 
     LibraryFolder? FolderOf(Track t) => _library.Snapshot.Folder(t.FolderId) is { Available: true } f ? f : null;
 
-    byte[]? OwnImage(Track t)
+    byte[]? OwnImage(Track t, ref Dictionary<long, bool>? hiddenExists)
     {
         var folder = FolderOf(t);
         if (folder is null)
         {
             if (_library.PathOf(t) is not { } path) return null;
             var stem = Path.Combine(Path.GetDirectoryName(path)!, Path.GetFileNameWithoutExtension(path));
-            return ImageExtensions.Select(e => ReadFile(stem + e)).FirstOrDefault(b => b is not null) ?? TagReader.ReadCover(path);
+            foreach (var e in ImageExtensions)
+                if (ReadFile(stem + e) is { } bytes) return bytes;
+            return TagReader.ReadCover(path);
         }
-        return ReadFile(HiddenFile(folder, t)) ?? ReadFile(SidecarFile(folder, t)) ?? EmbeddedCover(folder, t);
+        return ReadFile(HiddenFile(folder, t, ref hiddenExists)) ?? ReadFile(SidecarFile(folder, t)) ?? EmbeddedCover(folder, t);
     }
 
     static byte[]? ReadFile(string? path)
     {
-        if (path is null) return null;
+        if (path is null || !File.Exists(path)) return null;
         try { return File.ReadAllBytes(path); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
@@ -183,15 +263,38 @@ public sealed partial class CoverService
 
     string? HiddenFile(LibraryFolder folder, Track t)
     {
+        Dictionary<long, bool>? unused = null;
+        return HiddenFile(folder, t, ref unused);
+    }
+
+    string? HiddenFile(LibraryFolder folder, Track t, ref Dictionary<long, bool>? hiddenExists)
+    {
         var dir = HiddenDir(folder);
-        if (!Directory.Exists(dir)) return null;
-        return HiddenNames(t).Select(n => Path.Combine(dir, n)).FirstOrDefault(File.Exists);
+        bool exists;
+        if (hiddenExists is not null && hiddenExists.TryGetValue(folder.Id, out var cached)) exists = cached;
+        else
+        {
+            exists = Directory.Exists(dir);
+            (hiddenExists ??= new Dictionary<long, bool>())[folder.Id] = exists;
+        }
+        if (!exists) return null;
+        foreach (var n in HiddenNames(t))
+        {
+            var p = Path.Combine(dir, n);
+            if (File.Exists(p)) return p;
+        }
+        return null;
     }
 
     static string? SidecarFile(LibraryFolder folder, Track t)
     {
         var stem = Path.Combine(folder.Root + t.Dir, Path.GetFileNameWithoutExtension(t.FileName));
-        return ImageExtensions.Select(e => stem + e).FirstOrDefault(File.Exists);
+        foreach (var e in ImageExtensions)
+        {
+            var p = stem + e;
+            if (File.Exists(p)) return p;
+        }
+        return null;
     }
 
     byte[]? FolderImage(Track t)
@@ -408,14 +511,29 @@ public sealed partial class CoverService
 
     void Forget(string key)
     {
+        _missingKeys.TryRemove(key, out _);
+        _artistCoverCache.Clear();
+        _folderCoverCache.Clear();
         lock (_lruLock)
-            for (var n = _lru.First; n is not null;)
-            {
-                var next = n.Next;
-                if (n.Value.key.StartsWith(key, StringComparison.Ordinal)) _lru.Remove(n);
-                n = next;
-            }
+        {
+            RemovePrefix(_smallLru, _smallLruIndex, key);
+            RemovePrefix(_largeLru, _largeLruIndex, key);
+        }
         Dispatcher.UIThread.Post(() => Changed?.Invoke(key));
+    }
+
+    static void RemovePrefix(LinkedList<(string key, Bitmap bitmap)> lru, Dictionary<string, LinkedListNode<(string key, Bitmap bitmap)>> index, string prefix)
+    {
+        for (var n = lru.First; n is not null;)
+        {
+            var next = n.Next;
+            if (n.Value.key.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                index.Remove(n.Value.key);
+                lru.Remove(n);
+            }
+            n = next;
+        }
     }
 
     /// <summary>

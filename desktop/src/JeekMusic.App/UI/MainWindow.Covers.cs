@@ -43,12 +43,13 @@ public partial class MainWindow
         RefreshFolderCovers();
         foreach (var image in Table.GetVisualDescendants().OfType<Image>())
             if (image.DataContext is SongRow { Track: { } track } && (key is null || CoverService.CacheKey(track) == key))
-                LoadCoverImage(image);
+                LoadCoverImage(image, force: true);
     }
 
     // 艺术家和文件夹可能需要尝试多张专辑，不占用歌曲表格的加载名额。
     readonly SemaphoreSlim _avatarSlots = new(4);
     readonly Dictionary<Image, CancellationTokenSource> _coverRequests = new();
+    readonly Dictionary<Image, object?> _coverContexts = new();
 
     // TreeView 会保留滚出视口的行，只让视口内的缩略图参与读取、刷新和持有位图。
     readonly HashSet<Image> _visibleNavImages = [];
@@ -87,21 +88,25 @@ public partial class MainWindow
             request.Cancel();
             request.Dispose();
         }
+        _coverContexts.Remove(image);
         image.Source = null;
     }
 
     // DataGrid 的测量行和显示行可绑定同一个 SongRow。图片归实际控件持有，
     // 以免测量行卸载时把已显示的封面一同清空。
-    async void LoadCoverImage(Image image)
+    async void LoadCoverImage(Image image, bool force = false)
     {
-        CancelCoverImage(image);
-        if (!image.IsLoaded || _covers is not { } covers) return;
+        if (!image.IsLoaded || _covers is not { } covers) { CancelCoverImage(image); return; }
         var context = image.DataContext;
         var nav = _visibleNavImages.Contains(image) ? context as NavNode : null;
         var folder = nav?.Folder ?? context as DirNode;
         var artist = nav?.Artist ?? context as ArtistInfo;
         var song = (context as SongRow)?.Track;
-        if (folder is null && artist is null && song is null) return;
+        if (folder is null && artist is null && song is null) { CancelCoverImage(image); return; }
+        if (!force && _coverContexts.TryGetValue(image, out var loadedContext) && ReferenceEquals(loadedContext, context))
+            return;
+        CancelCoverImage(image);
+        _coverContexts[image] = context;
         var slots = song is null ? _avatarSlots : _rowCoverSlots;
         var request = new CancellationTokenSource();
         var ct = request.Token;

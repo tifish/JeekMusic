@@ -27,14 +27,28 @@ public sealed partial class LibraryDb
     {
         if(tracks.Count==0) return new Dictionary<string,SingingLanguage>();
         lock(Gate) {
-            var signatures=tracks.ToDictionary(t=>t.TrackKey,SingingLanguage.Signature);
             var result=new Dictionary<string,SingingLanguage>();
             using var cmd=Command("SELECT track_key,signature,data,source FROM track_language" + (tracks.Count==1?" WHERE track_key=$k":"") + " ORDER BY CASE source WHEN 'MANUAL' THEN 1 ELSE 0 END");
             if(tracks.Count==1) cmd.Parameters.AddWithValue("$k",tracks[0].TrackKey);
             using var reader=cmd.ExecuteReader();
+            Dictionary<string,Track>? byKey=null;
+            var single=tracks.Count==1?tracks[0]:null;
+            string? singleSig=null;
             while(reader.Read()) {
                 var key=reader.GetString(0);
-                if(signatures.GetValueOrDefault(key)!=reader.GetString(1)) continue;
+                string? expected;
+                if(single is not null) {
+                    if(key!=single.TrackKey) continue;
+                    expected=singleSig ??= SingingLanguage.Signature(single);
+                } else {
+                    if(byKey is null) {
+                        byKey=new Dictionary<string,Track>(tracks.Count,StringComparer.Ordinal);
+                        for(var i=0;i<tracks.Count;i++) byKey[tracks[i].TrackKey]=tracks[i];
+                    }
+                    if(!byKey.TryGetValue(key,out var track)) continue;
+                    expected=SingingLanguage.Signature(track);
+                }
+                if(expected!=reader.GetString(1)) continue;
                 try { var value=SingingLanguage.Parse(reader.GetString(2),reader.GetString(3)); if(value.State!="auto") result[key]=value; }
                 catch(System.Text.Json.JsonException) { }
             }

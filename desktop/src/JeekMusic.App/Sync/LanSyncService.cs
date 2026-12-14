@@ -473,9 +473,10 @@ public sealed partial class LanSyncService : IDisposable
     {
         ReconcileRoots();
         var folders = _app.Db.Folders();
+        var upInterfaces = NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up).ToArray();
         lock (_gate)
         {
-        var advertised = BuildAdvertisedEndpointsLocked();
+        var advertised = BuildAdvertisedEndpointsLocked(upInterfaces);
         return new JsonObject
         {
             ["starting"] = Starting,
@@ -498,16 +499,40 @@ public sealed partial class LanSyncService : IDisposable
             ["metadataSync"] = MetadataDiagnostics(),
             ["sharingMode"] = "library", ["libraryFolderCount"] = folders.Count,
             ["sharedFolderCount"] = Port == 0 ? 0 : Roots.Count(p => p.Value?["enabled"]?.GetValue<bool>() == true && p.Value?["revoked"]?.GetValue<bool>() != true),
-            ["addresses"] = new JsonArray(NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up)
+            ["addresses"] = new JsonArray(upInterfaces
                 .OrderByDescending(n => n.GetIPProperties().GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any)))
                 .SelectMany(n => n.GetIPProperties().UnicastAddresses).Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a.Address))
                 .Select(a => (JsonNode?)JsonValue.Create(a.Address.ToString())).ToArray()),
-            ["roots"] = new JsonArray(Roots.Select(p => { var f = folders.FirstOrDefault(f => f.Id == p.Value!["folderId"]!.GetValue<long>() && f.Identity == p.Value["folderIdentity"]?.GetValue<string>()); return (JsonNode)new JsonObject
-                { ["rootId"] = p.Key, ["folderId"] = p.Value!["folderId"]!.DeepClone(), ["name"] = f?.DisplayName ?? p.Value["name"]?.GetValue<string>(), ["revoked"] = p.Value["revoked"]?.GetValue<bool>() ?? false, ["enabled"] = p.Value["enabled"]!.DeepClone(), ["available"] = f is { Available: true } }; }).ToArray()),
+            ["roots"] = BuildRootsArrayLocked(folders, enabledOnly: false),
             ["devices"] = new JsonArray(Devices.Select(p => (JsonNode)new JsonObject { ["id"] = p.Key, ["name"] = p.Value!["name"]!.DeepClone(), ["permissions"] = LanPairingPolicy.HasCredential(p.Value.AsObject()) ? LanPairingPolicy.Permissions() : null, ["expiresAt"] = null, ["credentialPolicy"]="until_revoked", ["migration"] = p.Value["permissionMigration"]?.DeepClone() }).ToArray())
         };
         }
     }
+    JsonArray BuildRootsArrayLocked(IReadOnlyList<LibraryFolder> folders, bool enabledOnly)
+    {
+        var arr = new JsonArray();
+        foreach (var p in Roots)
+        {
+            var r = p.Value!;
+            var enabled = r["enabled"]!.GetValue<bool>();
+            var revoked = r["revoked"]?.GetValue<bool>() ?? false;
+            if (enabledOnly && (!enabled || revoked)) continue;
+            var folderId = r["folderId"]!.GetValue<long>();
+            var identity = r["folderIdentity"]?.GetValue<string>();
+            var f = folders.FirstOrDefault(x => x.Id == folderId && x.Identity == identity);
+            arr.Add((JsonNode)new JsonObject
+            {
+                ["rootId"] = p.Key,
+                ["folderId"] = folderId,
+                ["name"] = f?.DisplayName ?? r["name"]?.GetValue<string>(),
+                ["revoked"] = revoked,
+                ["enabled"] = enabled,
+                ["available"] = f is { Available: true },
+            });
+        }
+        return arr;
+    }
+
     string RootPath(string id)
     {
         LibraryFolder folder;
@@ -1103,7 +1128,16 @@ public sealed partial class LanSyncService : IDisposable
         if (op?.StartsWith("file_", StringComparison.Ordinal) == true) return await DispatchFile(a, cancel, modern);
         if (op is not ("roots" or "state" or "preference_training" or "preference_results" or "preference_delta" or "tree" or "plan" or "plan_status" or "plan_cancel" or "manifest" or "read" or "verify")) throw new ArgumentException("Unknown operation");
         lock (_gate) _lastOperation = op;
-        if (op == "roots") return new JsonObject { ["roots"] = new JsonArray(Diagnostics()["roots"]!.AsArray().Where(n => n!["enabled"]!.GetValue<bool>() && n["revoked"]?.GetValue<bool>() != true).Select(n => { var row = n!.DeepClone().AsObject(); var id = row["rootId"]!.ToString(); row["collectionId"] = _app.GroupSync.CollectionIdForRoot(id); return (JsonNode)row; }).ToArray()) };
+        if (op == "roots")
+        {
+            ReconcileRoots();
+            var folders = _app.Db.Folders();
+            JsonArray roots;
+            lock (_gate) roots = BuildRootsArrayLocked(folders, enabledOnly: true);
+            foreach (var row in roots.OfType<JsonObject>())
+                row["collectionId"] = _app.GroupSync.CollectionIdForRoot(row["rootId"]!.ToString());
+            return new JsonObject { ["roots"] = roots };
+        }
         if (op == "state")
         {
             var file = a["state"] as JsonObject;

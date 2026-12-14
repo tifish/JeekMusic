@@ -75,9 +75,23 @@ public sealed partial class LibraryDb
         {
             using var tx = Begin();
             var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            using var cmd = Command("INSERT OR REPLACE INTO track_features(track_key, signature, analyzer_version, data, failed, analyzed_at) VALUES($k, $s, $v, $d, $f, $t)", tx);
+            var k = cmd.Parameters.Add("$k", Microsoft.Data.Sqlite.SqliteType.Text);
+            var s = cmd.Parameters.Add("$s", Microsoft.Data.Sqlite.SqliteType.Text);
+            var v = cmd.Parameters.Add("$v", Microsoft.Data.Sqlite.SqliteType.Integer);
+            var d = cmd.Parameters.Add("$d", Microsoft.Data.Sqlite.SqliteType.Text);
+            var f = cmd.Parameters.Add("$f", Microsoft.Data.Sqlite.SqliteType.Integer);
+            var t = cmd.Parameters.Add("$t", Microsoft.Data.Sqlite.SqliteType.Integer);
+            t.Value = now;
             foreach (var row in rows)
-                Exec("INSERT OR REPLACE INTO track_features(track_key, signature, analyzer_version, data, failed, analyzed_at) VALUES($k, $s, $v, $d, $f, $t)", tx,
-                    ("$k", row.TrackKey), ("$s", row.Signature), ("$v", row.AnalyzerVersion), ("$d", row.Data), ("$f", row.Failed ? 1 : 0), ("$t", now));
+            {
+                k.Value = row.TrackKey;
+                s.Value = row.Signature;
+                v.Value = row.AnalyzerVersion;
+                d.Value = (object?)row.Data ?? DBNull.Value;
+                f.Value = row.Failed ? 1 : 0;
+                cmd.ExecuteNonQuery();
+            }
             tx.Commit();
         }
     }

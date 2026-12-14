@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Avalonia.Media.Imaging;
 using JeekMusic.Library;
 
@@ -5,10 +6,15 @@ namespace JeekMusic.Covers;
 
 public sealed partial class CoverService
 {
+    readonly ConcurrentDictionary<string, (int SnapshotVersion, Track? Track)> _artistCoverCache = new(StringComparer.Ordinal);
     internal event Action? ArtistCoverChanged;
     internal event Action? ArtistCoverEdited;
 
-    internal void RefreshArtistCovers() => ArtistCoverChanged?.Invoke();
+    internal void RefreshArtistCovers()
+    {
+        _artistCoverCache.Clear();
+        ArtistCoverChanged?.Invoke();
+    }
 
     internal IReadOnlyList<ArtistInfo> ArtistsForTrack(Track track)
     {
@@ -32,20 +38,30 @@ public sealed partial class CoverService
         return (preferred is null ? songs : songs.Prepend(preferred)).DistinctBy(t => t.AlbumKey ?? t.TrackKey);
     }
 
-    internal async Task<(Track? Track, Bitmap? Bitmap)> ArtistCoverAsync(ArtistInfo artist, CancellationToken ct = default)
+    internal Task<(Track? Track, Bitmap? Bitmap)> ArtistCoverAsync(ArtistInfo artist, CancellationToken ct = default) => Task.Run<(Track?, Bitmap?)>(async () =>
     {
-        // 缓存命中（包括无封面标记）也会检查文件，避免在 UI 线程遍历大曲库。
-        var candidates = ArtistCandidates(artist);
-        return await Task.Run<(Track?, Bitmap?)>(async () =>
+        var snapshotVersion = _library.Snapshot.Version;
+        if (_artistCoverCache.TryGetValue(artist.NameKey, out var cached) && cached.SnapshotVersion == snapshotVersion)
         {
-            foreach (var track in candidates)
+            if (cached.Track is null) return (null, null);
+            var cachedBitmap = await BitmapAsync(cached.Track, large: false, ct).ConfigureAwait(false);
+            if (cachedBitmap is not null) return (cached.Track, cachedBitmap);
+        }
+        // 在后台线程查询偏好和遍历候选，避免在 UI 线程争抢 Db.Gate 或扫描大曲库。
+        foreach (var track in ArtistCandidates(artist))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (await BitmapAsync(track, large: false, ct).ConfigureAwait(false) is { } bitmap)
             {
-                ct.ThrowIfCancellationRequested();
-                if (await BitmapAsync(track, large: false, ct) is { } bitmap) return (track, bitmap);
+                if (_artistCoverCache.Count >= 4096) _artistCoverCache.Clear();
+                _artistCoverCache[artist.NameKey] = (snapshotVersion, track);
+                return (track, bitmap);
             }
-            return (null, null);
-        }, ct);
-    }
+        }
+        if (_artistCoverCache.Count >= 4096) _artistCoverCache.Clear();
+        _artistCoverCache[artist.NameKey] = (snapshotVersion, null);
+        return (null, null);
+    }, ct);
 
     internal async Task SetArtistCoverAsync(string artistKey, long? trackId)
     {

@@ -84,8 +84,13 @@ public sealed class Scanner(LibraryDb db)
         }
 
         bool InScope(string rel) => scopeList.Any(s => rel.StartsWith(s, StringComparison.OrdinalIgnoreCase));
-        var existing = db.FileStates(folder.Id).Where(kv => InScope(kv.Key)).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
-        var existingCues = db.SideFiles(folder.Id).Where(kv => InScope(kv.Key)).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
+        var (allExisting, allExistingIds) = db.FileStatesWithIds(folder.Id);
+        var existing = scopes is null
+            ? allExisting
+            : allExisting.Where(kv => InScope(kv.Key)).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
+        var existingCues = scopes is null
+            ? db.SideFiles(folder.Id)
+            : db.SideFiles(folder.Id).Where(kv => InScope(kv.Key)).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
 
         // .cue 新增、改了或删了的目录：里面的整轨文件要重新解析
         var cueDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -142,21 +147,23 @@ public sealed class Scanner(LibraryDb db)
         });
 
         var batch = new List<(string rel, TrackTags? tags, (Core.Library.CueSheet, Core.Library.CueFile)? cue)>(BatchSize);
+        var emptyIds = new Dictionary<string, long>();
         void Flush()
         {
             if (batch.Count == 0) return;
             lock (db.Gate)
             {
                 using var tx = db.Begin();
+                using var writer = db.CreateTrackBatchWriter(tx);
                 foreach (var (rel, tags, cue) in batch)
                 {
                     var (mtime, size) = audio[rel];
                     var file = MakeFile(folder, rel, mtime, size);
-                    var ids = db.ExistingIds(tx, folder.Id, file.Dir, file.FileName);
+                    var ids = allExistingIds.GetValueOrDefault(rel) ?? emptyIds;
                     IReadOnlyList<Track> tracks = cue is var (sheet, cueFile)
                         ? builder.BuildCue(file, tags, sheet, cueFile, ids)
                         : [builder.Build(file, tags, ids.GetValueOrDefault(Volumes.TrackKey(folder.VolumeId, folder.PathInVolume, rel)))];
-                    db.ReplaceFile(tx, folder.Id, file.Dir, file.FileName, tracks);
+                    writer.Replace(ids, tracks);
                 }
                 tx.Commit();
             }

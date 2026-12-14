@@ -15,15 +15,11 @@ public sealed class SmartTagService(LibraryService library)
     LibraryDb Db => library.Db;
     public event Action? ResultsChanged;
 
+    static readonly (TagDimension Dimension, string Name)[] AllDimensions =
+        Enum.GetValues<TagDimension>().Select(d => (d, d.ToString())).ToArray();
+
     /// <summary>读取已提交的结果，避免编辑器刚保存后读到尚未刷新的曲库快照。</summary>
-    public IReadOnlyDictionary<string, SongTags> Read()
-    {
-        return Db.AllTags().ToDictionary(kv => kv.Key, kv => new SongTags(
-            kv.Value.GetValueOrDefault("MOOD").value, kv.Value.GetValueOrDefault("VOICE").value,
-            kv.Value.GetValueOrDefault("GENRE").value, kv.Value.GetValueOrDefault("MOOD").source == "MANUAL",
-            kv.Value.GetValueOrDefault("VOICE").source == "MANUAL", kv.Value.GetValueOrDefault("GENRE").source == "MANUAL",
-            kv.Value.GetValueOrDefault("CALMNESS").value, kv.Value.GetValueOrDefault("CALMNESS").source == "MANUAL") { Origins=kv.Value.ToDictionary(d=>d.Key,d=>d.Value.source) });
-    }
+    public IReadOnlyDictionary<string, SongTags> Read() => Db.AllSongTags();
 
     /// <summary>Read-only committed analysis explanation, shared by MCP and review snapshots.</summary>
     public JsonObject Explain(Track track)
@@ -131,20 +127,21 @@ public sealed class SmartTagService(LibraryService library)
         var overrides = Db.TagOverrides().ToDictionary(o => (o.TrackKey, o.Dimension));
         const Sensitivity sensitivity = Sensitivity.NORMAL;
         var tags = new List<(string, string, string, string)>();
+        var personalProvider = PersonalResults;
         foreach (var t in tracks)
         {
             var classical = ClassicalTitles.Matches(t.Title, t.Album);
-            var personal=PersonalResults?.Invoke(t)??new JsonObject();
+            var personal = personalProvider?.Invoke(t);
             var auto = features.TryGetValue(t.TrackKey, out var row) && row.Signature == AnalysisFeature.Signature(t) &&
                 FeaturesData.FromRow(row) is { } f
-                ? TagClassifier.Classify(f, sensitivity, classical) : new Dictionary<TagDimension, Tag?>();
-            foreach (var dimension in Enum.GetValues<TagDimension>())
+                ? TagClassifier.Classify(f, sensitivity, classical) : null;
+            foreach (var (dimension, name) in AllDimensions)
             {
-                var name = dimension.ToString();
                 var manual = Tags.Of(dimension, overrides.GetValueOrDefault((t.TrackKey, name))?.Value)?.ToString();
-                var learned=Tags.Of(dimension,personal[name]?["value"]?.GetValue<string>())?.ToString();
-                if(classical && dimension==TagDimension.GENRE) learned=null;
-                var value = manual ?? learned ?? auto.GetValueOrDefault(dimension)?.ToString();
+                var learned = personal is not null && !(classical && dimension == TagDimension.GENRE)
+                    ? Tags.Of(dimension, personal[name]?["value"]?.GetValue<string>())?.ToString()
+                    : null;
+                var value = manual ?? learned ?? auto?.GetValueOrDefault(dimension)?.ToString();
                 if (value is null && classical && dimension == TagDimension.GENRE) value = Tag.CLASSICAL.ToString();
                 if (value is not null) tags.Add((t.TrackKey, name, value, manual is not null ? "MANUAL" : learned is not null ? "PERSONAL" : "AUTO"));
             }

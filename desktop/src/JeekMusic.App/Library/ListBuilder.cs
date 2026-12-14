@@ -16,15 +16,54 @@ public static class ListBuilder
     public static Func<Track, bool>? FilterOf(LibrarySnapshot snapshot, IReadOnlyCollection<string> filter)
     {
         if (filter.Count == 0) return null;
-        var wanted = filter.Select(t => (dimension: DimensionOf(t), tag: t)).Where(x => x.dimension is not null).ToList();
-        var annotation = AnnotationOf(filter);
-        if (wanted.Count == 0 && annotation == "all") return null;
-        return t => {
-            snapshot.Tags.TryGetValue(t.TrackKey, out var tags);
-            var manual = tags?.HasManual == true;
-            return wanted.All(w => w.dimension is "SINGING_CHINESE" or "SINGING_ENGLISH"
-                    ? snapshot.Languages.GetValueOrDefault(t.TrackKey)?.Matches(w.tag) == true : tags?[w.dimension!] == w.tag)
-                && (annotation == "all" || (annotation == "manual" ? manual : !manual));
+        string? wantMood = null, wantVoice = null, wantGenre = null, wantCalmness = null;
+        string? wantChinese = null, wantEnglish = null;
+        var hasManual = false;
+        var hasUnannotated = false;
+        var impossible = false;
+        foreach (var tag in filter)
+        {
+            if (tag == "MANUAL") { hasManual = true; continue; }
+            if (tag == "UNANNOTATED") { hasUnannotated = true; continue; }
+            switch (DimensionOf(tag))
+            {
+                case "MOOD": if (wantMood is not null && wantMood != tag) impossible = true; else wantMood = tag; break;
+                case "VOICE": if (wantVoice is not null && wantVoice != tag) impossible = true; else wantVoice = tag; break;
+                case "GENRE": if (wantGenre is not null && wantGenre != tag) impossible = true; else wantGenre = tag; break;
+                case "CALMNESS": if (wantCalmness is not null && wantCalmness != tag) impossible = true; else wantCalmness = tag; break;
+                case "SINGING_CHINESE": if (wantChinese is not null && wantChinese != tag) impossible = true; else wantChinese = tag; break;
+                case "SINGING_ENGLISH": if (wantEnglish is not null && wantEnglish != tag) impossible = true; else wantEnglish = tag; break;
+            }
+        }
+        var annotation = hasManual ? 1 : hasUnannotated ? 2 : 0; // 0=all, 1=manual, 2=unannotated
+        var needTags = wantMood is not null || wantVoice is not null || wantGenre is not null || wantCalmness is not null || annotation != 0;
+        var needLanguages = wantChinese is not null || wantEnglish is not null;
+        if (!needTags && !needLanguages) return null;
+        if (impossible) return static _ => false;
+        var tagMap = snapshot.Tags;
+        var langMap = snapshot.Languages;
+        return t =>
+        {
+            if (needTags)
+            {
+                tagMap.TryGetValue(t.TrackKey, out var tags);
+                if (wantMood is not null && tags?.Mood != wantMood) return false;
+                if (wantVoice is not null && tags?.Voice != wantVoice) return false;
+                if (wantGenre is not null && tags?.Genre != wantGenre) return false;
+                if (wantCalmness is not null && tags?.Calmness != wantCalmness) return false;
+                if (annotation != 0)
+                {
+                    var manual = tags?.HasManual == true;
+                    if (annotation == 1 ? !manual : manual) return false;
+                }
+            }
+            if (needLanguages)
+            {
+                if (!langMap.TryGetValue(t.TrackKey, out var lang)) return false;
+                if (wantChinese is not null && !lang.Matches(wantChinese)) return false;
+                if (wantEnglish is not null && !lang.Matches(wantEnglish)) return false;
+            }
+            return true;
         };
     }
 
@@ -105,6 +144,7 @@ public static class ListBuilder
     public static List<Track> Sort(List<Track> list, ListKind kind, SongSort sort, bool descending)
     {
         if (kind == ListKind.Playlist && sort == SongSort.FileName) return descending ? Enumerable.Reverse(list).ToList() : list;
+        if (list.Count <= 1) return list;
         if (kind == ListKind.Album && sort == SongSort.FileName)
         {
             list.Sort((a, b) => (a.DiscNo ?? 1).CompareTo(b.DiscNo ?? 1) is var d && d != 0 ? d
@@ -112,21 +152,91 @@ public static class ListBuilder
                 : SongOrder.CompareFile(a, b, kind));
             return list;
         }
-        var albumKeys = sort == SongSort.Album ? list.Select(t => t.Album).OfType<string>().Distinct().ToDictionary(a => a, Core.Text.SortKeys.SortKey) : null;
+        // "含子文件夹"按文件名排序时，先按目录分桶并排目录顺序，再桶内按文件名排序：
+        // 避免 O(N log N) 比较中重复查目录排序键和做长路径自然排序。
+        if (kind == ListKind.FolderRecursive && sort == SongSort.FileName)
+            return SortFolderRecursiveByFile(list, descending);
+        if (sort == SongSort.Album)
+            return SortByAlbum(list, kind, descending);
         Comparison<Track> cmp = sort switch
         {
             SongSort.Modified => (a, b) => FileModified.Compare(a.Mtime, b.Mtime, descending) is var c && c != 0 ? c : SongOrder.CompareFile(a, b, kind),
             SongSort.Title => (a, b) => SongOrder.CompareKey(a.SortTitle, a.Title, b.SortTitle, b.Title) is var c && c != 0 ? c : SongOrder.CompareFile(a, b, kind),
             SongSort.Artist => (a, b) => SongOrder.CompareArtist(a, b) is var c && c != 0 ? c : SongOrder.CompareFile(a, b, kind),
-            SongSort.Album => (a, b) => SongOrder.CompareKey(a.Album is { } aa ? albumKeys![aa] : "￿", a.Album ?? "", b.Album is { } ba ? albumKeys![ba] : "￿", b.Album ?? "") is var c && c != 0 ? c
-                : (a.DiscNo ?? 1).CompareTo(b.DiscNo ?? 1) is var d && d != 0 ? d
-                : (a.TrackNo ?? int.MaxValue).CompareTo(b.TrackNo ?? int.MaxValue) is var n && n != 0 ? n : SongOrder.CompareFile(a, b, kind),
             SongSort.Duration => (a, b) => a.DurationMs.CompareTo(b.DurationMs) is var c && c != 0 ? c : SongOrder.CompareFile(a, b, kind),
             SongSort.Format => (a, b) => string.CompareOrdinal(a.FormatLabel, b.FormatLabel) is var c && c != 0 ? c : SongOrder.CompareFile(a, b, kind),
             _ => (a, b) => SongOrder.CompareFile(a, b, kind),
         };
         // Modified handles direction itself: unknown dates stay last and CUE ties stay in track order.
         list.Sort(descending && sort != SongSort.Modified ? (a, b) => cmp(b, a) : cmp);
+        return list;
+    }
+
+    sealed class DirBucketComparer : IEqualityComparer<(long FolderId, string Dir)>
+    {
+        public static readonly DirBucketComparer Instance = new();
+        public bool Equals((long FolderId, string Dir) x, (long FolderId, string Dir) y) =>
+            x.FolderId == y.FolderId && (ReferenceEquals(x.Dir, y.Dir) || string.Equals(x.Dir, y.Dir, StringComparison.OrdinalIgnoreCase));
+        public int GetHashCode((long FolderId, string Dir) obj) =>
+            HashCode.Combine(obj.FolderId, StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Dir));
+    }
+
+    static List<Track> SortFolderRecursiveByFile(List<Track> list, bool descending)
+    {
+        var buckets = new Dictionary<(long FolderId, string Dir), List<Track>>(DirBucketComparer.Instance);
+        for (var i = 0; i < list.Count; i++)
+        {
+            var t = list[i];
+            var key = (t.FolderId, t.Dir);
+            if (!buckets.TryGetValue(key, out var group)) buckets[key] = group = new List<Track>();
+            group.Add(t);
+        }
+        var orderedDirs = new List<((long FolderId, string Dir) Key, List<Track> Tracks)>(buckets.Count);
+        foreach (var kv in buckets) orderedDirs.Add((kv.Key, kv.Value));
+        orderedDirs.Sort(descending
+            ? static (a, b) => SongOrder.CompareDirPair(b.Key, a.Key)
+            : static (a, b) => SongOrder.CompareDirPair(a.Key, b.Key));
+        Comparison<Track> inDir = descending
+            ? static (a, b) => SongOrder.CompareFileInDir(b, a, cueAfterOrdinary: true)
+            : static (a, b) => SongOrder.CompareFileInDir(a, b, cueAfterOrdinary: true);
+        list.Clear();
+        for (var i = 0; i < orderedDirs.Count; i++)
+        {
+            var group = orderedDirs[i].Tracks;
+            if (group.Count > 1) group.Sort(inDir);
+            list.AddRange(group);
+        }
+        return list;
+    }
+
+    static List<Track> SortByAlbum(List<Track> list, ListKind kind, bool descending)
+    {
+        var items = new (Track Track, string AlbumKey, string AlbumRaw)[list.Count];
+        var cache = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (var i = 0; i < list.Count; i++)
+        {
+            var t = list[i];
+            if (t.Album is { } album)
+            {
+                if (!cache.TryGetValue(album, out var key)) cache[album] = key = Core.Text.SortKeys.SortKeyCached(album);
+                items[i] = (t, key, album);
+            }
+            else
+            {
+                items[i] = (t, "\uFFFF", "");
+            }
+        }
+        int Compare((Track Track, string AlbumKey, string AlbumRaw) a, (Track Track, string AlbumKey, string AlbumRaw) b)
+        {
+            var c = SongOrder.CompareKey(a.AlbumKey, a.AlbumRaw, b.AlbumKey, b.AlbumRaw);
+            if (c != 0) return c;
+            var d = (a.Track.DiscNo ?? 1).CompareTo(b.Track.DiscNo ?? 1);
+            if (d != 0) return d;
+            var n = (a.Track.TrackNo ?? int.MaxValue).CompareTo(b.Track.TrackNo ?? int.MaxValue);
+            return n != 0 ? n : SongOrder.CompareFile(a.Track, b.Track, kind);
+        }
+        Array.Sort(items, descending ? (a, b) => Compare(b, a) : Compare);
+        for (var i = 0; i < items.Length; i++) list[i] = items[i].Track;
         return list;
     }
 
@@ -139,6 +249,7 @@ public static class ListBuilder
         var q = query.Trim().ToLowerInvariant();
         if (q.Length == 0) return [];
         var index = SearchIndex.For(snapshot);
-        return snapshot.Tracks.Where(t => index.Matches(t, q));
+        var isAscii = SearchIndex.IsAsciiAlphaNum(q);
+        return snapshot.Tracks.Where(t => index.Matches(t, q, isAscii));
     }
 }

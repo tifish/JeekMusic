@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.RegularExpressions;
 
 namespace JeekMusic.Core.Text;
@@ -8,11 +9,47 @@ namespace JeekMusic.Core.Text;
 /// </summary>
 public static partial class SortKeys
 {
+    private const int CacheLimit = 65_536;
+    private static readonly ConcurrentDictionary<string, string> Cache = new(StringComparer.Ordinal);
+
     /// <summary>"周杰伦" → "zhou jie lun"：转写、小写（不变区域）、合并连续空白、去掉首尾空白。</summary>
     public static string SortKey(string name) => SortKey(name, Pinyin.Transliterate);
 
-    public static string SortKey(string name, Func<string, string> transliterate) =>
-        Whitespace().Replace(transliterate(name.Trim()).ToLowerInvariant(), " ").Trim();
+    /// <summary>有界缓存版排序键：用于快照重建、目录与专辑排序等热路径，避免对相同名称重复转写。</summary>
+    public static string SortKeyCached(string name)
+    {
+        if (name.Length == 0) return "";
+        if (Cache.TryGetValue(name, out var cached)) return cached;
+        var key = SortKey(name, Pinyin.Transliterate);
+        if (Cache.Count >= CacheLimit) Cache.Clear();
+        Cache[name] = key;
+        return key;
+    }
+
+    public static string SortKey(string name, Func<string, string> transliterate)
+    {
+        var raw = transliterate(name.Trim()).ToLowerInvariant();
+        return NeedsWhitespaceCollapse(raw) ? Whitespace().Replace(raw, " ").Trim() : raw;
+    }
+
+    private static bool NeedsWhitespaceCollapse(string s)
+    {
+        if (s.Length == 0) return false;
+        if (char.IsWhiteSpace(s[0]) || char.IsWhiteSpace(s[^1])) return true;
+        var prevSpace = false;
+        for (var i = 0; i < s.Length; i++)
+        {
+            var c = s[i];
+            if (c == ' ')
+            {
+                if (prevSpace) return true;
+                prevSpace = true;
+            }
+            else if (char.IsWhiteSpace(c)) return true;
+            else prevSpace = false;
+        }
+        return false;
+    }
 
     /// <summary>排序键的第一个字母（A–Z），其他都归到 "#"。</summary>
     public static string IndexLetter(string sortKey)

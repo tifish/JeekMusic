@@ -45,7 +45,11 @@ public sealed class NaturalOrderComparer : IComparer<string>
     }
 
     /// <summary>Kotlin 的 Char.lowercaseChar()（Character.toLowerCase(char)），对单个 UTF-16 码元按不变区域转换。</summary>
-    private static char LowercaseChar(char c) => char.ToLowerInvariant(c);
+    private static char LowercaseChar(char c)
+    {
+        if (c < 0x80) return (uint)(c - 'A') <= ('Z' - 'A') ? (char)(c | 0x20) : c;
+        return char.ToLowerInvariant(c);
+    }
 
     private static bool IsAsciiDigit(char c) => c is >= '0' and <= '9';
 

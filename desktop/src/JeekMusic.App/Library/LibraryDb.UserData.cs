@@ -101,9 +101,21 @@ public sealed partial class LibraryDb
         InTransaction(() =>
         {
             Exec("DELETE FROM playlist_item WHERE playlist_id = $p", null, ("$p", id));
-            for (var i = 0; i < items.Count; i++)
-                Exec("INSERT INTO playlist_item(playlist_id, position, track_key, foreign_ref) VALUES($p, $i, $k, $f)", null,
-                    ("$p", id), ("$i", i), ("$k", items[i].trackKey), ("$f", items[i].foreignRef));
+            if (items.Count > 0)
+            {
+                using var cmd = Command("INSERT INTO playlist_item(playlist_id, position, track_key, foreign_ref) VALUES($p, $i, $k, $f)");
+                var p = cmd.Parameters.Add("$p", SqliteType.Integer); p.Value = id;
+                var pos = cmd.Parameters.Add("$i", SqliteType.Integer);
+                var key = cmd.Parameters.Add("$k", SqliteType.Text);
+                var foreign = cmd.Parameters.Add("$f", SqliteType.Text);
+                for (var i = 0; i < items.Count; i++)
+                {
+                    pos.Value = i;
+                    key.Value = items[i].trackKey;
+                    foreign.Value = (object?)items[i].foreignRef ?? DBNull.Value;
+                    cmd.ExecuteNonQuery();
+                }
+            }
             if (name is null) Exec("UPDATE playlist SET updated_at = $t WHERE id = $p", null, ("$t", updatedAt ?? Now()), ("$p", id));
             else Exec("UPDATE playlist SET updated_at = $t, name = $n WHERE id = $p", null, ("$t", updatedAt ?? Now()), ("$n", name), ("$p", id));
         });
@@ -253,8 +265,20 @@ public sealed partial class LibraryDb
         InTransaction(() =>
         {
             Exec("DELETE FROM nav_item", null);
-            for (var i = 0; i < items.Count; i++)
-                Exec("INSERT INTO nav_item(position, type, ref) VALUES($i, $t, $r)", null, ("$i", i), ("$t", items[i].Type), ("$r", items[i].Ref));
+            if (items.Count > 0)
+            {
+                using var cmd = Command("INSERT INTO nav_item(position, type, ref) VALUES($i, $t, $r)");
+                var pos = cmd.Parameters.Add("$i", SqliteType.Integer);
+                var type = cmd.Parameters.Add("$t", SqliteType.Text);
+                var @ref = cmd.Parameters.Add("$r", SqliteType.Text);
+                for (var i = 0; i < items.Count; i++)
+                {
+                    pos.Value = i;
+                    type.Value = items[i].Type;
+                    @ref.Value = (object?)items[i].Ref ?? DBNull.Value;
+                    cmd.ExecuteNonQuery();
+                }
+            }
             Exec("INSERT INTO kv(key, value) VALUES('nav_updated_at', $v) ON CONFLICT(key) DO UPDATE SET value = excluded.value", null,
                 ("$v", (updatedAt ?? Now()).ToString()));
         });
@@ -282,8 +306,20 @@ public sealed partial class LibraryDb
         {
             using var tx = Begin();
             Exec("DELETE FROM queue_item", tx);
-            for (var i = 0; i < items.Count; i++)
-                Exec("INSERT INTO queue_item(position, track_key, manual) VALUES($i, $k, $m)", tx, ("$i", i), ("$k", items[i].TrackKey), ("$m", items[i].Manual ? 1 : 0));
+            if (items.Count > 0)
+            {
+                using var cmd = Command("INSERT INTO queue_item(position, track_key, manual) VALUES($i, $k, $m)", tx);
+                var pos = cmd.Parameters.Add("$i", SqliteType.Integer);
+                var key = cmd.Parameters.Add("$k", SqliteType.Text);
+                var manual = cmd.Parameters.Add("$m", SqliteType.Integer);
+                for (var i = 0; i < items.Count; i++)
+                {
+                    pos.Value = i;
+                    key.Value = items[i].TrackKey;
+                    manual.Value = items[i].Manual ? 1 : 0;
+                    cmd.ExecuteNonQuery();
+                }
+            }
             tx.Commit();
         }
     }
@@ -326,13 +362,63 @@ public sealed partial class LibraryDb
         }
     }
 
+    /// <summary>直接物化为 <see cref="SongTags"/>，避免每首歌分配两层中间 Dictionary。</summary>
+    public Dictionary<string, SongTags> AllSongTags()
+    {
+        lock (Gate)
+        {
+            using var cmd = Command("SELECT track_key, dimension, value, source FROM track_tag");
+            using var r = cmd.ExecuteReader();
+            var acc = new Dictionary<string, (string? mood, string? voice, string? genre, string? calm, string? moodSrc, string? voiceSrc, string? genreSrc, string? calmSrc)>(StringComparer.Ordinal);
+            while (r.Read())
+            {
+                var key = r.GetString(0);
+                var dim = r.GetString(1);
+                var val = r.GetString(2);
+                var src = r.GetString(3);
+                acc.TryGetValue(key, out var e);
+                switch (dim)
+                {
+                    case "MOOD": e.mood = val; e.moodSrc = src; break;
+                    case "VOICE": e.voice = val; e.voiceSrc = src; break;
+                    case "GENRE": e.genre = val; e.genreSrc = src; break;
+                    case "CALMNESS": e.calm = val; e.calmSrc = src; break;
+                }
+                acc[key] = e;
+            }
+            var result = new Dictionary<string, SongTags>(acc.Count, StringComparer.Ordinal);
+            foreach (var (key, e) in acc)
+            {
+                result[key] = new SongTags(
+                    e.mood, e.voice, e.genre,
+                    e.moodSrc == "MANUAL", e.voiceSrc == "MANUAL", e.genreSrc == "MANUAL",
+                    e.calm, e.calmSrc == "MANUAL")
+                {
+                    MoodSource = e.moodSrc,
+                    VoiceSource = e.voiceSrc,
+                    GenreSource = e.genreSrc,
+                    CalmnessSource = e.calmSrc,
+                };
+            }
+            return result;
+        }
+    }
+
     public void SetTags(IEnumerable<(string trackKey, string dimension, string value, string source)> tags)
     {
         lock (Gate)
         {
             using var tx = Begin();
-            foreach (var (k, d, v, s) in tags)
-                Exec("INSERT OR REPLACE INTO track_tag(track_key, dimension, value, source) VALUES($k, $d, $v, $s)", tx, ("$k", k), ("$d", d), ("$v", v), ("$s", s));
+            using var cmd = Command("INSERT OR REPLACE INTO track_tag(track_key, dimension, value, source) VALUES($k, $d, $v, $s)", tx);
+            var k = cmd.Parameters.Add("$k", SqliteType.Text);
+            var d = cmd.Parameters.Add("$d", SqliteType.Text);
+            var v = cmd.Parameters.Add("$v", SqliteType.Text);
+            var s = cmd.Parameters.Add("$s", SqliteType.Text);
+            foreach (var (tk, dim, val, src) in tags)
+            {
+                k.Value = tk; d.Value = dim; v.Value = val; s.Value = src;
+                cmd.ExecuteNonQuery();
+            }
             tx.Commit();
         }
     }

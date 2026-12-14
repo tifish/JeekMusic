@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using System.Text;
 
@@ -40,6 +41,18 @@ public static class Pinyin
     }
 
     private static readonly Lazy<Tables> Data = new(Load, LazyThreadSafetyMode.ExecutionAndPublication);
+    private static readonly ConcurrentDictionary<char, char> InitialCache = new();
+
+    /// <summary>单个汉字（&gt;= U+3400）的拼音首字母（小写 ASCII），非字母返回 '\0'；按字符缓存。</summary>
+    public static char InitialLetter(char c)
+    {
+        if (c < 0x3400) return '\0';
+        return InitialCache.GetOrAdd(c, static ch =>
+        {
+            var p = Transliterate(ch.ToString());
+            return p.Length > 0 && char.IsAsciiLetter(p[0]) ? char.ToLowerInvariant(p[0]) : '\0';
+        });
+    }
 
     private static Tables Load()
     {
@@ -78,16 +91,18 @@ public static class Pinyin
 
         // 1. NFKC（限定字符集）+ 全角转半角
         var pass1 = new List<int>(text.Length + 8);
-        foreach (var c in CodePoints(text))
+        for (var i = 0; i < text.Length; i++)
         {
+            var c = ReadCodePoint(text, ref i);
             if (t.Pre.TryGetValue(c, out var mapped)) AddRunes(pass1, mapped);
             else pass1.Add(c);
         }
 
         // 2. 标点映射 + 插空格
         var pass2 = new List<int>(pass1.Count + 8);
-        foreach (var c in pass1)
+        for (var i = 0; i < pass1.Count; i++)
         {
+            var c = pass1[i];
             if (t.Punct.TryGetValue(c, out var punct))
             {
                 AddRunes(pass2, punct);
@@ -99,16 +114,30 @@ public static class Pinyin
 
         // 3. Han-Latin
         var pass3 = new StringBuilder(pass2.Count * 3);
+        var hasNonAscii = false;
         for (var i = 0; i < pass2.Count; i++)
         {
             var c = pass2[i];
-            if (t.Context.TryGetValue(c, out var rules) && ContextOutput(rules, pass2, i) is { } output) pass3.Append(output);
-            else if (t.HanLatin.TryGetValue(c, out var pinyin)) pass3.Append(pinyin);
-            else AppendRune(pass3, c);
+            if (t.Context.TryGetValue(c, out var rules) && ContextOutput(rules, pass2, i) is { } output)
+            {
+                pass3.Append(output);
+                if (!hasNonAscii && ContainsNonAscii(output)) hasNonAscii = true;
+            }
+            else if (t.HanLatin.TryGetValue(c, out var pinyin))
+            {
+                pass3.Append(pinyin);
+                if (!hasNonAscii && ContainsNonAscii(pinyin)) hasNonAscii = true;
+            }
+            else
+            {
+                if (c >= 0x80) hasNonAscii = true;
+                AppendRune(pass3, c);
+            }
         }
 
-        // 4. Latin-ASCII
-        return LatinAscii(t, pass3.ToString());
+        // 4. Latin-ASCII（纯 ASCII 不在 latin-ascii.tsv 中且无需 NFKD/NFC）
+        var stage3 = pass3.ToString();
+        return hasNonAscii ? LatinAscii(t, stage3) : stage3;
     }
 
     private static bool NeedsSpace(Tables t, List<int> output, int next)
@@ -137,24 +166,34 @@ public static class Pinyin
     {
         var result = new StringBuilder(text.Length);
         var run = new StringBuilder();
-        foreach (var c in CodePoints(text))
+        var runHasNonAscii = false;
+        for (var i = 0; i < text.Length; i++)
         {
+            var c = ReadCodePoint(text, ref i);
             // 孤立的代理项不在过滤集合里，不会进入 Normalize（它遇到孤立代理项会抛异常）
             if (t.LatinAsciiFilter.Contains(c))
             {
+                if (c >= 0x80) runHasNonAscii = true;
                 AppendRune(run, c);
                 continue;
             }
-            FlushLatinAsciiRun(t, run, result);
+            FlushLatinAsciiRun(t, run, result, runHasNonAscii);
+            runHasNonAscii = false;
             AppendRune(result, c);
         }
-        FlushLatinAsciiRun(t, run, result);
+        FlushLatinAsciiRun(t, run, result, runHasNonAscii);
         return result.ToString();
     }
 
-    private static void FlushLatinAsciiRun(Tables t, StringBuilder run, StringBuilder result)
+    private static void FlushLatinAsciiRun(Tables t, StringBuilder run, StringBuilder result, bool hasNonAscii)
     {
         if (run.Length == 0) return;
+        if (!hasNonAscii)
+        {
+            result.Append(run);
+            run.Clear();
+            return;
+        }
         var decomposed = run.ToString().Normalize(NormalizationForm.FormD);
         run.Clear();
         // 去掉紧跟在拉丁字母或数字后面的非间距附加符号（连续的一串都去掉）
@@ -175,7 +214,22 @@ public static class Pinyin
 
     private static void AddRunes(List<int> target, string s)
     {
-        foreach (var c in CodePoints(s)) target.Add(c);
+        for (var i = 0; i < s.Length; i++) target.Add(ReadCodePoint(s, ref i));
+    }
+
+    private static int ReadCodePoint(string s, ref int i)
+    {
+        var c = s[i];
+        if (char.IsHighSurrogate(c) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1]))
+            return char.ConvertToUtf32(c, s[++i]);
+        return c;
+    }
+
+    private static bool ContainsNonAscii(string s)
+    {
+        for (var i = 0; i < s.Length; i++)
+            if (s[i] >= 0x80) return true;
+        return false;
     }
 
     /// <summary>逐个码位；孤立的代理项原样作为一个"码位"返回（ICU 也原样保留它们，EnumerateRunes 会换成 U+FFFD）。</summary>

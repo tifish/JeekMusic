@@ -1049,7 +1049,13 @@ public sealed class McpTools
         var result=service.Read();
         if(action is "status" or "set") {
             selected??=a.ContainsKey("trackIds")?ResolveIds():app.Library.Snapshot.Tracks.ToArray();
-            result["tracks"]=Paginate(selected,a,t=>new JsonObject { ["trackId"]=t.Id,["language"]=service.Result(t)?.ToJson() });
+            var offset=a["offset"]?.GetValue<int>()??0;
+            var limit=a["limit"]?.GetValue<int>()??50;
+            var pageTracks=selected.Skip(offset).Take(limit).ToArray();
+            var pageLanguages=app.Library.Db.Languages(pageTracks);
+            var items=new JsonArray(pageTracks.Select(t=>(JsonNode)new JsonObject { ["trackId"]=t.Id,["language"]=pageLanguages.GetValueOrDefault(t.TrackKey)?.ToJson() }).ToArray());
+            result["tracks"]=new JsonObject { ["total"]=selected.Length,["offset"]=offset,
+                ["nextOffset"]=offset+pageTracks.Length<selected.Length?(int?)(offset+pageTracks.Length):null,["items"]=items };
         }
         return result;
     }

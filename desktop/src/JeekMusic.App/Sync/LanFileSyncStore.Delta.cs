@@ -12,22 +12,41 @@ internal sealed partial class LanFileSyncStore
     public JsonObject Delta(string scope,string cursor,IReadOnlyList<LanFiles.Entry> files,IReadOnlyList<string> selection,Func<LanFiles.Entry,long> editTime,CancellationToken ct)
     {
         if(cursor.Length>64)throw new ArgumentException("Invalid delta cursor");
-        var expected=JsonNode.Parse((string)Scalar("SELECT selection FROM scopes WHERE id=$s",("$s",scope))!)!.AsArray().Select(n=>n!.GetValue<string>()).Order(StringComparer.Ordinal);
+        var expected=ScopeSelection(scope);
         if(!expected.SequenceEqual(selection.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)))throw new ArgumentException("Delta plan selection mismatch");
         var current=(string?)Scalar("SELECT cursor FROM delta_heads WHERE scope=$s",("$s",scope))??"";
         var reset=cursor.Length==0 || cursor!=current;var token=Guid.NewGuid().ToString("N");
         Run("BEGIN IMMEDIATE");try {
             Run("DELETE FROM delta_pending WHERE scope=$s",("$s",scope));Run("DELETE FROM delta_changes WHERE scope=$s",("$s",scope));
-            // Stream the existing metadata plan into SQLite, keeping only one JSON row in memory.
-            foreach(var file in files) {
-                ct.ThrowIfCancellationRequested();
-                var row=new JsonObject { ["path"]=file.Path,["remote"]=new JsonObject { ["path"]=file.Path,["known"]=true,["exists"]=true,["size"]=file.Size,["modifiedNs"]=file.ModifiedNs,["metadataVersion"]=FileMetadata.Version(file.Size,file.ModifiedNs),["precisionNs"]=100,["editedAtMs"]=editTime(file),["dependencies"]=new JsonArray((file.Dependencies??[]).Select(p=>(JsonNode?)JsonValue.Create(p)).ToArray()) },["baseline"]=null };
-                Run("INSERT INTO delta_pending VALUES($s,$p,$j)",("$s",scope),("$p",file.Path),("$j",row.ToJsonString()));
+            // Stream the existing metadata plan into SQLite with reused prepared commands.
+            using(var insertPending=Command("INSERT INTO delta_pending VALUES($s,$p,$j)")) {
+                var pScope=insertPending.Parameters.Add("$s",Microsoft.Data.Sqlite.SqliteType.Text); pScope.Value=scope;
+                var pPath=insertPending.Parameters.Add("$p",Microsoft.Data.Sqlite.SqliteType.Text);
+                var pJson=insertPending.Parameters.Add("$j",Microsoft.Data.Sqlite.SqliteType.Text);
+                foreach(var file in files) {
+                    ct.ThrowIfCancellationRequested();
+                    var deps=new JsonArray();
+                    if(file.Dependencies is { Count: > 0 } depList)
+                        for(var i=0;i<depList.Count;i++) deps.Add((JsonNode?)JsonValue.Create(depList[i]));
+                    var row=new JsonObject { ["path"]=file.Path,["remote"]=new JsonObject { ["path"]=file.Path,["known"]=true,["exists"]=true,["size"]=file.Size,["modifiedNs"]=file.ModifiedNs,["metadataVersion"]=FileMetadata.Version(file.Size,file.ModifiedNs),["precisionNs"]=100,["editedAtMs"]=editTime(file),["dependencies"]=deps },["baseline"]=null };
+                    pPath.Value=file.Path;
+                    pJson.Value=row.ToJsonString();
+                    insertPending.ExecuteNonQuery();
+                }
             }
-            using(var query=Command("SELECT path,hash,version,metadata FROM baseline WHERE scope=$s",("$s",scope)))using(var reader=query.ExecuteReader())while(reader.Read()) {
-                ct.ThrowIfCancellationRequested();var path=reader.GetString(0);
-                var baseline=WithMetadata(new() { ["path"]=path,["stamp"]=reader.IsDBNull(1)?null:reader.GetString(1),["version"]=reader.GetString(2) },reader.IsDBNull(3)?null:reader.GetString(3)).ToJsonString();
-                Run("INSERT INTO delta_pending VALUES($s,$p,json_object('path',$p,'remote',NULL,'baseline',json($b))) ON CONFLICT(scope,path) DO UPDATE SET json=json_set(delta_pending.json,'$.baseline',json($b))",("$s",scope),("$p",path),("$b",baseline));
+            using(var upsertBaseline=Command("INSERT INTO delta_pending VALUES($s,$p,json_object('path',$p,'remote',NULL,'baseline',json($b))) ON CONFLICT(scope,path) DO UPDATE SET json=json_set(delta_pending.json,'$.baseline',json($b))")) {
+                var pScope=upsertBaseline.Parameters.Add("$s",Microsoft.Data.Sqlite.SqliteType.Text); pScope.Value=scope;
+                var pPath=upsertBaseline.Parameters.Add("$p",Microsoft.Data.Sqlite.SqliteType.Text);
+                var pBaseline=upsertBaseline.Parameters.Add("$b",Microsoft.Data.Sqlite.SqliteType.Text);
+                using var query=Command("SELECT path,hash,version,metadata FROM baseline WHERE scope=$s",("$s",scope));
+                using var reader=query.ExecuteReader();
+                while(reader.Read()) {
+                    ct.ThrowIfCancellationRequested();var path=reader.GetString(0);
+                    var baseline=WithMetadata(new() { ["path"]=path,["stamp"]=reader.IsDBNull(1)?null:reader.GetString(1),["version"]=reader.GetString(2) },reader.IsDBNull(3)?null:reader.GetString(3)).ToJsonString();
+                    pPath.Value=path;
+                    pBaseline.Value=baseline;
+                    upsertBaseline.ExecuteNonQuery();
+                }
             }
             if(Convert.ToInt64(Scalar("SELECT COUNT(*) FROM delta_pending WHERE scope=$s",("$s",scope)))>200000)throw new LanFileDeferred("delta_snapshot_budget");
             if(reset)Run("INSERT INTO delta_changes SELECT * FROM delta_pending WHERE scope=$s",("$s",scope));

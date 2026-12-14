@@ -52,10 +52,10 @@ public partial class MainWindow
 
     void RefreshArtistAvatars()
     {
-        LoadCoverImage(ArtistHeaderImage);
+        LoadCoverImage(ArtistHeaderImage, force: true);
         foreach (var image in _visibleNavImages)
-            if (image.DataContext is ViewModels.NavNode { Artist: not null }) LoadCoverImage(image);
+            if (image.DataContext is ViewModels.NavNode { Artist: not null }) LoadCoverImage(image, force: true);
         foreach (var image in ArtistList.GetVisualDescendants().OfType<Image>().Where(i => i.Name == "ArtistAvatarImage"))
-            LoadCoverImage(image);
+            LoadCoverImage(image, force: true);
     }
 }

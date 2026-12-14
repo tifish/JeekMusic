@@ -136,7 +136,7 @@ public sealed partial class LanSyncService
         };
     }
 
-    private (JsonArray LanEndpoints, JsonObject? ExternalEndpoint) BuildAdvertisedEndpointsLocked()
+    private (JsonArray LanEndpoints, JsonObject? ExternalEndpoint) BuildAdvertisedEndpointsLocked(NetworkInterface[]? upInterfaces = null)
     {
         var lanEndpoints = new JsonArray();
         var port = Port;
@@ -149,7 +149,7 @@ public sealed partial class LanSyncService
             }
             else
             {
-                foreach (var ip in DetectLanIpv4Addresses())
+                foreach (var ip in DetectLanIpv4Addresses(upInterfaces))
                     lanEndpoints.Add((JsonNode)new JsonObject { ["host"] = ip, ["port"] = port });
             }
         }
@@ -171,11 +171,10 @@ public sealed partial class LanSyncService
         return (lanEndpoints, externalEndpoint);
     }
 
-    private static IReadOnlyList<string> DetectLanIpv4Addresses()
+    private static IReadOnlyList<string> DetectLanIpv4Addresses(NetworkInterface[]? upInterfaces = null)
     {
-        var active = NetworkInterface.GetAllNetworkInterfaces()
-            .Where(n => n.OperationalStatus == OperationalStatus.Up
-                && n.NetworkInterfaceType is not (NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel))
+        var active = (upInterfaces ?? NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up))
+            .Where(n => n.NetworkInterfaceType is not (NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel))
             .ToArray();
 
         static bool HasIpv4Gateway(NetworkInterface n) =>

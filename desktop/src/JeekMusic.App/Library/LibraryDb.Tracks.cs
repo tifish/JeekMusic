@@ -97,6 +97,29 @@ public sealed partial class LibraryDb
         return list;
     }
 
+    /// <summary>增量扫描用：一次读取某文件夹下所有已有文件的状态及现有 track_key→id 映射，避免逐文件查询 ExistingIds。</summary>
+    internal (Dictionary<string, (long mtime, long size)> States, Dictionary<string, Dictionary<string, long>> IdsByFile) FileStatesWithIds(long folderId)
+    {
+        lock (Gate)
+        {
+            using var cmd = Command("SELECT id, track_key, dir, file_name, mtime, size FROM track WHERE folder_id = $f");
+            cmd.Parameters.AddWithValue("$f", folderId);
+            using var r = cmd.ExecuteReader();
+            var states = new Dictionary<string, (long, long)>(StringComparer.OrdinalIgnoreCase);
+            var idsByFile = new Dictionary<string, Dictionary<string, long>>(StringComparer.OrdinalIgnoreCase);
+            while (r.Read())
+            {
+                var id = r.GetInt64(0);
+                var trackKey = r.GetString(1);
+                var rel = r.GetString(2) + r.GetString(3);
+                states[rel] = (r.GetInt64(4), r.GetInt64(5));
+                if (!idsByFile.TryGetValue(rel, out var map)) idsByFile[rel] = map = new Dictionary<string, long>();
+                map[trackKey] = id;
+            }
+            return (states, idsByFile);
+        }
+    }
+
     /// <summary>增量扫描用：某个音乐文件夹里已有的文件（CUE 虚拟歌曲按实际文件合并）→ (修改时间, 大小)。</summary>
     public Dictionary<string, (long mtime, long size)> FileStates(long folderId)
     {
@@ -154,34 +177,148 @@ public sealed partial class LibraryDb
         return map;
     }
 
+    static readonly string InsertTrackSql =
+        "INSERT INTO track(" + TrackColumns[4..] + ") VALUES(" +
+        "$key, $folder, $dir, $file, $titleTag, $title, $album, $albumArtist, $albumKey, $artistRaw, $artistDisplay, $inferred, $artists, " +
+        "$trackNo, $discNo, $year, $genre, $duration, $codec, $bitrate, $rate, $bits, $channels, $lyrics, $cover, $cueNo, $start, $end, " +
+        "$mtime, $size, $sortTitle, $sortFile, $sortArtist)";
+    static readonly string UpsertTrackSql =
+        "INSERT INTO track(" + TrackColumns + ") VALUES($id, " +
+        "$key, $folder, $dir, $file, $titleTag, $title, $album, $albumArtist, $albumKey, $artistRaw, $artistDisplay, $inferred, $artists, " +
+        "$trackNo, $discNo, $year, $genre, $duration, $codec, $bitrate, $rate, $bits, $channels, $lyrics, $cover, $cueNo, $start, $end, " +
+        "$mtime, $size, $sortTitle, $sortFile, $sortArtist) ON CONFLICT(id) DO UPDATE SET " + TrackUpdates;
+
     /// <summary>写入一个文件解析出的歌曲（替换这个文件原有的全部条目）。</summary>
     public void ReplaceFile(SqliteTransaction tx, long folderId, string dir, string fileName, IReadOnlyList<Track> tracks)
     {
-        var keep = tracks.Where(t => t.Id != 0).Select(t => t.Id).ToHashSet();
-        foreach (var (key, id) in ExistingIds(tx, folderId, dir, fileName))
-            if (!keep.Contains(id)) Exec("DELETE FROM track WHERE id = $id", tx, ("$id", id));
-        foreach (var t in tracks) Upsert(tx, t);
+        var existing = ExistingIds(tx, folderId, dir, fileName);
+        using var writer = new TrackBatchWriter(this, tx);
+        writer.Replace(existing, tracks);
     }
 
-    void Upsert(SqliteTransaction tx, Track t)
+    internal TrackBatchWriter CreateTrackBatchWriter(SqliteTransaction tx) => new(this, tx);
+
+    internal sealed class TrackBatchWriter : IDisposable
     {
-        using var cmd = Command(
-            (t.Id == 0 ? "INSERT INTO track(" + TrackColumns[4..] + ") VALUES(" : "INSERT INTO track(" + TrackColumns + ") VALUES($id, ") +
-            "$key, $folder, $dir, $file, $titleTag, $title, $album, $albumArtist, $albumKey, $artistRaw, $artistDisplay, $inferred, $artists, " +
-            "$trackNo, $discNo, $year, $genre, $duration, $codec, $bitrate, $rate, $bits, $channels, $lyrics, $cover, $cueNo, $start, $end, " +
-            "$mtime, $size, $sortTitle, $sortFile, $sortArtist)" + (t.Id==0?"":" ON CONFLICT(id) DO UPDATE SET "+TrackUpdates), tx);
-        void P(string name, object? value) => cmd.Parameters.AddWithValue(name, value ?? DBNull.Value);
-        if (t.Id != 0) P("$id", t.Id);
-        P("$key", t.TrackKey); P("$folder", t.FolderId); P("$dir", t.Dir); P("$file", t.FileName);
-        P("$titleTag", t.TitleTag); P("$title", t.Title); P("$album", t.Album); P("$albumArtist", t.AlbumArtist); P("$albumKey", t.AlbumKey);
-        P("$artistRaw", t.ArtistRaw); P("$artistDisplay", t.ArtistDisplay); P("$inferred", t.ArtistInferred ? 1 : 0);
-        P("$artists", string.Join(MultiValueSeparator, t.Artists));
-        P("$trackNo", t.TrackNo); P("$discNo", t.DiscNo); P("$year", t.Year); P("$genre", t.Genre); P("$duration", t.DurationMs);
-        P("$codec", t.Codec); P("$bitrate", t.Bitrate); P("$rate", t.SampleRate); P("$bits", t.BitsPerSample); P("$channels", t.Channels);
-        P("$lyrics", t.HasEmbeddedLyrics ? 1 : 0); P("$cover", t.HasEmbeddedCover ? 1 : 0);
-        P("$cueNo", t.CueTrackNo); P("$start", t.StartMs); P("$end", t.EndMs); P("$mtime", t.Mtime); P("$size", t.Size);
-        P("$sortTitle", t.SortTitle); P("$sortFile", t.SortFile); P("$sortArtist", t.SortArtist);
-        cmd.ExecuteNonQuery();
+        readonly LibraryDb _db;
+        readonly SqliteTransaction _tx;
+        SqliteCommand? _insertCmd;
+        SqliteCommand? _upsertCmd;
+        SqliteCommand? _deleteCmd;
+        SqliteParameter? _deleteId;
+        SqliteParameter[]? _insertParams;
+        SqliteParameter[]? _upsertParams;
+
+        public TrackBatchWriter(LibraryDb db, SqliteTransaction tx)
+        {
+            _db = db;
+            _tx = tx;
+        }
+
+        public void Replace(IReadOnlyDictionary<string, long> existingIds, IReadOnlyList<Track> tracks)
+        {
+            if (existingIds.Count > 0)
+            {
+                HashSet<long>? keep = null;
+                foreach (var t in tracks)
+                    if (t.Id != 0) (keep ??= new HashSet<long>()).Add(t.Id);
+                foreach (var (_, id) in existingIds)
+                {
+                    if (keep is not null && keep.Contains(id)) continue;
+                    if (_deleteCmd is null)
+                    {
+                        _deleteCmd = _db.Command("DELETE FROM track WHERE id = $id", _tx);
+                        _deleteId = _deleteCmd.Parameters.Add("$id", SqliteType.Integer);
+                    }
+                    _deleteId!.Value = id;
+                    _deleteCmd.ExecuteNonQuery();
+                }
+            }
+            for (var i = 0; i < tracks.Count; i++) WriteTrack(tracks[i]);
+        }
+
+        void WriteTrack(Track t)
+        {
+            if (t.Id == 0)
+            {
+                if (_insertCmd is null)
+                {
+                    _insertCmd = _db.Command(InsertTrackSql, _tx);
+                    _insertParams = CreateCommonParameters(_insertCmd, includeId: false);
+                }
+                BindCommonParameters(_insertParams!, t, includeId: false);
+                _insertCmd.ExecuteNonQuery();
+            }
+            else
+            {
+                if (_upsertCmd is null)
+                {
+                    _upsertCmd = _db.Command(UpsertTrackSql, _tx);
+                    _upsertParams = CreateCommonParameters(_upsertCmd, includeId: true);
+                }
+                BindCommonParameters(_upsertParams!, t, includeId: true);
+                _upsertCmd.ExecuteNonQuery();
+            }
+        }
+
+        static readonly string[] InsertParamNames =
+            ["$key", "$folder", "$dir", "$file", "$titleTag", "$title", "$album", "$albumArtist", "$albumKey", "$artistRaw", "$artistDisplay", "$inferred", "$artists", "$trackNo", "$discNo", "$year", "$genre", "$duration", "$codec", "$bitrate", "$rate", "$bits", "$channels", "$lyrics", "$cover", "$cueNo", "$start", "$end", "$mtime", "$size", "$sortTitle", "$sortFile", "$sortArtist"];
+        static readonly string[] UpsertParamNames =
+            ["$id", "$key", "$folder", "$dir", "$file", "$titleTag", "$title", "$album", "$albumArtist", "$albumKey", "$artistRaw", "$artistDisplay", "$inferred", "$artists", "$trackNo", "$discNo", "$year", "$genre", "$duration", "$codec", "$bitrate", "$rate", "$bits", "$channels", "$lyrics", "$cover", "$cueNo", "$start", "$end", "$mtime", "$size", "$sortTitle", "$sortFile", "$sortArtist"];
+
+        static SqliteParameter[] CreateCommonParameters(SqliteCommand cmd, bool includeId)
+        {
+            var names = includeId ? UpsertParamNames : InsertParamNames;
+            var parameters = new SqliteParameter[names.Length];
+            for (var i = 0; i < names.Length; i++) parameters[i] = cmd.Parameters.AddWithValue(names[i], DBNull.Value);
+            return parameters;
+        }
+
+        static void BindCommonParameters(SqliteParameter[] p, Track t, bool includeId)
+        {
+            var i = 0;
+            if (includeId) p[i++].Value = t.Id;
+            p[i++].Value = t.TrackKey;
+            p[i++].Value = t.FolderId;
+            p[i++].Value = t.Dir;
+            p[i++].Value = t.FileName;
+            p[i++].Value = (object?)t.TitleTag ?? DBNull.Value;
+            p[i++].Value = t.Title;
+            p[i++].Value = (object?)t.Album ?? DBNull.Value;
+            p[i++].Value = (object?)t.AlbumArtist ?? DBNull.Value;
+            p[i++].Value = (object?)t.AlbumKey ?? DBNull.Value;
+            p[i++].Value = (object?)t.ArtistRaw ?? DBNull.Value;
+            p[i++].Value = t.ArtistDisplay;
+            p[i++].Value = t.ArtistInferred ? 1 : 0;
+            p[i++].Value = t.Artists.Count == 0 ? "" : t.Artists.Count == 1 ? t.Artists[0] : string.Join(MultiValueSeparator, t.Artists);
+            p[i++].Value = (object?)t.TrackNo ?? DBNull.Value;
+            p[i++].Value = (object?)t.DiscNo ?? DBNull.Value;
+            p[i++].Value = (object?)t.Year ?? DBNull.Value;
+            p[i++].Value = (object?)t.Genre ?? DBNull.Value;
+            p[i++].Value = t.DurationMs;
+            p[i++].Value = (object?)t.Codec ?? DBNull.Value;
+            p[i++].Value = (object?)t.Bitrate ?? DBNull.Value;
+            p[i++].Value = (object?)t.SampleRate ?? DBNull.Value;
+            p[i++].Value = (object?)t.BitsPerSample ?? DBNull.Value;
+            p[i++].Value = (object?)t.Channels ?? DBNull.Value;
+            p[i++].Value = t.HasEmbeddedLyrics ? 1 : 0;
+            p[i++].Value = t.HasEmbeddedCover ? 1 : 0;
+            p[i++].Value = (object?)t.CueTrackNo ?? DBNull.Value;
+            p[i++].Value = (object?)t.StartMs ?? DBNull.Value;
+            p[i++].Value = (object?)t.EndMs ?? DBNull.Value;
+            p[i++].Value = t.Mtime;
+            p[i++].Value = t.Size;
+            p[i++].Value = t.SortTitle;
+            p[i++].Value = t.SortFile;
+            p[i++].Value = t.SortArtist;
+        }
+
+        public void Dispose()
+        {
+            _insertCmd?.Dispose();
+            _upsertCmd?.Dispose();
+            _deleteCmd?.Dispose();
+        }
     }
 
     /// <summary>删除不再存在的文件的全部条目（包括 CUE 虚拟歌曲）。</summary>
@@ -199,10 +336,25 @@ public sealed partial class LibraryDb
         lock (Gate)
         {
             using var tx = Begin();
+            using var cmd = Command("UPDATE track SET title = $t, artist_display = $d, artist_inferred = $i, artists = $a, sort_title = $st, sort_artist = $sa WHERE id = $id", tx);
+            var pTitle = cmd.Parameters.Add("$t", SqliteType.Text);
+            var pDisp = cmd.Parameters.Add("$d", SqliteType.Text);
+            var pInf = cmd.Parameters.Add("$i", SqliteType.Integer);
+            var pArt = cmd.Parameters.Add("$a", SqliteType.Text);
+            var pSt = cmd.Parameters.Add("$st", SqliteType.Text);
+            var pSa = cmd.Parameters.Add("$sa", SqliteType.Text);
+            var pId = cmd.Parameters.Add("$id", SqliteType.Integer);
             foreach (var t in tracks)
-                Exec("UPDATE track SET title = $t, artist_display = $d, artist_inferred = $i, artists = $a, sort_title = $st, sort_artist = $sa WHERE id = $id", tx,
-                    ("$t", t.Title), ("$d", t.ArtistDisplay), ("$i", t.ArtistInferred ? 1 : 0), ("$a", string.Join(MultiValueSeparator, t.Artists)),
-                    ("$st", t.SortTitle), ("$sa", t.SortArtist), ("$id", t.Id));
+            {
+                pTitle.Value = t.Title;
+                pDisp.Value = t.ArtistDisplay;
+                pInf.Value = t.ArtistInferred ? 1 : 0;
+                pArt.Value = t.Artists.Count == 0 ? "" : t.Artists.Count == 1 ? t.Artists[0] : string.Join(MultiValueSeparator, t.Artists);
+                pSt.Value = t.SortTitle;
+                pSa.Value = t.SortArtist;
+                pId.Value = t.Id;
+                cmd.ExecuteNonQuery();
+            }
             tx.Commit();
         }
     }

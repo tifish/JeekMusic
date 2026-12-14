@@ -42,7 +42,30 @@ public static partial class ArtistSplitter
     }
 
     /// <summary>归一化的艺术家键：忽略大小写、首尾空格和连续空白（需求 A-5）。</summary>
-    public static string NameKey(string name) => Whitespace().Replace(name.Trim(), " ").ToLowerInvariant();
+    public static string NameKey(string name)
+    {
+        if (name.Length == 0) return "";
+        if (!NeedsWhitespaceNormalization(name)) return name.ToLowerInvariant();
+        return Whitespace().Replace(name.Trim(), " ").ToLowerInvariant();
+    }
+
+    private static bool NeedsWhitespaceNormalization(string s)
+    {
+        if (char.IsWhiteSpace(s[0]) || char.IsWhiteSpace(s[^1])) return true;
+        var prevSpace = false;
+        for (var i = 0; i < s.Length; i++)
+        {
+            var c = s[i];
+            if (c == ' ')
+            {
+                if (prevSpace) return true;
+                prevSpace = true;
+            }
+            else if (char.IsWhiteSpace(c)) return true;
+            else prevSpace = false;
+        }
+        return false;
+    }
 
     private static IEnumerable<string> SplitOne(string value, Regex? regex, IReadOnlyList<string> exceptions)
     {

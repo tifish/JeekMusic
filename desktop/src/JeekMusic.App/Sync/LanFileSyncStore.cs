@@ -20,6 +20,7 @@ internal sealed partial class LanFileSyncStore:IDisposable
     long actions,conflicts,deferred,restartedUploads;
     readonly Dictionary<string,long> confirmations=new();
     long baselineCount,operationCount,backupTotal;readonly Dictionary<string,long> scopeCounts=new();
+    readonly Dictionary<string,string[]> scopeSelections=new(StringComparer.Ordinal);
     public LanFileSyncStore(string directory,Limits? limits=null)
     {
         this.limits=limits??new();Directory.CreateDirectory(directory);staging=Path.Combine(directory,"uploads");Directory.CreateDirectory(staging);
@@ -61,6 +62,7 @@ internal sealed partial class LanFileSyncStore:IDisposable
             if(Convert.ToInt64(Scalar("SELECT COUNT(*) FROM scopes"))>=limits.Scopes || Convert.ToInt64(Scalar("SELECT COUNT(*) FROM scopes WHERE owner=$o",("$o",owner)))>=8)throw new LanFileDeferred("scope_budget");
             Run("INSERT INTO scopes VALUES($s,$d,$o,$r,$m,$selection,$v)",("$s",id),("$d",device),("$o",owner),("$r",root),("$m",mapping),("$selection",json),("$v",Guid.NewGuid().ToString("N")));
         }
+        scopeSelections[id]=selected;
         return new JsonObject { ["fileProtocol"]=3,["comparison"]="size+mtime-exact",["scope"]=id,["revision"]=Revision(id),["total"]=Convert.ToInt64(Scalar("SELECT COUNT(*) FROM baseline WHERE scope=$s",("$s",id))) };
     }
     string Revision(string scope)=>(string)(Scalar("SELECT revision FROM scopes WHERE id=$s",("$s",scope))??throw new UnauthorizedAccessException());
@@ -69,12 +71,23 @@ internal sealed partial class LanFileSyncStore:IDisposable
         if(scope.Length!=64)throw new UnauthorizedAccessException();
         return (string)(Scalar("SELECT root FROM scopes WHERE id=$s AND owner=$o",("$s",scope),("$o",owner))??throw new UnauthorizedAccessException());
     }
+    string[] ScopeSelection(string scope)
+    {
+        if(scopeSelections.TryGetValue(scope,out var cached))return cached;
+        var parsed=JsonNode.Parse((string)Scalar("SELECT selection FROM scopes WHERE id=$s",("$s",scope))!)!.AsArray().Select(n=>n!.GetValue<string>()).Order(StringComparer.Ordinal).ToArray();
+        scopeSelections[scope]=parsed;
+        return parsed;
+    }
     public void PathAllowed(string scope,string path)
     {
         LanFiles.Relative(path);
         if(!LanFileContent.Supported(path))throw new IOException("Unsupported file extension");
-        var selected=JsonNode.Parse((string)Scalar("SELECT selection FROM scopes WHERE id=$s",("$s",scope))!)!.AsArray().Select(n=>n!.GetValue<string>());
-        if(!selected.Any(p=>p=="" || path.StartsWith(p+"/",StringComparison.Ordinal) || path==p))throw new UnauthorizedAccessException();
+        var selected=ScopeSelection(scope);
+        for(var i=0;i<selected.Length;i++) {
+            var p=selected[i];
+            if(p.Length==0 || path==p || path.StartsWith(p+"/",StringComparison.Ordinal))return;
+        }
+        throw new UnauthorizedAccessException();
     }
     public JsonObject Baselines(string scope,int offset,string revision)
     {

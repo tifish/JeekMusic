@@ -72,7 +72,7 @@ class PlaylistRepository @Inject constructor(
      * 所以别的设备、别的播放器导出的列表也能用（docs/design.md §3.1 的匹配规则）。
      */
     suspend fun importM3u(name: String, text: String): ImportResult {
-        val tracks = trackDao.all().filter { it.cueTrackNo == null || it.cueTrackNo == 1 }
+        val tracks = trackDao.filePathKeys()
         val matcher = BackupRefs.Matcher(tracks.associate { (it.relativePath + it.fileName) to it.trackKey })
         val entries = M3u.parse(text)
         val keys = entries.mapNotNull { segments -> matcher.match(segments.joinToString("/")) }

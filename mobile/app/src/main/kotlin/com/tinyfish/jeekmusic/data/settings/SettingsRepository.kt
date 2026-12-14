@@ -15,10 +15,15 @@ import com.tinyfish.jeekmusic.analysis.Tag
 import com.tinyfish.jeekmusic.analysis.TagDimension
 import com.tinyfish.jeekmusic.data.scanner.ArtistSplitConfig
 import com.tinyfish.jeekmusic.data.scanner.FileNameFormat
+import com.tinyfish.jeekmusic.di.ApplicationScope
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.shareIn
 import java.nio.charset.Charset
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -177,9 +182,17 @@ data class Settings(
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
 
 @Singleton
-class SettingsRepository @Inject constructor(
-    @param:ApplicationContext private val context: Context,
+class SettingsRepository private constructor(
+    private val context: Context,
+    scope: CoroutineScope?,
+    @Suppress("UNUSED_PARAMETER") marker: Unit,
 ) {
+    @Inject constructor(
+        @ApplicationContext context: Context,
+        @ApplicationScope scope: CoroutineScope,
+    ) : this(context, scope, Unit)
+
+    constructor(context: Context) : this(context, null, Unit)
     private object Keys {
         val THEME = stringPreferencesKey("theme")
         val THEME_COLOR = stringPreferencesKey("theme_color")
@@ -225,7 +238,16 @@ class SettingsRepository @Inject constructor(
         val TAG_RULES_VERSION = intPreferencesKey("tag_rules_version")
     }
 
-    val settings: Flow<Settings> = context.dataStore.data.map { it.toSettings() }
+    @Volatile internal var latest: Settings? = null
+        private set
+
+    val settings: Flow<Settings> = context.dataStore.data
+        .map { it.toSettings() }
+        .onEach { latest = it }
+        .let { flow ->
+            if (scope != null) flow.shareIn(scope, SharingStarted.WhileSubscribed(stopTimeoutMillis = 0, replayExpirationMillis = 0), replay = 1)
+            else flow
+        }
 
     /** 旧版的本机选择仅在曲库没有对应记录时导入，不能覆盖同步来的恢复自动选择。 */
     internal suspend fun legacyArtistCovers(): Map<String, String> =
@@ -293,27 +315,42 @@ class SettingsRepository @Inject constructor(
 
     suspend fun setTabLayoutVersion(version: Int) = context.dataStore.edit { it[Keys.TAB_LAYOUT_VERSION] = version }
 
-    suspend fun setSongSort(sort: SongSort) = context.dataStore.edit { it[Keys.SONG_SORT] = sort.name }
-
-    suspend fun setSortReversed(reversed: Boolean) = context.dataStore.edit {
-        it[Keys.SORT_REVERSED] = reversed
-        it[Keys.SONG_SORT] = SongSort.fromSaved(it[Keys.SONG_SORT]).name
+    suspend fun setSongSort(sort: SongSort) {
+        context.dataStore.edit { it[Keys.SONG_SORT] = sort.name }
+        latest = latest?.copy(songSort = sort, hasSongSortPreference = true)
     }
 
-    suspend fun setTagFilter(filter: TagFilter) = context.dataStore.edit { prefs ->
-        prefs.remove(Keys.MOOD_FILTER)
-        fun put(key: Preferences.Key<String>, tag: Tag?) = if (tag == null) prefs[key] = "" else prefs[key] = tag.name
-        put(Keys.FILTER_MOOD, filter.mood)
-        put(Keys.FILTER_VOICE, filter.voice)
-        put(Keys.FILTER_GENRE, filter.genre)
-        put(Keys.FILTER_CALMNESS, filter.calmness)
-        prefs[Keys.FILTER_MANUAL]=filter.onlyManual
-        prefs[Keys.FILTER_UNANNOTATED]=filter.unannotated
-        prefs[Keys.FILTER_CHINESE]=filter.chinese?.name.orEmpty()
-        prefs[Keys.FILTER_ENGLISH]=filter.english?.name.orEmpty()
+    suspend fun setSortReversed(reversed: Boolean) {
+        context.dataStore.edit {
+            it[Keys.SORT_REVERSED] = reversed
+            it[Keys.SONG_SORT] = SongSort.fromSaved(it[Keys.SONG_SORT]).name
+        }
+        latest = latest?.copy(sortReversed = reversed, hasSongSortPreference = true)
     }
 
-    suspend fun setUnsupportedFileCount(count: Int) = context.dataStore.edit { it[Keys.UNSUPPORTED] = count }
+    suspend fun setTagFilter(filter: TagFilter) {
+        context.dataStore.edit { prefs ->
+            prefs.remove(Keys.MOOD_FILTER)
+            fun put(key: Preferences.Key<String>, tag: Tag?) = if (tag == null) prefs[key] = "" else prefs[key] = tag.name
+            put(Keys.FILTER_MOOD, filter.mood)
+            put(Keys.FILTER_VOICE, filter.voice)
+            put(Keys.FILTER_GENRE, filter.genre)
+            put(Keys.FILTER_CALMNESS, filter.calmness)
+            prefs[Keys.FILTER_MANUAL]=filter.onlyManual
+            prefs[Keys.FILTER_UNANNOTATED]=filter.unannotated
+            prefs[Keys.FILTER_CHINESE]=filter.chinese?.name.orEmpty()
+            prefs[Keys.FILTER_ENGLISH]=filter.english?.name.orEmpty()
+        }
+        latest = latest?.copy(tagFilter = filter)
+    }
+
+    suspend fun setUnsupportedFileCount(count: Int) {
+        if (latest?.unsupportedFileCount == count) return
+        context.dataStore.edit { prefs ->
+            if (prefs[Keys.UNSUPPORTED] != count) prefs[Keys.UNSUPPORTED] = count
+        }
+        latest = latest?.copy(unsupportedFileCount = count)
+    }
 
     suspend fun setScanConfig(config: ScanConfig) = context.dataStore.edit {
         it[Keys.SEPARATORS] = config.split.separators

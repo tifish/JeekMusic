@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -63,11 +64,16 @@ class LyricsRepository @Inject constructor(
 
     /** 按目录缓存子文件列表；写入 .lrc 后要使对应目录失效。 */
     private val directoryCache = LruCache<String, List<DocumentTree.Child>>(32)
+    private val folderCache = ConcurrentHashMap<Long, LibraryFolderEntity>()
+
+    private suspend fun cachedFolder(id: Long): LibraryFolderEntity? =
+        folderCache[id] ?: folderDao.byId(id)?.also { folderCache[id] = it }
 
     suspend fun load(track: TrackEntity): Lyrics? = withContext(Dispatchers.IO) {
-        hiddenLrc(track)?.let { return@withContext it }
+        val folder = cachedFolder(track.folderId)
+        folder?.let { readLrc(it, DocumentTree.appPath(it, LYRICS_DIR), track) }?.let { return@withContext it }
         lyricsDao.cached(track.trackKey)?.content?.let { LrcParser.parse(it) }?.takeIf { it.lines.isNotEmpty() }?.let { return@withContext it }
-        lrcFile(track)?.let { return@withContext it }
+        folder?.let { readLrc(it, track.relativePath, track) }?.let { return@withContext it }
         if (track.cueTrackNo == null) embedded(track) else null
     }
 
@@ -81,17 +87,6 @@ class LyricsRepository @Inject constructor(
         listOf("%02d. %s.lrc".format(track.cueTrackNo, title), "$title.lrc")
     } else {
         listOf(track.fileName.substringBeforeLast('.') + ".lrc")
-    }
-
-    private suspend fun lrcFile(track: TrackEntity): Lyrics? {
-        val folder = folderDao.byId(track.folderId) ?: return null
-        return readLrc(folder, track.relativePath, track)
-    }
-
-    /** 隐藏目录里与歌曲同名的 .lrc（需求 LY-11）。 */
-    private suspend fun hiddenLrc(track: TrackEntity): Lyrics? {
-        val folder = folderDao.byId(track.folderId) ?: return null
-        return readLrc(folder, DocumentTree.appPath(folder, LYRICS_DIR), track)
     }
 
     private fun readLrc(folder: LibraryFolderEntity, relativePath: String, track: TrackEntity): Lyrics? {
@@ -324,7 +319,10 @@ class LyricsRepository @Inject constructor(
     suspend fun clearCache() = lyricsDao.clearCache()
 
     /** 文件改名、移动后目录列表都作废。 */
-    fun invalidateAllDirectories() = directoryCache.evictAll()
+    fun invalidateAllDirectories() {
+        directoryCache.evictAll()
+        folderCache.clear()
+    }
 
     fun invalidateDirectory(folderId: Long, relativePath: String) {
         directoryCache.remove("$folderId:$relativePath")
@@ -341,7 +339,8 @@ class LyricsRepository @Inject constructor(
         const val SOURCE = "online"
         const val NEGATIVE_CACHE_MS = 7 * 24 * 3600_000L
         const val LYRICS_DIR = "lyrics"
+        val ILLEGAL_CHARS = Regex("""[\\/:*?"<>|]""")
     }
 
-    private fun sanitize(name: String) = name.replace(Regex("""[\\/:*?"<>|]"""), "_").trim()
+    private fun sanitize(name: String) = name.replace(ILLEGAL_CHARS, "_").trim()
 }

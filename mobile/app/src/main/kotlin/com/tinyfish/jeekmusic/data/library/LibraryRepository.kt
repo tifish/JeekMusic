@@ -1,37 +1,48 @@
 package com.tinyfish.jeekmusic.data.library
 
-import com.tinyfish.jeekmusic.data.settings.SongSort
-import com.tinyfish.jeekmusic.data.filter.SongSorter
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.storage.StorageManager
 import android.provider.DocumentsContract
+import android.util.LruCache
+import androidx.room.InvalidationTracker
 import androidx.room.withTransaction
 import com.tinyfish.jeekmusic.data.db.ArtistDao
 import com.tinyfish.jeekmusic.data.db.ArtistEntity
+import com.tinyfish.jeekmusic.data.db.DirectoryCount
 import com.tinyfish.jeekmusic.data.db.FolderDao
 import com.tinyfish.jeekmusic.data.db.FolderWithCount
 import com.tinyfish.jeekmusic.data.db.JeekDatabase
 import com.tinyfish.jeekmusic.data.db.LibraryFolderEntity
 import com.tinyfish.jeekmusic.data.db.TrackDao
 import com.tinyfish.jeekmusic.data.db.TrackEntity
-import com.tinyfish.jeekmusic.data.scanner.LibraryScanner
-import com.tinyfish.jeekmusic.data.scanner.MediaStoreSource
-import com.tinyfish.jeekmusic.data.scanner.SafPaths
-import com.tinyfish.jeekmusic.data.scanner.VolumePath
-import com.tinyfish.jeekmusic.util.NaturalOrderComparator
-import dagger.hilt.android.qualifiers.ApplicationContext
+import com.tinyfish.jeekmusic.data.filter.SongOrder
+import com.tinyfish.jeekmusic.data.filter.SongSorter
 import com.tinyfish.jeekmusic.data.filter.TagFilterRepository
 import com.tinyfish.jeekmusic.data.filter.filterByTags
+import com.tinyfish.jeekmusic.data.scanner.LibraryScanner
+import com.tinyfish.jeekmusic.data.scanner.SafPaths
+import com.tinyfish.jeekmusic.data.scanner.VolumePath
+import com.tinyfish.jeekmusic.data.settings.SettingsRepository
+import com.tinyfish.jeekmusic.data.settings.SongSort
+import com.tinyfish.jeekmusic.data.settings.TagFilter
+import com.tinyfish.jeekmusic.di.ApplicationScope
+import com.tinyfish.jeekmusic.util.NaturalOrderComparator
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -58,19 +69,57 @@ class LibraryRepository @Inject constructor(
     private val scanner: LibraryScanner,
     private val tagFilter: TagFilterRepository,
     private val sorter: SongSorter,
+    private val settings: SettingsRepository,
+    @param:ApplicationScope private val appScope: CoroutineScope,
 ) {
-    /** 根级音乐文件夹；歌曲数只算符合筛选的（需求 M-6），文件夹本身总是显示。 */
-    val folders: Flow<List<FolderWithCount>> = combine(folderDao.observeWithCounts(null,null,null), trackDao.observeFolderKeys(), tagFilter.allowedKeys) { folders, tracks, allowed ->
-        val counts = tracks.filterByTags(allowed) { it.trackKey }.groupingBy { it.folderId }.eachCount()
-        folders.map { it.copy(trackCount = counts[it.folder.id] ?: 0) }
-    }.flowOn(Dispatchers.Default)
+    private data class DirectoryCacheKey(
+        val folderId: Long,
+        val path: String,
+        val filter: TagFilter,
+        val order: SongOrder,
+    )
 
-    val artists: Flow<List<ArtistEntity>> = combine(artistDao.observeAll(), artistDao.observeLinks(), tagFilter.allowedKeys) { artists, links, allowed ->
-        if (allowed == null) artists else {
-            val counts = links.filter { it.trackKey in allowed }.groupingBy { it.artistId }.eachCount()
-            artists.mapNotNull { a -> counts[a.id]?.let { a.copy(trackCount = it) } }
+    private val directoryCache = LruCache<DirectoryCacheKey, DirectoryContent>(32)
+    private val dbGeneration = AtomicLong(0L)
+    private val cacheReady = AtomicBoolean(false)
+
+    init {
+        // 异步注册表失效监听，避免构造阶段在主线程等待数据库打开锁；就绪前不写缓存，保证绝无陈旧数据。
+        appScope.launch(Dispatchers.IO) {
+            db.invalidationTracker.addObserver(
+                object : InvalidationTracker.Observer(arrayOf("track", "track_tag", "track_language", "library_folder")) {
+                    override fun onInvalidated(tables: Set<String>) {
+                        dbGeneration.incrementAndGet()
+                        directoryCache.evictAll()
+                    }
+                },
+            )
+            cacheReady.set(true)
         }
-    }.flowOn(Dispatchers.Default)
+    }
+
+    /** 根级音乐文件夹；歌曲数只算符合筛选的（需求 M-6），文件夹本身总是显示。 */
+    val folders: Flow<List<FolderWithCount>> = tagFilter.allowedKeys.flatMapLatest { allowed ->
+        if (allowed == null) {
+            folderDao.observeWithTrackCounts()
+        } else {
+            combine(folderDao.observeAll(), trackDao.observeFolderKeys()) { folders, tracks ->
+                val counts = tracks.filterByTags(allowed) { it.trackKey }.groupingBy { it.folderId }.eachCount()
+                folders.map { FolderWithCount(it, counts[it.id] ?: 0) }
+            }
+        }
+    }.distinctUntilChanged().flowOn(Dispatchers.Default)
+
+    val artists: Flow<List<ArtistEntity>> = tagFilter.allowedKeys.flatMapLatest { allowed ->
+        if (allowed == null) {
+            artistDao.observeAll()
+        } else {
+            combine(artistDao.observeAll(), artistDao.observeLinks()) { artists, links ->
+                val counts = links.filter { it.trackKey in allowed }.groupingBy { it.artistId }.eachCount()
+                artists.mapNotNull { a -> counts[a.id]?.let { a.copy(trackCount = it) } }
+            }
+        }
+    }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     val trackCount: Flow<Int> = trackDao.observeCount()
 
@@ -123,32 +172,82 @@ class LibraryRepository @Inject constructor(
         releasePermission(folder)
     }
 
-    fun directory(folderId: Long, path: String): Flow<DirectoryContent> {
-        val prefix = MediaStoreSource.escapeLike(path)
-        // 筛选时没有符合歌曲的子文件夹不显示（计数查询里已经过滤）
-        return combine(trackDao.observeUnder(folderId, prefix), tagFilter.allowedKeys) { all, allowed ->
-            val matching = all.filterByTags(allowed) { it.trackKey }
-            val counts = matching.groupingBy { it.relativePath }.eachCount().map { (path, count) -> com.tinyfish.jeekmusic.data.db.DirectoryCount(path, count) }
-            Triple(counts, matching.filter { it.relativePath == path }, allowed)
-        }.combine(sorter.order) { (counts, tracks, _), sort ->
-            DirectoryContent(
-                folders = FolderTree.children(path, counts, sorter::key),
-                // 按文件名时 CUE 虚拟歌曲排在同目录普通歌曲的后面，按音轨号排序
-                tracks = if (sort.sort == SongSort.FILE_NAME) {
-                    tracks.sortedWith(compareBy<TrackEntity> { it.cueTrackNo != null }.then(sorter.comparator(sort)))
-                } else {
-                    sorter.sorted(tracks, sort) { it }
-                },
-            )
-        }.flowOn(Dispatchers.Default)
+    /** 命中最近打开过的同目录且筛选/排序/曲库均未变化时，供界面首帧直接展示，避免白屏闪烁。 */
+    fun cachedDirectory(folderId: Long, path: String): DirectoryContent? {
+        if (!cacheReady.get()) return null
+        val current = settings.latest ?: return null
+        val key = DirectoryCacheKey(folderId, path, current.tagFilter, SongOrder(current.songSort, current.sortReversed))
+        return directoryCache.get(key)
     }
+
+    fun directory(folderId: Long, path: String): Flow<DirectoryContent> {
+        val upper = PathPrefixRange.upperBound(path)
+        // 筛选时没有符合歌曲的子文件夹不显示；未筛选时走 (folder_id, relative_path) 覆盖索引聚合，不再全量拉取子树 TrackEntity。
+        val countsFlow: Flow<List<DirectoryCount>> = tagFilter.allowedKeys.flatMapLatest { allowed ->
+            if (allowed == null) {
+                if (upper == null) trackDao.observeAllDirectoryCounts(folderId)
+                else trackDao.observeDirectoryCountsInRange(folderId, path, upper)
+            } else {
+                val pathKeys = if (upper == null) trackDao.observeAllPathKeys(folderId)
+                else trackDao.observePathKeysInRange(folderId, path, upper)
+                pathKeys.map { rows ->
+                    val byPath = HashMap<String, Int>()
+                    for (row in rows) {
+                        if (row.trackKey in allowed) {
+                            byPath[row.relativePath] = (byPath[row.relativePath] ?: 0) + 1
+                        }
+                    }
+                    byPath.entries.map { (p, count) -> DirectoryCount(p, count) }
+                }
+            }
+        }
+        val directTracksFlow: Flow<List<TrackEntity>> = combine(
+            trackDao.observeInDirectory(folderId, path),
+            tagFilter.allowedKeys,
+        ) { direct, allowed ->
+            direct.filterByTags(allowed) { it.trackKey }
+        }
+        return combine(countsFlow, directTracksFlow, tagFilter.filter, sorter.order) { counts, tracks, filter, sort ->
+            val gen = dbGeneration.get()
+            val content = DirectoryContent(
+                folders = FolderTree.children(path, counts, sorter::key),
+                tracks = sortDirectoryTracks(tracks, sort),
+            )
+            if (cacheReady.get() && dbGeneration.get() == gen) {
+                directoryCache.put(DirectoryCacheKey(folderId, path, filter, sort), content)
+            }
+            content
+        }.distinctUntilChanged().flowOn(Dispatchers.Default)
+    }
+
+    /** 仅当前目录直属歌曲（不含子目录统计），供播放队列跟随当前目录使用。 */
+    fun directoryTracks(folderId: Long, path: String): Flow<List<TrackEntity>> =
+        combine(trackDao.observeInDirectory(folderId, path), tagFilter.allowedKeys, sorter.order) { direct, allowed, sort ->
+            sortDirectoryTracks(direct.filterByTags(allowed) { it.trackKey }, sort)
+        }.distinctUntilChanged().flowOn(Dispatchers.Default)
+
+    private fun sortDirectoryTracks(tracks: List<TrackEntity>, sort: SongOrder): List<TrackEntity> =
+        // 按文件名时 CUE 虚拟歌曲排在同目录普通歌曲的后面，按音轨号排序
+        if (sort.sort == SongSort.FILE_NAME) {
+            tracks.sortedWith(compareBy<TrackEntity> { it.cueTrackNo != null }.then(sorter.comparator(sort)))
+        } else {
+            sorter.sorted(tracks, sort) { it }
+        }
 
     /** 文件夹及其子文件夹中的全部歌曲（"播放全部（含子文件夹）"）；按文件名时先按所在目录、再按文件名。 */
     suspend fun tracksUnder(folderId: Long, path: String): List<TrackEntity> {
-        val tracks = trackDao.under(folderId, MediaStoreSource.escapeLike(path)).filterByTags(tagFilter.allowedKeys.first()) { it.trackKey }
+        val upper = PathPrefixRange.upperBound(path)
+        val raw = if (upper == null) trackDao.allInFolder(folderId) else trackDao.inRange(folderId, path, upper)
+        val tracks = raw.filterByTags(tagFilter.allowedKeys.first()) { it.trackKey }
         val sort = sorter.order.first()
         return if (sort.sort == SongSort.FILE_NAME) {
-            tracks.sortedWith((compareBy<TrackEntity, String>(NaturalOrderComparator) { sorter.key(it.relativePath) }.let { if (sort.reversed) it.reversed() else it }).then(sorter.comparator(sort)))
+            val pathKeys = HashMap<String, String>()
+            for (track in tracks) {
+                pathKeys.getOrPut(track.relativePath) { sorter.key(track.relativePath) }
+            }
+            val dirComparator = compareBy<TrackEntity, String>(NaturalOrderComparator) { pathKeys.getValue(it.relativePath) }
+                .let { if (sort.reversed) it.reversed() else it }
+            tracks.sortedWith(dirComparator.then(sorter.comparator(sort)))
         } else {
             sorter.sorted(tracks, sort) { it }
         }

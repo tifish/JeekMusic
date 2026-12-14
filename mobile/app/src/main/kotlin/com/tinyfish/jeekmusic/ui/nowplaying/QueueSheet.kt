@@ -108,7 +108,7 @@ fun QueueSheet(viewModel: PlayerViewModel, state: PlayerUiState, onDismiss: () -
                 }
             }
             LazyColumn(state = listState, modifier = Modifier.verticalScrollbar(listState).testTag("queue_list")) {
-                itemsIndexed(items, key = { _, item -> item.uid }) { index, item ->
+                itemsIndexed(items, key = { _, item -> item.uid }, contentType = { _, _ -> "queue_item" }) { index, item ->
                     if (index == firstManual || index == firstSource) {
                         Text(
                             if (index == firstManual) stringResource(R.string.queue_section_manual) else sourceHeader,

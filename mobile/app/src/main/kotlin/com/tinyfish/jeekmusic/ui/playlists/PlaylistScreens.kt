@@ -213,7 +213,7 @@ fun PlaylistListScreen(onOpen: (Long) -> Unit, viewModel: PlaylistListViewModel 
             list == null -> Unit
             list.isEmpty() -> CenteredMessage(stringResource(R.string.playlists_empty))
             else -> LazyColumn(Modifier.fillMaxSize().verticalScrollbar(listState, draggable = true).testTag("playlist_list"), state = listState) {
-                items(list, key = { it.playlist.id }) { (playlist, count) ->
+                items(list, key = { it.playlist.id }, contentType = { "playlist" }) { (playlist, count) ->
                     var menuOpen by remember { mutableStateOf(false) }
                     Row(
                         Modifier
@@ -379,14 +379,14 @@ fun PlaylistDetailScreen(
         Box(Modifier.fillMaxSize()) {
             LazyColumn(Modifier.fillMaxSize().verticalScrollbar(listState, draggable = true).testTag("playlist_tracks"), state = listState) {
                 if (hasAvailable) {
-                    item(key = "actions") {
+                    item(key = "actions", contentType = "actions") {
                         PlayShuffleBar(
                             onPlayAll = { viewModel.playAll(shuffle = false) },
                             onShuffle = { viewModel.playAll(shuffle = true) },
                         )
                     }
                 }
-                items(items, key = { it.item.id }) { entry ->
+                items(items, key = { it.item.id }, contentType = { "entry" }) { entry ->
                     ReorderableItem(reorderState, key = entry.item.id) {
                         val track = entry.track
                         Row(verticalAlignment = Alignment.CenterVertically) {

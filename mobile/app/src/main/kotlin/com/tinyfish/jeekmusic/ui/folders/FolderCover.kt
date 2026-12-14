@@ -46,77 +46,92 @@ internal fun FolderCover(
     editable: Boolean = true,
     viewModel: FolderCoverViewModel = hiltViewModel(),
 ) = key(id, path) {
-    val flow = remember(viewModel) { viewModel.candidates(id, path) }
-    val options by flow.collectAsStateWithLifecycle(null)
-    val candidates = options
-    val cover by produceState<android.net.Uri?>(null, candidates) {
-        val selected = candidates?.tracks?.firstOrNull { it.trackKey == candidates.choice }
-        value = candidates?.image ?: selected?.takeIf { viewModel.available(it) }?.let { MediaItemMapper.artworkUri(it.id) }
-            ?: candidates?.fallback ?: candidates?.tracks?.firstOrNull { viewModel.available(it) }
-                ?.let { MediaItemMapper.artworkUri(it.id) }
-    }
+    val coverFlow = remember(viewModel, id, path) { viewModel.cover(id, path) }
+    val initialCover = remember(viewModel, id, path) { viewModel.peekCover(id, path) }
+    val cover by coverFlow.collectAsStateWithLifecycle(initialCover)
     var choosing by rememberSaveable { mutableStateOf(false) }
     val label = stringResource(R.string.folder_cover_choose)
     val modifier = Modifier.testTag("folder_cover:$id:$path")
     Artwork(cover, size, if (editable) modifier.clickable(onClickLabel = label) { choosing = true } else modifier)
     if (choosing) {
-        val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-            if (uri != null) {
-                viewModel.select(id, path, image = uri)
-                choosing = false
-            }
+        FolderCoverPickerDialog(
+            id = id,
+            path = path,
+            name = name,
+            label = label,
+            viewModel = viewModel,
+            onDismiss = { choosing = false },
+        )
+    }
+}
+
+@Composable
+private fun FolderCoverPickerDialog(
+    id: Long,
+    path: String,
+    name: String,
+    label: String,
+    viewModel: FolderCoverViewModel,
+    onDismiss: () -> Unit,
+) {
+    val flow = remember(viewModel, id, path) { viewModel.candidates(id, path) }
+    val candidates by flow.collectAsStateWithLifecycle(null)
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            viewModel.select(id, path, image = uri)
+            onDismiss()
         }
-        AlertDialog(
-            onDismissRequest = { choosing = false },
-            title = { Text(label) },
-            text = {
-                Column {
-                    Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-                    LazyColumn(Modifier.heightIn(max = 360.dp)) {
-                        item {
-                            Row(
-                                Modifier.fillMaxWidth().clickable { picker.launch("image/*") }.padding(vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                if (candidates?.image != null) Artwork(candidates.image, 52.dp)
-                                Text(stringResource(R.string.folder_cover_image), Modifier.weight(1f), color = MaterialTheme.colorScheme.primary)
-                                RadioButton(selected = candidates?.image != null, onClick = null)
-                            }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(label) },
+        text = {
+            Column {
+                Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                    item {
+                        Row(
+                            Modifier.fillMaxWidth().clickable { picker.launch("image/*") }.padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            if (candidates?.image != null) Artwork(candidates?.image, 52.dp)
+                            Text(stringResource(R.string.folder_cover_image), Modifier.weight(1f), color = MaterialTheme.colorScheme.primary)
+                            RadioButton(selected = candidates?.image != null, onClick = null)
                         }
-                        items(candidates?.tracks.orEmpty(), key = { it.id }) { track ->
-                            val available by produceState<Boolean?>(null, track, candidates?.versions?.get(track.id)) {
-                                value = viewModel.available(track)
+                    }
+                    items(candidates?.tracks.orEmpty(), key = { it.id }) { track ->
+                        val available by produceState<Boolean?>(null, track, candidates?.versions?.get(track.id)) {
+                            value = viewModel.available(track)
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().clickable(enabled = available == true) {
+                                viewModel.select(id, path, track)
+                                onDismiss()
+                            }.padding(vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Artwork(if (available == true) MediaItemMapper.artworkUri(track.id) else null, 52.dp)
+                            Column(Modifier.weight(1f)) {
+                                Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    if (available == false) stringResource(R.string.artist_cover_missing) else track.album ?: track.fileName,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
+                                )
                             }
-                            Row(
-                                Modifier.fillMaxWidth().clickable(enabled = available == true) {
-                                    viewModel.select(id, path, track)
-                                    choosing = false
-                                }.padding(vertical = 8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Artwork(if (available == true) MediaItemMapper.artworkUri(track.id) else null, 52.dp)
-                                Column(Modifier.weight(1f)) {
-                                    Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-                                    Text(
-                                        if (available == false) stringResource(R.string.artist_cover_missing) else track.album ?: track.fileName,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
-                                    )
-                                }
-                                RadioButton(selected = candidates?.choice == track.trackKey, onClick = null, enabled = available == true)
-                            }
+                            RadioButton(selected = candidates?.choice == track.trackKey, onClick = null, enabled = available == true)
                         }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    viewModel.select(id, path)
-                    choosing = false
-                }, enabled = candidates?.choice != null) { Text(stringResource(R.string.tags_automatic)) }
-            },
-            dismissButton = { TextButton(onClick = { choosing = false }) { Text(stringResource(R.string.cancel)) } },
-        )
-    }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                viewModel.select(id, path)
+                onDismiss()
+            }, enabled = candidates?.choice != null) { Text(stringResource(R.string.tags_automatic)) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+    )
 }

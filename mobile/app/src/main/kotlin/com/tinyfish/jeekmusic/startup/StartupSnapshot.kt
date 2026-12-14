@@ -94,26 +94,40 @@ class StartupSnapshot @Inject constructor(
         }
     }
 
-    suspend fun saveTabs(tabs: List<Tab>) = context.snapshotStore.edit { it[Keys.TABS] = tabs.joinToString("\n", transform = ::encodeTab) }
-
-    suspend fun saveLastTab(key: String) = context.snapshotStore.edit { it[Keys.LAST_TAB] = key }
-
-    suspend fun saveTheme(appearance: Appearance) = context.snapshotStore.edit {
-        it[Keys.THEME] = appearance.mode.name
-        it[Keys.THEME_COLOR] = appearance.color.name
+    suspend fun saveTabs(tabs: List<Tab>) {
+        val encoded = tabs.joinToString("\n", transform = ::encodeTab)
+        context.snapshotStore.edit { if (it[Keys.TABS] != encoded) it[Keys.TABS] = encoded }
     }
 
-    suspend fun saveNowPlaying(trackId: Long, title: String?, artist: String?) = context.snapshotStore.edit {
-        it[Keys.TRACK_ID] = trackId
-        if (title == null) it.remove(Keys.TITLE) else it[Keys.TITLE] = title
-        if (artist == null) it.remove(Keys.ARTIST) else it[Keys.ARTIST] = artist
+    suspend fun saveLastTab(key: String) {
+        context.snapshotStore.edit { if (it[Keys.LAST_TAB] != key) it[Keys.LAST_TAB] = key }
+    }
+
+    suspend fun saveTheme(appearance: Appearance) {
+        val mode = appearance.mode.name
+        val color = appearance.color.name
+        context.snapshotStore.edit {
+            if (it[Keys.THEME] != mode) it[Keys.THEME] = mode
+            if (it[Keys.THEME_COLOR] != color) it[Keys.THEME_COLOR] = color
+        }
+    }
+
+    suspend fun saveNowPlaying(trackId: Long, title: String?, artist: String?) {
+        context.snapshotStore.edit {
+            if (it[Keys.TRACK_ID] != trackId) it[Keys.TRACK_ID] = trackId
+            if (title == null) it.remove(Keys.TITLE) else if (it[Keys.TITLE] != title) it[Keys.TITLE] = title
+            if (artist == null) it.remove(Keys.ARTIST) else if (it[Keys.ARTIST] != artist) it[Keys.ARTIST] = artist
+        }
     }
 
     /** 文件夹的滚动位置；没有记录时为 (0, 0)。 */
     fun folderScroll(route: TabRoute.Folder): Pair<Int, Int> = folderScroll[scrollKey(route)] ?: (0 to 0)
 
     suspend fun saveFolderScroll(route: TabRoute.Folder, index: Int, offset: Int) {
-        folderScroll[scrollKey(route)] = index to offset
+        val key = scrollKey(route)
+        val next = index to offset
+        if (folderScroll[key] == next) return
+        folderScroll[key] = next
         writeFolderScroll()
     }
 
@@ -121,12 +135,22 @@ class StartupSnapshot @Inject constructor(
     suspend fun saveFolderStack(stack: List<TabRoute.Folder>) {
         val keys = stack.mapTo(HashSet(), ::scrollKey)
         folderScroll.keys.retainAll(keys)
-        context.snapshotStore.edit { it[Keys.FOLDER_STACK] = stack.joinToString("\n", transform = ::encodeFolder) }
-        writeFolderScroll()
+        val encodedStack = stack.joinToString("\n", transform = ::encodeFolder)
+        val encodedScroll = encodeFolderScroll()
+        context.snapshotStore.edit { prefs ->
+            if (prefs[Keys.FOLDER_STACK] != encodedStack) prefs[Keys.FOLDER_STACK] = encodedStack
+            if (prefs[Keys.FOLDER_SCROLL] != encodedScroll) prefs[Keys.FOLDER_SCROLL] = encodedScroll
+        }
     }
 
-    private suspend fun writeFolderScroll() = context.snapshotStore.edit { prefs ->
-        prefs[Keys.FOLDER_SCROLL] = folderScroll.entries.joinToString("\n") { (key, pos) -> "$key\t${pos.first}\t${pos.second}" }
+    private fun encodeFolderScroll(): String =
+        folderScroll.entries.sortedBy { it.key }.joinToString("\n") { (key, pos) -> "$key\t${pos.first}\t${pos.second}" }
+
+    private suspend fun writeFolderScroll() {
+        val encoded = encodeFolderScroll()
+        context.snapshotStore.edit { prefs ->
+            if (prefs[Keys.FOLDER_SCROLL] != encoded) prefs[Keys.FOLDER_SCROLL] = encoded
+        }
     }
 
     private fun scrollKey(route: TabRoute.Folder) = "${route.folderId}:${route.relativePath}"

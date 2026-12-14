@@ -64,6 +64,8 @@ import com.tinyfish.jeekmusic.ui.components.songCount
 import com.tinyfish.jeekmusic.ui.navigation.LocalNavigator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -97,7 +99,11 @@ class SearchViewModel @Inject constructor(
             if (q.isEmpty()) {
                 null
             } else {
-                SearchResults(q, search.artists(q, MAX_ARTISTS), sources.searchTracks(q))
+                coroutineScope {
+                    val artists = async { search.artists(q, MAX_ARTISTS) }
+                    val tracks = async { sources.searchTracks(q) }
+                    SearchResults(q, artists.await(), tracks.await())
+                }
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
@@ -188,8 +194,8 @@ fun SearchScreen(onBack: () -> Unit, onSourceChanged: (String, String) -> Unit =
         Box(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize().verticalScrollbar(listState, draggable = true).testTag("search_results"), state = listState) {
             if (data.artists.isNotEmpty()) {
-                item { SectionHeader(stringResource(R.string.search_artists)) }
-                items(data.artists, key = { "a:" + it.nameKey }) { artist ->
+                item(key = "h:artists", contentType = "header") { SectionHeader(stringResource(R.string.search_artists)) }
+                items(data.artists, key = { "a:" + it.nameKey }, contentType = { "artist" }) { artist ->
                     val displayName = artistName(artist)
                     Row(
                         Modifier
@@ -220,8 +226,8 @@ fun SearchScreen(onBack: () -> Unit, onSourceChanged: (String, String) -> Unit =
                 }
             }
             if (data.tracks.isNotEmpty()) {
-                item { SectionHeader(stringResource(R.string.search_songs)) }
-                itemsIndexed(data.tracks, key = { _, t -> "t:" + t.id }) { index, track ->
+                item(key = "h:songs", contentType = "header") { SectionHeader(stringResource(R.string.search_songs)) }
+                itemsIndexed(data.tracks, key = { _, t -> "t:" + t.id }, contentType = { _, _ -> "track" }) { index, track ->
                     TrackRow(track, isCurrent = track.id == currentTrackId, onClick = { viewModel.play(data, index, searchTitle) }, selection = selection)
                 }
             }

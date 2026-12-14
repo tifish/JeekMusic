@@ -21,10 +21,21 @@ class SortKeys(private val transliterate: (String) -> String) {
     companion object {
         private val WHITESPACE = Regex("\\s+")
 
-        /** 创建 Transliterator 较慢且它不是线程安全的，所以复用一个实例并加锁。 */
-        fun android(): SortKeys {
-            val transliterator = Transliterator.getInstance("Han-Latin; Latin-ASCII")
-            return SortKeys { text -> synchronized(transliterator) { transliterator.transliterate(text) } }
+        internal fun isPureAscii(text: String): Boolean {
+            for (i in 0 until text.length) {
+                if (text[i].code >= 128) return false
+            }
+            return true
         }
+
+        private val sharedAndroid: SortKeys by lazy {
+            val transliterator = Transliterator.getInstance("Han-Latin; Latin-ASCII")
+            SortKeys { text ->
+                if (isPureAscii(text)) text else synchronized(transliterator) { transliterator.transliterate(text) }
+            }
+        }
+
+        /** 进程级复用同一个 Transliterator 实例并加锁；纯 ASCII 跳过转写避免锁竞争，避免排序/搜索/扫描重复初始化 ICU。 */
+        fun android(): SortKeys = sharedAndroid
     }
 }

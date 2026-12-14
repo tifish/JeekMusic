@@ -219,7 +219,6 @@ private val LocalSnackbar = staticCompositionLocalOf { SnackbarHostState() }
 @Composable
 private fun MainScreen(viewModel: MainViewModel) {
     val playerViewModel: PlayerViewModel = hiltViewModel()
-    val playerState by playerViewModel.state.collectAsStateWithLifecycle()
     var showSleepTimer by remember { mutableStateOf(false) }
     val tabs by viewModel.tabs.collectAsStateWithLifecycle()
     val scanState by viewModel.scanState.collectAsStateWithLifecycle()
@@ -262,26 +261,28 @@ private fun MainScreen(viewModel: MainViewModel) {
                 MainTopBar(
                     filter = { TagFilterButton(viewModel) },
                     timer = {
+                        val sleepTimer by playerViewModel.sleepTimer.collectAsStateWithLifecycle()
                         TopBarAction(
-                            active = playerState.sleepTimer.active,
+                            active = sleepTimer.active,
                             onClick = { showSleepTimer = true },
                             modifier = Modifier.testTag("top_sleep_timer"),
                         ) {
                             Icon(painterResource(R.drawable.ic_bedtime), contentDescription = stringResource(R.string.menu_sleep_timer))
-                            SleepTimerCountdown(playerState.sleepTimer, Modifier.padding(start = 4.dp))
+                            SleepTimerCountdown(sleepTimer, Modifier.padding(start = 4.dp))
                         }
                     },
                 ) { buttonSize, collapsed ->
                     val buttonModifier = Modifier.size(buttonSize)
+                    val shuffle by playerViewModel.shuffle.collectAsStateWithLifecycle()
                     TopBarAction(
-                        active = playerState.shuffle,
+                        active = shuffle,
                         onClick = playerViewModel::toggleShuffleAndAnnounce,
                         modifier = Modifier.testTag("top_shuffle"),
                         buttonSize = buttonSize,
                     ) {
                         Icon(
                             painterResource(R.drawable.ic_shuffle),
-                            contentDescription = stringResource(if (playerState.shuffle) R.string.mode_shuffle else R.string.mode_sequential),
+                            contentDescription = stringResource(if (shuffle) R.string.mode_shuffle else R.string.mode_sequential),
                         )
                     }
                     if (collapsed) {
@@ -425,7 +426,10 @@ private fun MainScreen(viewModel: MainViewModel) {
             NowPlayingScreen(playerViewModel, onCollapse = { viewModel.nowPlayingOpen = false })
         }
     }
-    if (showSleepTimer) SleepTimerDialog(playerViewModel, playerState.sleepTimer, onDismiss = { showSleepTimer = false })
+    if (showSleepTimer) {
+        val sleepTimer by playerViewModel.sleepTimer.collectAsStateWithLifecycle()
+        SleepTimerDialog(playerViewModel, sleepTimer, onDismiss = { showSleepTimer = false })
+    }
 }
 
 /** 标题栏按钮的大小，放不下时依次缩小：先缩小按钮间距（点击区域），再缩小按钮本身。 */

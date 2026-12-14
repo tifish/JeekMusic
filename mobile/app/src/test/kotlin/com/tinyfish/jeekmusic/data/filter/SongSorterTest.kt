@@ -90,4 +90,11 @@ class SongSorterTest {
             song(6, "invalid.mp3", 0).copy(modifiedNanos = 999999999))
         assertEquals(listOf(2L, 1L, 4L, 3L, 5L, 6L), sorter.sorted(tracks.reversed(), SongSort.MODIFIED) { it }.map { it.id })
     }
+
+    @Test fun pureAsciiDetectionSkipsTransliterationOnlyForAscii() {
+        assertTrue(SortKeys.isPureAscii(""))
+        assertTrue(SortKeys.isPureAscii("Track 01 - Hello_World.flac"))
+        assertFalse(SortKeys.isPureAscii("周杰伦"))
+        assertFalse(SortKeys.isPureAscii("Café"))
+    }
 }

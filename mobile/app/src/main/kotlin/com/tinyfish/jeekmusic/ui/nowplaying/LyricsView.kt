@@ -137,7 +137,7 @@ fun LyricsView(
             // 上下各留半屏，第一行和最后一行也能滚到中间
             contentPadding = PaddingValues(vertical = maxHeight / 2),
         ) {
-            itemsIndexed(lyrics.lines, key = { i, _ -> i }) { index, line ->
+            itemsIndexed(lyrics.lines, key = { i, _ -> i }, contentType = { _, _ -> "lyric" }) { index, line ->
                 val active = index == current
                 val color = when {
                     active -> MaterialTheme.colorScheme.primary

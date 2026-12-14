@@ -47,7 +47,7 @@ class QueueSourceRepository @Inject constructor(
             combine(searchDao.trackChanges(), tagFilters.allowedKeys, sorter.order) { _, _, _ -> }
                 .mapLatest { library.tracksUnder(source.folderId, source.relativePath) }
         } else {
-            library.directory(source.folderId, source.relativePath).map { it.tracks }
+            library.directoryTracks(source.folderId, source.relativePath)
         }
         is QueueSource.Artist -> library.artistTracks(source.nameKey)
         is QueueSource.Album -> library.albumTracks(source.albumKey)

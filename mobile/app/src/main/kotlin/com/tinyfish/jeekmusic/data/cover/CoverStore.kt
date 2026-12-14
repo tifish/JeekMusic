@@ -5,9 +5,11 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.core.graphics.scale
+import androidx.room.InvalidationTracker
 import com.tinyfish.jeekmusic.data.tags.TagEdit
 import com.kyant.taglib.TagLib
 import com.tinyfish.jeekmusic.data.db.FolderDao
+import com.tinyfish.jeekmusic.data.db.JeekDatabase
 import com.tinyfish.jeekmusic.data.db.LibraryFolderEntity
 import com.tinyfish.jeekmusic.data.db.TrackDao
 import com.tinyfish.jeekmusic.data.db.TrackEntity
@@ -18,9 +20,12 @@ import com.tinyfish.jeekmusic.data.library.delete
 import com.tinyfish.jeekmusic.data.library.writeFile
 import com.tinyfish.jeekmusic.data.scanner.MediaStoreSource
 import com.tinyfish.jeekmusic.data.settings.CoverSaveMode
+import com.tinyfish.jeekmusic.di.ApplicationScope
 import com.tinyfish.jeekmusic.playback.ArtworkVersions
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -28,6 +33,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -42,13 +48,33 @@ import javax.inject.Singleton
  * 结果缩放后按专辑缓存在 cacheDir/artwork2（没有专辑时按歌曲），"没有封面"也会缓存。
  */
 @Singleton
-class CoverStore @Inject constructor(
-    @param:ApplicationContext private val context: Context,
+class CoverStore private constructor(
+    private val context: Context,
     private val trackDao: TrackDao,
     private val folderDao: FolderDao,
     private val tree: DocumentTree,
     private val editor: AudioFileEditor,
+    db: JeekDatabase?,
+    appScope: CoroutineScope?,
 ) {
+    @Inject constructor(
+        @ApplicationContext context: Context,
+        db: JeekDatabase,
+        trackDao: TrackDao,
+        folderDao: FolderDao,
+        tree: DocumentTree,
+        editor: AudioFileEditor,
+        @ApplicationScope appScope: CoroutineScope,
+    ) : this(context, trackDao, folderDao, tree, editor, db, appScope)
+
+    constructor(
+        context: Context,
+        trackDao: TrackDao,
+        folderDao: FolderDao,
+        tree: DocumentTree,
+        editor: AudioFileEditor,
+    ) : this(context, trackDao, folderDao, tree, editor, null, null)
+
     // 旧版本只看一首歌就缓存"没有封面"，同专辑其他文件里的封面会被漏掉：换个目录重建缓存
     private val cacheDir by lazy {
         File(context.cacheDir, "artwork").deleteRecursively()
@@ -56,35 +82,111 @@ class CoverStore @Inject constructor(
     }
     private val locks = ConcurrentHashMap<String, Mutex>()
 
+    /** 内存中的封面存在状态缓存（"$cacheKey:$size" -> 是否有图），避免热点路径反复加锁与磁盘 stat。 */
+    private val presence = ConcurrentHashMap<String, Boolean>()
+
+    /** trackId -> cacheKey 缓存，供 ArtworkProvider 命中正/负缓存时跳过 SQLite 点查。 */
+    private val trackCacheKeys = LruCache<Long, String>(1024)
+    private val trackKeyCacheReady = AtomicBoolean(false)
+
+    /** folderId -> LibraryFolderEntity 缓存，减少封面查找时反复查询 library_folder 表。 */
+    private val folderCache = ConcurrentHashMap<Long, LibraryFolderEntity>()
+
     /** 目录的子文件列表；只有一个大目录时每次都列一遍很慢。本 App 写入封面后使对应目录失效。 */
     private val listings = LruCache<String, List<DocumentTree.Child>>(32)
+
+    init {
+        if (db != null && appScope != null) {
+            appScope.launch(Dispatchers.IO) {
+                db.invalidationTracker.addObserver(
+                    object : InvalidationTracker.Observer(arrayOf("track", "library_folder")) {
+                        override fun onInvalidated(tables: Set<String>) {
+                            if ("track" in tables) trackCacheKeys.evictAll()
+                            if ("library_folder" in tables) folderCache.clear()
+                        }
+                    },
+                )
+                trackKeyCacheReady.set(true)
+            }
+        }
+    }
+
+    private suspend fun cachedFolder(id: Long): LibraryFolderEntity? =
+        folderCache[id] ?: folderDao.byId(id)?.also { folderCache[id] = it }
+
+    /**
+     * 按 trackId 直接查找封面缓存文件：命中 trackCacheKeys + presence 时可 0 次 SQLite 查询返回，
+     * 尤其消除长列表往返滚动时无封面曲目（Coil 不缓存失败结果）反复触发 DB 点查的开销。
+     */
+    suspend fun cachedFileById(trackId: Long, large: Boolean): File? {
+        if (trackKeyCacheReady.get()) {
+            val key = trackCacheKeys.get(trackId)
+            if (key != null) {
+                val size = if (large) LARGE_PX else SMALL_PX
+                val stateKey = "$key:$size"
+                when (presence[stateKey]) {
+                    false -> return null
+                    true -> {
+                        val file = withContext(Dispatchers.IO) {
+                            File(cacheDir, "${key}_$size.jpg").takeIf { it.exists() }
+                        }
+                        if (file != null) return file
+                        presence.remove(stateKey)
+                    }
+                    null -> {}
+                }
+            }
+        }
+        val track = trackDao.byId(trackId) ?: return null
+        return cachedFile(track, large)
+    }
 
     /** 缩放好的封面缓存文件；没有封面时返回 null。 */
     suspend fun cachedFile(track: TrackEntity, large: Boolean): File? = withContext(Dispatchers.IO) {
         val size = if (large) LARGE_PX else SMALL_PX
         val key = cacheKey(track)
+        if (trackKeyCacheReady.get()) trackCacheKeys.put(track.id, key)
+        val stateKey = "$key:$size"
         val file = File(cacheDir, "${key}_$size.jpg")
-        if (!file.exists()) {
-            locks.getOrPut(key) { Mutex() }.withLock {
-                val none = File(cacheDir, "$key.none")
-                if (!file.exists() && !none.exists()) {
-                    val bytes = albumImage(track)
-                    // 写缓存失败（存储空间满）时不记"没有封面"
-                    if (bytes == null || writeScaled(bytes, size, file) == false) runCatching { none.createNewFile() }
-                }
+        when (presence[stateKey]) {
+            true -> if (file.exists()) return@withContext file else presence.remove(stateKey)
+            false -> return@withContext null
+            null -> {}
+        }
+        if (file.exists()) {
+            presence[stateKey] = true
+            return@withContext file
+        }
+        val none = File(cacheDir, "$key.none")
+        if (none.exists()) {
+            presence[stateKey] = false
+            return@withContext null
+        }
+        locks.getOrPut(key) { Mutex() }.withLock {
+            if (!file.exists() && !none.exists()) {
+                val bytes = albumImage(track)
+                // 写缓存失败（存储空间满）时不记"没有封面"
+                if (bytes == null || writeScaled(bytes, size, file) == false) runCatching { none.createNewFile() }
             }
         }
-        file.takeIf { it.exists() }
+        if (file.exists()) {
+            presence[stateKey] = true
+            file
+        } else {
+            if (none.exists()) {
+                presence["$key:$SMALL_PX"] = false
+                presence["$key:$LARGE_PX"] = false
+            }
+            null
+        }
     }
 
     suspend fun hasCover(track: TrackEntity): Boolean = cachedFile(track, large = false) != null
 
     /** 整张专辑的封面原图（查找顺序见类注释）；都没有时返回 null。 */
     suspend fun albumImage(track: TrackEntity): ByteArray? = withContext(Dispatchers.IO) {
-        val folders = HashMap<Long, LibraryFolderEntity?>()
-        suspend fun folderOf(t: TrackEntity) = folders.getOrPut(t.folderId) { folderDao.byId(t.folderId) }
-        albumOf(track).take(MAX_ALBUM_FILES).firstNotNullOfOrNull { t -> ownImage(folderOf(t), t) }
-            ?: folderOf(track)?.let { folderImage(it, track) }
+        albumOf(track).take(MAX_ALBUM_FILES).firstNotNullOfOrNull { t -> ownImage(cachedFolder(t.folderId), t) }
+            ?: cachedFolder(track.folderId)?.let { folderImage(it, track) }
     }
 
     /**
@@ -150,7 +252,10 @@ class CoverStore @Inject constructor(
     }
 
     /** 文件改名、移动后（[com.tinyfish.jeekmusic.data.library.FileOperations]）目录列表都作废。 */
-    fun invalidateListings() = listings.evictAll()
+    fun invalidateListings() {
+        listings.evictAll()
+        folderCache.clear()
+    }
 
     private fun listing(folder: LibraryFolderEntity, relativePath: String): List<DocumentTree.Child> {
         val key = "${folder.id}:$relativePath"
@@ -287,7 +392,10 @@ class CoverStore @Inject constructor(
         val key = cacheKey(track)
         locks.getOrPut(key) { Mutex() }.withLock {
             File(cacheDir, "$key.none").delete()
-            for (size in listOf(SMALL_PX, LARGE_PX)) File(cacheDir, "${key}_$size.jpg").delete()
+            for (size in listOf(SMALL_PX, LARGE_PX)) {
+                File(cacheDir, "${key}_$size.jpg").delete()
+                presence.remove("$key:$size")
+            }
         }
         ArtworkVersions.bump(track.albumKey?.let { trackDao.idsByAlbum(it) }.orEmpty() + track.id)
     }
@@ -306,7 +414,8 @@ class CoverStore @Inject constructor(
             for (size in listOf(SMALL_PX, LARGE_PX)) {
                 val file = File(cacheDir, "${key}_$size.jpg")
                 file.delete()
-                writeScaled(jpeg, size, file)
+                if (writeScaled(jpeg, size, file) == true) presence["$key:$size"] = true
+                else presence.remove("$key:$size")
             }
         }
         val ids = track.albumKey?.let { trackDao.idsByAlbum(it) } ?: listOf(track.id)
@@ -361,10 +470,26 @@ class CoverStore @Inject constructor(
             parts.map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" - ")
                 .replace(ILLEGAL, "_").trim('.', ' ').take(120).ifEmpty { "_" } + ".jpg"
 
+        private val HEX_CHARS = charArrayOf('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f')
+        private val sha1Cache = ConcurrentHashMap<String, String>()
+        private const val MAX_SHA1_CACHE = 512
+
         private fun cacheKey(track: TrackEntity): String = sha1(track.albumKey ?: track.trackKey)
 
-        private fun sha1(text: String): String =
-            MessageDigest.getInstance("SHA-1").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
+        internal fun sha1(text: String): String {
+            sha1Cache[text]?.let { return it }
+            if (sha1Cache.size > MAX_SHA1_CACHE) sha1Cache.clear()
+            val digest = MessageDigest.getInstance("SHA-1").digest(text.toByteArray())
+            val out = CharArray(digest.size * 2)
+            for (i in digest.indices) {
+                val b = digest[i].toInt() and 0xFF
+                out[i * 2] = HEX_CHARS[b ushr 4]
+                out[i * 2 + 1] = HEX_CHARS[b and 0x0F]
+            }
+            val hex = String(out)
+            sha1Cache[text] = hex
+            return hex
+        }
 
         private fun decodeScaled(bytes: ByteArray, size: Int): Bitmap? {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }

@@ -166,14 +166,18 @@ fun AlbumScreen(
                     }
                 }
                 if (list.isNotEmpty()) {
-                    item(key = "actions") {
+                    item(key = "actions", contentType = "actions") {
                         PlayShuffleBar(
                             onPlayAll = { viewModel.play(0) },
                             onShuffle = { viewModel.play(0, shuffle = true) },
                         )
                     }
                 }
-                items(rows, key = { if (it is IndexedValue<*>) (it.value as TrackEntity).id else it }) { row ->
+                items(
+                    rows,
+                    key = { if (it is IndexedValue<*>) (it.value as TrackEntity).id else it },
+                    contentType = { if (it is IndexedValue<*>) "track" else "disc" },
+                ) { row ->
                     if (row is String) {
                         SectionHeader(stringResource(R.string.disc_number, row.removePrefix("disc:").toInt()))
                     } else {

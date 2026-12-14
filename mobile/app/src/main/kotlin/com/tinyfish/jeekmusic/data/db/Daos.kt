@@ -28,6 +28,11 @@ data class DirectoryCount(
     val count: Int,
 )
 
+data class TrackPathKey(
+    @ColumnInfo(name = "relative_path") val relativePath: String,
+    @ColumnInfo(name = "track_key") val trackKey: String,
+)
+
 /** 扫描时用于增量比对的最小信息。 */
 data class TrackSignature(
     val id: Long,
@@ -45,6 +50,17 @@ interface FolderDao {
 
     @Query("DELETE FROM library_folder WHERE id IN (:ids)")
     suspend fun delete(ids: List<Long>)
+
+    @Query("SELECT * FROM library_folder ORDER BY display_name")
+    fun observeAll(): Flow<List<LibraryFolderEntity>>
+
+    @Query(
+        """
+        SELECT f.*, (SELECT COUNT(*) FROM track t WHERE t.folder_id = f.id) AS track_count
+        FROM library_folder f ORDER BY f.display_name
+        """,
+    )
+    fun observeWithTrackCounts(): Flow<List<FolderWithCount>>
 
     @Query("SELECT * FROM library_folder ORDER BY display_name")
     suspend fun all(): List<LibraryFolderEntity>
@@ -74,6 +90,12 @@ interface TrackDao {
     @Query("SELECT id, track_key, file_key, date_modified, modified_nanos, size FROM track")
     suspend fun signatures(): List<TrackSignature>
 
+    @Query("SELECT id, track_key, file_key, date_modified, modified_nanos, size FROM track WHERE track_key IN (:keys)")
+    suspend fun signaturesByKeys(keys: List<String>): List<TrackSignature>
+
+    @Query("SELECT relative_path, file_name, track_key FROM track WHERE cue_track_no IS NULL OR cue_track_no = 1")
+    suspend fun filePathKeys(): List<TrackFilePathKey>
+
     @Query("UPDATE track SET modified_nanos = :nanos WHERE file_key = :key AND date_modified = :seconds AND size = :size")
     suspend fun updateModifiedPrecision(key: String, seconds: Long, size: Long, nanos: Int?)
 
@@ -91,6 +113,9 @@ interface TrackDao {
 
     @Query("SELECT * FROM track WHERE id IN (:ids)")
     suspend fun byIds(ids: List<Long>): List<TrackEntity>
+
+    @Query("SELECT * FROM track WHERE track_key = :trackKey LIMIT 1")
+    suspend fun byTrackKey(trackKey: String): TrackEntity?
 
     @Query("SELECT * FROM track WHERE track_key IN (:keys)")
     suspend fun byTrackKeys(keys: List<String>): List<TrackEntity>
@@ -126,14 +151,62 @@ interface TrackDao {
     )
     fun observeDirectoryCounts(folderId: Long, prefix: String, mood: String?, voice: String?, genre: String?, calmness: String? = null, onlyManual: Boolean=false, onlyUnannotated: Boolean=false): Flow<List<DirectoryCount>>
 
+    @Query("SELECT relative_path, COUNT(*) AS count FROM track WHERE folder_id = :folderId GROUP BY relative_path")
+    fun observeAllDirectoryCounts(folderId: Long): Flow<List<DirectoryCount>>
+
+    @Query("SELECT relative_path, COUNT(*) AS count FROM track WHERE folder_id = :folderId AND relative_path >= :start AND relative_path < :end GROUP BY relative_path")
+    fun observeDirectoryCountsInRange(folderId: Long, start: String, end: String): Flow<List<DirectoryCount>>
+
+    @Query("SELECT relative_path, track_key FROM track WHERE folder_id = :folderId")
+    fun observeAllPathKeys(folderId: Long): Flow<List<TrackPathKey>>
+
+    @Query("SELECT relative_path, track_key FROM track WHERE folder_id = :folderId AND relative_path >= :start AND relative_path < :end")
+    fun observePathKeysInRange(folderId: Long, start: String, end: String): Flow<List<TrackPathKey>>
+
     @Query("SELECT * FROM track WHERE folder_id = :folderId AND relative_path = :relativePath")
     fun observeInDirectory(folderId: Long, relativePath: String): Flow<List<TrackEntity>>
 
-    @Query("""SELECT * FROM track WHERE folder_id = :folderId AND relative_path LIKE :prefix || '%' ESCAPE '\'""")
-    suspend fun under(folderId: Long, prefix: String): List<TrackEntity>
+    @Query("SELECT * FROM track WHERE folder_id = :folderId")
+    suspend fun allInFolder(folderId: Long): List<TrackEntity>
 
-    @Query("SELECT * FROM track WHERE folder_id = :folderId AND relative_path LIKE :prefix || '%' ESCAPE '\\'")
-    fun observeUnder(folderId: Long, prefix: String): Flow<List<TrackEntity>>
+    @Query("SELECT * FROM track WHERE folder_id = :folderId AND relative_path >= :start AND relative_path < :end")
+    suspend fun inRange(folderId: Long, start: String, end: String): List<TrackEntity>
+
+    @Query("SELECT * FROM track WHERE folder_id = :folderId")
+    fun observeAllInFolder(folderId: Long): Flow<List<TrackEntity>>
+
+    @Query("SELECT * FROM track WHERE folder_id = :folderId AND relative_path >= :start AND relative_path < :end")
+    fun observeInRange(folderId: Long, start: String, end: String): Flow<List<TrackEntity>>
+
+    @Query(
+        """
+        SELECT * FROM track
+        WHERE folder_id = :folderId
+        ORDER BY relative_path ASC, file_name COLLATE NOCASE ASC, track_key ASC
+        LIMIT :limit OFFSET :offset
+        """,
+    )
+    suspend fun coverCandidatesAll(folderId: Long, limit: Int, offset: Int): List<TrackEntity>
+
+    @Query(
+        """
+        SELECT * FROM track
+        WHERE folder_id = :folderId AND relative_path >= :start AND relative_path < :end
+        ORDER BY relative_path ASC, file_name COLLATE NOCASE ASC, track_key ASC
+        LIMIT :limit OFFSET :offset
+        """,
+    )
+    suspend fun coverCandidatesInRange(folderId: Long, start: String, end: String, limit: Int, offset: Int): List<TrackEntity>
+
+    @Query(
+        """
+        SELECT t.* FROM track t JOIN track_artist ta ON ta.track_id = t.id
+        JOIN artist a ON a.id = ta.artist_id WHERE a.name_key = :nameKey
+        ORDER BY t.id ASC
+        LIMIT :limit OFFSET :offset
+        """,
+    )
+    suspend fun coverCandidatesByArtist(nameKey: String, limit: Int, offset: Int): List<TrackEntity>
 
     @Query(
         """
@@ -160,6 +233,20 @@ interface TrackDao {
     @Query("SELECT id FROM track WHERE album_key = :albumKey")
     suspend fun idsByAlbum(albumKey: String): List<Long>
 }
+
+data class TrackFilePathKey(
+    @ColumnInfo(name = "relative_path") val relativePath: String,
+    @ColumnInfo(name = "file_name") val fileName: String,
+    @ColumnInfo(name = "track_key") val trackKey: String,
+)
+
+data class TrackSearchEntry(
+    val id: Long,
+    val title: String,
+    @ColumnInfo(name = "artist_display") val artistDisplay: String,
+    val album: String?,
+    @ColumnInfo(name = "file_name") val fileName: String,
+)
 
 data class TrackFolderKey(
     @ColumnInfo(name = "track_key") val trackKey: String,
@@ -208,6 +295,9 @@ interface ArtistDao {
 
     @Query("SELECT * FROM artist WHERE name_key = :nameKey")
     fun observeByNameKey(nameKey: String): Flow<ArtistEntity?>
+
+    @Query("SELECT * FROM artist WHERE name_key IN (:keys)")
+    fun observeByNameKeys(keys: List<String>): Flow<List<ArtistEntity>>
 
     /** 每个艺术家符合筛选的歌曲数；没有这类歌的艺术家不在结果里。 */
     @Query(
@@ -341,6 +431,12 @@ interface SearchDao {
     )
     suspend fun tracks(pattern: String): List<TrackEntity>
 
+    @Query("SELECT id, title, artist_display, album, file_name FROM track")
+    suspend fun allTrackSearchEntries(): List<TrackSearchEntry>
+
+    @Query("SELECT * FROM artist ORDER BY sort_key")
+    suspend fun allArtists(): List<ArtistEntity>
+
     @Query("""SELECT * FROM artist WHERE name LIKE :pattern ESCAPE '\' ORDER BY sort_key LIMIT :limit""")
     suspend fun artists(pattern: String, limit: Int): List<ArtistEntity>
 
@@ -429,8 +525,14 @@ interface TagDao {
     @Query("SELECT track_key AS trackKey, title, album FROM track WHERE track_key = :trackKey LIMIT 1")
     suspend fun title(trackKey: String): TrackTitle?
 
+    @Query("SELECT track_key AS trackKey, title, album FROM track WHERE track_key IN (:keys)")
+    suspend fun titlesByKeys(keys: List<String>): List<TrackTitle>
+
     @Query("SELECT f.* FROM track_features f JOIN track t ON f.track_key = t.track_key WHERE f.failed = 0 AND f.signature = (t.date_modified || ':' || t.size)")
     suspend fun allFeatures(): List<TrackFeaturesEntity>
+
+    @Query("SELECT f.* FROM track_features f JOIN track t ON f.track_key = t.track_key WHERE f.track_key IN (:keys) AND f.failed = 0 AND f.signature = (t.date_modified || ':' || t.size)")
+    suspend fun currentFeaturesByKeys(keys: List<String>): List<TrackFeaturesEntity>
 
     @Query("SELECT * FROM track_features WHERE track_key = :trackKey")
     suspend fun features(trackKey: String): TrackFeaturesEntity?
@@ -443,6 +545,9 @@ interface TagDao {
 
     @Query("SELECT * FROM tag_override WHERE track_key = :trackKey")
     suspend fun overrides(trackKey: String): List<TagOverrideEntity>
+
+    @Query("SELECT * FROM tag_override WHERE track_key IN (:keys)")
+    suspend fun overridesByKeys(keys: List<String>): List<TagOverrideEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun setOverride(entity: TagOverrideEntity)
@@ -464,6 +569,9 @@ interface TagDao {
 
     @Query("DELETE FROM track_tag")
     suspend fun clearTags()
+
+    @Query("DELETE FROM track_tag WHERE track_key IN (:keys)")
+    suspend fun deleteTagsForTracks(keys: List<String>)
 
     @Query("SELECT COUNT(*) FROM track_tag")
     suspend fun countTags(): Int

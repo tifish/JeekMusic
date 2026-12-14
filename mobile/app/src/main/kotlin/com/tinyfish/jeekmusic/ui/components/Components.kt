@@ -81,9 +81,11 @@ import com.tinyfish.jeekmusic.playback.MediaItemMapper
  * 封面；没有封面时显示黑胶唱片占位图。
  * 占位图始终画在下面、图片叠在上面，避免 SubcomposeAsyncImage 在长列表中的子组合开销（docs/design.md §5.7）。
  */
+private val TrackRowShape = RoundedCornerShape(14.dp)
+
 @Composable
 fun Artwork(uri: Uri?, size: Dp, modifier: Modifier = Modifier, cornerRadius: Dp = 10.dp) {
-    val shape = RoundedCornerShape(cornerRadius)
+    val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
     Box(
         modifier
             .size(size)
@@ -92,7 +94,8 @@ fun Artwork(uri: Uri?, size: Dp, modifier: Modifier = Modifier, cornerRadius: Dp
             .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f), shape),
         contentAlignment = Alignment.Center,
     ) {
-        RecordSleeve(Modifier.fillMaxSize(), centered = true, seed = uri?.pathSegments?.getOrNull(1)?.hashCode() ?: 0)
+        val seed = remember(uri) { uri?.pathSegments?.getOrNull(1)?.hashCode() ?: 0 }
+        RecordSleeve(Modifier.fillMaxSize(), centered = true, seed = seed)
         if (uri != null) {
             // 换过封面的歌曲在 URI 上加版本号，只有这些封面会重新加载（需求 C-3）
             val versions = ArtworkVersions.versions.collectAsState()
@@ -127,12 +130,11 @@ fun TrackRow(
     // 多选时（需求 F-10）点击和长按都是选中 / 取消；平时长按或点击右侧按钮打开"更多"菜单
     val selecting = selection?.active == true
     val selected = selection?.isSelected(track.id) == true
-    val rowShape = RoundedCornerShape(14.dp)
     Row(
         modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 1.dp)
-            .clip(rowShape)
+            .clip(TrackRowShape)
             // 正在播放的歌整行加柔和圆角底色，一眼就能找到（需求 U-11）；选中的用另一种底色
             .background(
                 when {
@@ -154,7 +156,8 @@ fun TrackRow(
         when {
             leading != null -> leading()
             showArtwork -> Box {
-                Artwork(MediaItemMapper.artworkUri(track.id), 52.dp, cornerRadius = 13.dp)
+                val artworkUri = remember(track.id) { MediaItemMapper.artworkUri(track.id) }
+                Artwork(artworkUri, 52.dp, cornerRadius = 13.dp)
                 if (isCurrent) NowPlayingMark(52.dp, 13.dp)
             }
         }

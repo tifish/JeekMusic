@@ -11,25 +11,34 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.tinyfish.jeekmusic.data.db.FolderDao
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
-import kotlinx.coroutines.flow.map
+import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
 internal val Context.folderCovers by preferencesDataStore(name = "folder_covers")
 
 internal data class FolderChoice(val value: String?, val image: Uri?, val fallback: Uri?)
 
+@Singleton
 internal class FolderCoverStore @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val folders: FolderDao,
 ) {
     private val images get() = File(context.filesDir, "folder-covers")
+    private val volumeNames = ConcurrentHashMap<Long, String>()
 
-    private suspend fun key(id: Long, path: String) =
-        folders.byId(id)?.let { stringPreferencesKey(it.volumeName + ":" + path) }
+    fun invalidateFolderCache() = volumeNames.clear()
+
+    private suspend fun key(id: Long, path: String): androidx.datastore.preferences.core.Preferences.Key<String>? {
+        val volume = volumeNames[id] ?: folders.byId(id)?.volumeName?.also { volumeNames[id] = it } ?: return null
+        return stringPreferencesKey("$volume:$path")
+    }
 
     private fun imageFile(choice: String?): File? = choice?.takeIf { it.startsWith("image:") }
         ?.removePrefix("image:")?.takeIf { it.startsWith("cover-") && '/' !in it }
@@ -37,13 +46,17 @@ internal class FolderCoverStore @Inject constructor(
 
     fun observe(id: Long, path: String) = flow {
         val preference = key(id, path) ?: return@flow
-        context.folderCovers.data.map { prefs ->
-            val choice = prefs[preference]
-            val hash = prefs[stringPreferencesKey("preview:" + preference.name)]
-            val preview = hash?.let { File(images, "mesh-$it") }?.takeIf { it.isFile }?.toUri()
-            FolderChoice(choice, if (choice == "shared-image") preview else imageFile(choice)?.takeIf { it.isFile }?.toUri(), preview)
-        }.distinctUntilChanged().collect { emit(it) }
-    }
+        val previewKey = stringPreferencesKey("preview:" + preference.name)
+        context.folderCovers.data
+            .map { prefs -> prefs[preference] to prefs[previewKey] }
+            .distinctUntilChanged()
+            .map { (choice, hash) ->
+                val preview = hash?.let { File(images, "mesh-$it") }?.takeIf { it.isFile }?.toUri()
+                FolderChoice(choice, if (choice == "shared-image") preview else imageFile(choice)?.takeIf { it.isFile }?.toUri(), preview)
+            }
+            .distinctUntilChanged()
+            .collect { emit(it) }
+    }.flowOn(Dispatchers.IO)
 
     suspend fun select(id: Long, path: String, trackKey: String?, image: Uri?) = withContext(Dispatchers.IO) {
         val preference = requireNotNull(key(id, path))

@@ -162,9 +162,12 @@ class LibraryScanner @Inject constructor(
         val existing = trackDao.signatures().filter { it.fileKey !in committing && (onlyFiles == null || it.fileKey in onlyFiles) }.groupBy { it.fileKey }
         val removedIds = existing.filterKeys { it !in found }.values.flatten().map { it.id }
         // Backfill upgraded libraries without re-reading tags, changing IDs or retraining.
-        db.withTransaction {
-            for ((audio, _) in found.values) {
-                if (existing[audio.fileKey]?.any { it.modifiedNanos != audio.modifiedNanos } == true) {
+        val precisionUpdates = found.values.mapNotNull { (audio, _) ->
+            audio.takeIf { existing[audio.fileKey]?.any { it.modifiedNanos != audio.modifiedNanos } == true }
+        }
+        if (precisionUpdates.isNotEmpty()) {
+            db.withTransaction {
+                for (audio in precisionUpdates) {
                     trackDao.updateModifiedPrecision(audio.fileKey, audio.dateModified, audio.size, audio.modifiedNanos)
                 }
             }
@@ -222,13 +225,17 @@ class LibraryScanner @Inject constructor(
                 }
             }
 
-            db.withTransaction {
-                // Recheck after parsing too: a sync commit may have started during MediaStore enumeration.
-                val deferred = lan.pendingFileKeys()
-                val protectedIds = existing.filterKeys { it in deferred }.values.flatten().map { it.id }.toSet()
-                (removedIds + staleIds).filterNot { it in protectedIds }.chunked(BATCH_SIZE).forEach { trackDao.delete(it) }
-                artistDao.deleteOrphans()
-                artistDao.updateTrackCounts()
+            // 无增删改时跳过空清理事务，避免每次无变化增量扫描误写 artist 表并触发全页 Room 失效重查。
+            val deferred = lan.pendingFileKeys()
+            val protectedIds = if (deferred.isEmpty()) emptySet()
+            else existing.filterKeys { it in deferred }.values.flatten().mapTo(HashSet()) { it.id }
+            val toDelete = (removedIds + staleIds).filterNot { it in protectedIds }
+            if (added > 0 || updated > 0 || toDelete.isNotEmpty()) {
+                db.withTransaction {
+                    toDelete.chunked(BATCH_SIZE).forEach { trackDao.delete(it) }
+                    artistDao.deleteOrphans()
+                    artistDao.updateTrackCounts()
+                }
             }
             if (onlyFiles == null) settings.setUnsupportedFileCount(unsupported)
 

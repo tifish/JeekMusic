@@ -45,11 +45,20 @@ class SongSorter internal constructor(settings: Flow<Settings>, createSortKeys: 
 
     private val sortKeys by lazy(createSortKeys)
 
-    /** 拼音排序键的缓存：转写比较慢，长列表每次排序都重新算会卡。 */
+    /** 后台预热 ICU 转写器，避免用户首次打开含中文目录时在界面等待初始化。 */
+    fun warmup() {
+        sortKeys
+    }
+
+    /** 拼音排序键的缓存：转写比较慢，长列表每次排序都重新算会卡；设上限防止长期运行内存增长。 */
     private val keyCache = ConcurrentHashMap<String, String>()
 
     /** 中文转拼音后的排序键（"周杰伦" → "zhou jie lun"）。 */
-    fun key(text: String): String = keyCache.getOrPut(text) { sortKeys.sortKey(text) }
+    fun key(text: String): String {
+        keyCache[text]?.let { return it }
+        if (keyCache.size > MAX_KEY_CACHE_SIZE) keyCache.clear()
+        return keyCache.getOrPut(text) { sortKeys.sortKey(text) }
+    }
 
     /** 按文件名（中文按拼音），CUE 整轨里的各首按音轨号。 */
     val byFileName: Comparator<TrackEntity> =
@@ -110,5 +119,9 @@ class SongSorter internal constructor(settings: Flow<Settings>, createSortKeys: 
         SongSort.FORMAT -> compareBy<TrackEntity, String>(NaturalOrderComparator) {
             it.fileName.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
         }.then(byTitle)
+    }
+
+    private companion object {
+        const val MAX_KEY_CACHE_SIZE = 50_000
     }
 }

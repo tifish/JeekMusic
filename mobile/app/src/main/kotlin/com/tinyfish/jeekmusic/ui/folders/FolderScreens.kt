@@ -208,7 +208,7 @@ class FolderViewModel @AssistedInject constructor(
     }
 
     val content: StateFlow<DirectoryContent?> = library.directory(route.folderId, route.relativePath)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), library.cachedDirectory(route.folderId, route.relativePath))
 
     val currentTrackId: StateFlow<Long?> = player.state.map { it.nowPlaying?.trackId }.distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)

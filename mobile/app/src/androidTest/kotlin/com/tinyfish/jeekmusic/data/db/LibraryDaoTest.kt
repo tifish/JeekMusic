@@ -5,6 +5,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.tinyfish.jeekmusic.data.library.FolderNode
 import com.tinyfish.jeekmusic.data.library.FolderTree
+import com.tinyfish.jeekmusic.data.library.PathPrefixRange
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -290,7 +291,8 @@ class LibraryDaoTest {
     fun underAndSearchEscapeLikeWildcards() = runTest {
         val id = addFolder("Music/")
         tracks.insert(listOf(track(id, "Music/100%_Hits/", "a.mp3"), track(id, "Music/1000 Hits/", "b.mp3")))
-        assertEquals(listOf("a.mp3"), tracks.under(id, "Music/100\\%\\_Hits/").map { it.fileName })
+        val prefix = "Music/100%_Hits/"
+        assertEquals(listOf("a.mp3"), tracks.inRange(id, prefix, PathPrefixRange.upperBound(prefix)!!).map { it.fileName })
 
         val search = db.searchDao()
         tracks.insert(listOf(track(id, "Music/", "100%_Pure.mp3"), track(id, "Music/", "1000 Pure.mp3")))
@@ -298,6 +300,56 @@ class LibraryDaoTest {
         assertEquals(listOf("100%_Pure.mp3"), search.tracks("%100\\%\\_%").map { it.fileName })
         artists.insert(listOf(ArtistEntity(name = "50% Off", nameKey = "50% off", sortKey = "50% off", indexLetter = "#")))
         assertEquals(listOf("50% Off"), search.artists("%50\\%%", 10).map { it.name })
+    }
+
+    @Test
+    fun directoryRangeQueriesUseCoveringIndexAndStayExact() = runTest {
+        val id = addFolder("Music/")
+        tracks.insert(
+            listOf(
+                track(id, "Music/", "root.mp3"),
+                track(id, "Music/Pop/", "b.mp3"),
+                track(id, "Music/Pop/", "A.mp3"),
+                track(id, "Music/Pop/Live/", "c.mp3"),
+                track(id, "Music/Pop2/", "sibling2.mp3"),
+                track(id, "Music/Pop-Rock/", "siblingDash.mp3"),
+                track(id, "Music/100%_Hits/", "percent.mp3"),
+            ),
+        )
+        val pop = "Music/Pop/"
+        val popEnd = PathPrefixRange.upperBound(pop)!!
+        val counts = tracks.observeDirectoryCountsInRange(id, pop, popEnd).first()
+        assertEquals(listOf(DirectoryCount("Music/Pop/", 2), DirectoryCount("Music/Pop/Live/", 1)), counts)
+        assertEquals(listOf(FolderNode("Live", "Music/Pop/Live/", 1)), FolderTree.children(pop, counts))
+        assertEquals(3, tracks.observePathKeysInRange(id, pop, popEnd).first().size)
+        assertEquals(
+            listOf("A.mp3", "b.mp3", "c.mp3"),
+            tracks.coverCandidatesInRange(id, pop, popEnd, limit = 16, offset = 0).map { it.fileName },
+        )
+        assertEquals(
+            listOf("b.mp3"),
+            tracks.coverCandidatesInRange(id, pop, popEnd, limit = 1, offset = 1).map { it.fileName },
+        )
+        assertEquals("A.mp3", tracks.byTrackKey("external_primary:Music/Pop/A.mp3")?.fileName)
+
+        fun explain(sql: String, args: Array<Any>): String =
+            db.openHelper.readableDatabase.query("EXPLAIN QUERY PLAN $sql", args).use { cursor ->
+                buildList {
+                    while (cursor.moveToNext()) add(cursor.getString(3))
+                }.joinToString(" | ")
+            }
+
+        val countPlan = explain(
+            "SELECT relative_path, COUNT(*) AS count FROM track WHERE folder_id = ? AND relative_path >= ? AND relative_path < ? GROUP BY relative_path",
+            arrayOf(id, pop, popEnd),
+        )
+        assertTrue("Expected COVERING INDEX plan, got: $countPlan", countPlan.contains("COVERING INDEX index_track_folder_id_relative_path"))
+
+        val directPlan = explain(
+            "SELECT * FROM track WHERE folder_id = ? AND relative_path = ?",
+            arrayOf(id, pop),
+        )
+        assertTrue("Expected index lookup plan, got: $directPlan", directPlan.contains("index_track_folder_id_relative_path"))
     }
 
     @Test
@@ -395,5 +447,83 @@ class LibraryDaoTest {
         assertEquals(listOf(ArtistCount(artistId, 1)), artists.observeCounts("SPORT", "INSTRUMENTAL", null, "CALM").first())
         assertEquals(1, tracks.observeDirectoryCounts(id, "Music/", null, null, null, "NON_CALM").first().sumOf { it.count })
         assertEquals(listOf(3), folders.observeWithCounts(null, null, null, null).first().map { it.trackCount })
+    }
+
+    @Test
+    fun performanceProjectionAndPagedCoverQueriesStayExact() = runTest {
+        val folderA = addFolder("Music/")
+        val folderB = addFolder("Podcasts/")
+        val ids = tracks.insert(
+            listOf(
+                track(folderA, "Music/", "a.mp3"),
+                track(folderA, "Music/Sub/", "b.mp3").copy(cueTrackNo = 1, trackKey = "external_primary:Music/Sub/b.mp3#01"),
+                track(folderA, "Music/Sub/", "b.mp3").copy(cueTrackNo = 2, trackKey = "external_primary:Music/Sub/b.mp3#02"),
+                track(folderB, "Podcasts/", "p.mp3"),
+            ),
+        )
+        assertEquals(listOf("Music" to 3, "Podcasts" to 1), folders.observeWithTrackCounts().first().map { it.folder.displayName to it.trackCount })
+        assertEquals(listOf("Music", "Podcasts"), folders.observeAll().first().map { it.displayName })
+
+        // filePathKeys skips CUE tracks > 1 just like importM3u expects
+        assertEquals(
+            setOf("external_primary:Music/a.mp3", "external_primary:Music/Sub/b.mp3#01", "external_primary:Podcasts/p.mp3"),
+            tracks.filePathKeys().map { it.trackKey }.toSet(),
+        )
+        assertEquals(2, tracks.signaturesByKeys(listOf("external_primary:Music/a.mp3", "external_primary:Podcasts/p.mp3")).size)
+
+        artists.insert(
+            listOf(
+                ArtistEntity(name = "周杰伦", nameKey = "周杰伦", sortKey = "zhou jie lun", indexLetter = "Z"),
+                ArtistEntity(name = "林俊杰", nameKey = "林俊杰", sortKey = "lin jun jie", indexLetter = "L"),
+            ),
+        )
+        val byKey = artists.byNameKeys(listOf("周杰伦", "林俊杰")).associate { it.nameKey to it.id }
+        artists.insertLinks(
+            listOf(
+                TrackArtistEntity(ids[0], byKey.getValue("周杰伦")),
+                TrackArtistEntity(ids[1], byKey.getValue("周杰伦")),
+                TrackArtistEntity(ids[3], byKey.getValue("周杰伦")),
+                TrackArtistEntity(ids[2], byKey.getValue("林俊杰")),
+            ),
+        )
+        assertEquals(listOf("林俊杰"), artists.observeByNameKeys(listOf("林俊杰")).first().map { it.name })
+        assertEquals(listOf(ids[0], ids[1]), tracks.coverCandidatesByArtist("周杰伦", limit = 2, offset = 0).map { it.id })
+        assertEquals(listOf(ids[3]), tracks.coverCandidatesByArtist("周杰伦", limit = 2, offset = 2).map { it.id })
+
+        val search = db.searchDao()
+        assertEquals(4, search.allTrackSearchEntries().size)
+        assertEquals(listOf("林俊杰", "周杰伦"), search.allArtists().map { it.name })
+
+        // Targeted tag delete + batch queries leave untouched tracks intact
+        val tagDao = db.tagDao()
+        tagDao.insertTags(
+            listOf(
+                TrackTagEntity("external_primary:Music/a.mp3", "MOOD", "SPORT", "MANUAL"),
+                TrackTagEntity("external_primary:Podcasts/p.mp3", "MOOD", "NON_SPORT", "AUTO"),
+            ),
+        )
+        tagDao.deleteTagsForTracks(listOf("external_primary:Music/a.mp3"))
+        assertEquals(emptyList<String>(), tagDao.observeKeys("MOOD", "SPORT").first())
+        assertEquals(listOf("external_primary:Podcasts/p.mp3"), tagDao.observeKeys("MOOD", "NON_SPORT").first())
+
+        fun explain(sql: String, args: Array<Any>): String =
+            db.openHelper.readableDatabase.query("EXPLAIN QUERY PLAN $sql", args).use { cursor ->
+                buildList {
+                    while (cursor.moveToNext()) add(cursor.getString(3))
+                }.joinToString(" | ")
+            }
+
+        val folderCountPlan = explain(
+            "SELECT f.*, (SELECT COUNT(*) FROM track t WHERE t.folder_id = f.id) AS track_count FROM library_folder f ORDER BY f.display_name",
+            emptyArray(),
+        )
+        assertTrue("Expected COVERING INDEX plan for folder counts, got: $folderCountPlan", folderCountPlan.contains("COVERING INDEX index_track_folder_id_relative_path"))
+
+        val artistCoverPlan = explain(
+            "SELECT t.* FROM track t JOIN track_artist ta ON ta.track_id = t.id JOIN artist a ON a.id = ta.artist_id WHERE a.name_key = ? ORDER BY t.id ASC LIMIT 16 OFFSET 0",
+            arrayOf("周杰伦"),
+        )
+        assertTrue("Expected artist name_key index lookup, got: $artistCoverPlan", artistCoverPlan.contains("index_artist_name_key"))
+        assertTrue("Expected track_artist artist_id index lookup, got: $artistCoverPlan", artistCoverPlan.contains("index_track_artist_artist_id"))
     }
 }

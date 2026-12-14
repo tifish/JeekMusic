@@ -3,13 +3,19 @@ package com.tinyfish.jeekmusic.data.filter
 import com.tinyfish.jeekmusic.data.db.TagDao
 import com.tinyfish.jeekmusic.data.settings.SettingsRepository
 import com.tinyfish.jeekmusic.data.settings.TagFilter
+import com.tinyfish.jeekmusic.di.ApplicationScope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.shareIn
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -19,11 +25,26 @@ import javax.inject.Singleton
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @Singleton
-class TagFilterRepository @Inject constructor(
+class TagFilterRepository private constructor(
     private val settings: SettingsRepository,
     private val tagDao: TagDao,
-    private val languages: LanguageRepository? = null,
+    private val languages: LanguageRepository?,
+    scope: CoroutineScope?,
+    @Suppress("UNUSED_PARAMETER") marker: Unit,
 ) {
+    @Inject constructor(
+        settings: SettingsRepository,
+        tagDao: TagDao,
+        languages: LanguageRepository,
+        @ApplicationScope scope: CoroutineScope,
+    ) : this(settings, tagDao, languages, scope, Unit)
+
+    constructor(
+        settings: SettingsRepository,
+        tagDao: TagDao,
+        languages: LanguageRepository? = null,
+    ) : this(settings, tagDao, languages, null, Unit)
+
     val filter: Flow<TagFilter> = settings.settings.map { it.tagFilter }.distinctUntilChanged()
 
     /** 当前筛选允许的 track_key（各维度的交集）；null 表示不筛选。分类结果变化（分析完成、手动修正）时自动更新。 */
@@ -39,6 +60,9 @@ class TagFilterRepository @Inject constructor(
         combine(sources) { lists ->
             lists.map { it.toHashSet() }.reduce { a, b -> a.apply { retainAll(b) } }
         }
+    }.distinctUntilChanged().flowOn(Dispatchers.Default).let { flow ->
+        if (scope != null) flow.shareIn(scope, SharingStarted.WhileSubscribed(stopTimeoutMillis = 0, replayExpirationMillis = 0), replay = 1)
+        else flow
     }
 
     suspend fun set(filter: TagFilter) = settings.setTagFilter(filter)

@@ -7,14 +7,20 @@ import com.tinyfish.jeekmusic.data.db.PinnedTabEntity
 import com.tinyfish.jeekmusic.data.db.TabDao
 import com.tinyfish.jeekmusic.data.settings.SettingsRepository
 import com.tinyfish.jeekmusic.ui.navigation.Tab
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /** 标签栏（docs/design.md §5.1）。 */
+@OptIn(ExperimentalCoroutinesApi::class)
 @Singleton
 class TabRepository @Inject constructor(
     private val db: JeekDatabase,
@@ -22,13 +28,17 @@ class TabRepository @Inject constructor(
     private val artistDao: ArtistDao,
     private val settings: SettingsRepository,
 ) {
-    val tabs: Flow<List<Tab>> = combine(
-        tabDao.observeAll().onStart { ensureDefaults() },
-        artistDao.observeAll(),
-    ) { entities, artists ->
-        val names = artists.associate { it.nameKey to it.name }
-        entities.mapNotNull { it.toTab(names) }
-    }
+    val tabs: Flow<List<Tab>> = tabDao.observeAll().onStart { ensureDefaults() }.flatMapLatest { entities ->
+        val pinnedKeys = entities.mapNotNull { if (it.type == TYPE_ARTIST) it.ref else null }.distinct()
+        if (pinnedKeys.isEmpty()) {
+            flowOf(entities.mapNotNull { it.toTab(emptyMap()) })
+        } else {
+            artistDao.observeByNameKeys(pinnedKeys).map { artists ->
+                val names = artists.associate { it.nameKey to it.name }
+                entities.mapNotNull { it.toTab(names) }
+            }
+        }
+    }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     val pinnedArtistKeys: Flow<Set<String>> = tabDao.observeAll().map { tabs ->
         tabs.filter { it.type == TYPE_ARTIST }.map { it.ref }.toSet()

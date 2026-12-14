@@ -5,6 +5,7 @@ import com.tinyfish.jeekmusic.data.db.ArtistEntity
 import com.tinyfish.jeekmusic.data.db.SearchDao
 import com.tinyfish.jeekmusic.playback.PlayerConnection
 import com.tinyfish.jeekmusic.playback.PlayerUiState
+import com.tinyfish.jeekmusic.playback.SleepTimerState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.Flow
 import androidx.lifecycle.viewModelScope
@@ -68,27 +69,37 @@ class PlayerViewModel @Inject constructor(
         viewModelScope.launch { saveChosenLyrics(lyricsRepository, messages, track, lyrics) }
     }
 
-    /**
-     * 切歌时加载歌词（docs/design.md §8.1）；调整偏移后重新读取偏移。
-     * 没有歌词时由播放服务在后台获取（需求 LY-8），保存后（[LyricsRepository.changes]）重新读取。
-     */
-    val lyrics: StateFlow<LyricsState> = combine(
+    private data class LoadedTrackLyrics(val trackKey: String, val lyrics: Lyrics)
+
+    private val loadedLyrics: Flow<LoadedTrackLyrics?> = combine(
         player.state.map { it.nowPlaying?.trackId }.distinctUntilChanged(),
-        offsetChanged,
         lyricsRepository.changes,
-    ) { id, _, _ -> id }
+    ) { id, _ -> id }
         .transformLatest { id ->
             if (id == null || id < 0) {
-                emit(LyricsState.None)
+                emit(null)
                 return@transformLatest
             }
             val track = trackDao.byId(id)
             if (track == null) {
-                emit(LyricsState.None)
+                emit(null)
                 return@transformLatest
             }
-            val lyrics = lyricsRepository.load(track)
-            emit(if (lyrics == null) LyricsState.None else LyricsState.Loaded(lyrics, track.trackKey, lyricsRepository.offset(track.trackKey)))
+            val parsed = lyricsRepository.load(track)
+            emit(parsed?.let { LoadedTrackLyrics(track.trackKey, it) })
+        }
+
+    /**
+     * 切歌时加载歌词（docs/design.md §8.1）；调整偏移后只重读偏移值，不再重复读文件/解析 LRC。
+     * 没有歌词时由播放服务在后台获取（需求 LY-8），保存后（[LyricsRepository.changes]）重新读取。
+     */
+    val lyrics: StateFlow<LyricsState> = combine(loadedLyrics, offsetChanged) { loaded, _ -> loaded }
+        .transformLatest { loaded ->
+            if (loaded == null) {
+                emit(LyricsState.None)
+            } else {
+                emit(LyricsState.Loaded(loaded.lyrics, loaded.trackKey, lyricsRepository.offset(loaded.trackKey)))
+            }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LyricsState.Loading)
 
@@ -123,6 +134,13 @@ class PlayerViewModel @Inject constructor(
     }
 
     val state: StateFlow<PlayerUiState> = player.state
+
+    /** 窄切片状态流：供主界面顶栏等局部订阅，切歌/播放进度/队列变化时不触发整页重组。 */
+    val shuffle: StateFlow<Boolean> = player.state.map { it.shuffle }.distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), player.state.value.shuffle)
+
+    val sleepTimer: StateFlow<SleepTimerState> = player.state.map { it.sleepTimer }.distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), player.state.value.sleepTimer)
 
     fun position(intervalMs: Long): Flow<Long> = player.position(intervalMs)
 

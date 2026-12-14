@@ -6,7 +6,6 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import com.tinyfish.jeekmusic.data.cover.CoverStore
-import com.tinyfish.jeekmusic.data.db.TrackDao
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -27,7 +26,6 @@ class ArtworkProvider : ContentProvider() {
     @EntryPoint
     @InstallIn(SingletonComponent::class)
     interface Dependencies {
-        fun trackDao(): TrackDao
         fun coverStore(): CoverStore
     }
 
@@ -42,8 +40,7 @@ class ArtworkProvider : ContentProvider() {
         val trackId = segments.getOrNull(1)?.toLongOrNull() ?: throw FileNotFoundException(uri.toString())
         val large = segments.getOrNull(2) == "large"
         val file = runBlocking {
-            val track = deps.trackDao().byId(trackId) ?: throw FileNotFoundException(uri.toString())
-            deps.coverStore().cachedFile(track, large)
+            deps.coverStore().cachedFileById(trackId, large)
         } ?: throw FileNotFoundException("no artwork for $uri")
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
     }

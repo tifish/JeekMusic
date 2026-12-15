@@ -12,6 +12,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 播放队列（需求 P-6、P-15，docs/design.md §7.6）。队列分两部分：
@@ -174,8 +175,13 @@ class QueueController(
                 if (context?.pending == true) {
                     val title = sourceTitle(source, value.title)
                     if (version != generation) return@collect
+                    // 在后台线程构造 MediaItem，避免切入上千首大文件夹时在主线程批量构造队列阻塞首帧渲染。
+                    val prebuilt = withContext(Dispatchers.Default) {
+                        tracks.map { MediaItemMapper.toMediaItem(it) }
+                    }
+                    if (version != generation) return@collect
                     val ended = player.playWhenReady && player.playbackState == Player.STATE_ENDED
-                    handoff(tracks, title)
+                    handoff(tracks, title, prebuilt)
                     val navigation = pendingNavigation
                     pendingNavigation = null
                     if (navigation != null) navigation()
@@ -189,13 +195,13 @@ class QueueController(
     }
 
     /** Cross-source changes start at the new list's beginning when current is absent. */
-    private fun handoff(tracks: List<TrackEntity>, title: String) {
+    private fun handoff(tracks: List<TrackEntity>, title: String, prebuilt: List<MediaItem>? = null) {
         val c = player.currentMediaItemIndex
         val current = player.currentMediaItem ?: return
         val plan = SourceHandoff.plan(tracks.map { it.id }, idOf(current), MediaItemMapper.isManual(current), player.shuffleModeEnabled)
         val manual = manualAfterCurrent()
-        val before = plan.before.map { MediaItemMapper.toMediaItem(tracks[it]) }
-        val after = plan.after.map { MediaItemMapper.toMediaItem(tracks[it]) }
+        val before = plan.before.map { prebuilt?.get(it) ?: MediaItemMapper.toMediaItem(tracks[it]) }
+        val after = plan.after.map { prebuilt?.get(it) ?: MediaItemMapper.toMediaItem(tracks[it]) }
         context = context?.copy(title = title, pending = false, anchorTrackId = if (plan.anchor) idOf(current) else null)
         player.replaceMediaItems(c + 1, player.mediaItemCount, manual + after)
         player.replaceMediaItems(0, c, before)

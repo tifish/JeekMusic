@@ -73,6 +73,7 @@ class SyncService @Inject constructor(
         private set
     private val journal = AtomicFile(File(context.filesDir, "sync-state.json"))
     private var metadata = JSONObject()
+    private var lastSavedJournal: String? = null
     private var loaded = false
     private var previous = metadata.optJSONObject("state")?.let(SyncFormat::stateFromJson) ?: SyncState()
     private var ids = metadata.optJSONObject("playlist_ids") ?: JSONObject()
@@ -124,17 +125,22 @@ class SyncService @Inject constructor(
         val stored = db.syncJournalDao().read()
         if(!adapterSettings.contains("legacy_directory")) adapterSettings.edit().putBoolean("legacy_directory",stored!=null || journal.baseFile.exists()).apply()
         metadata = stored?.let(::JSONObject) ?: runCatching { JSONObject(journal.readFully().toString(Charsets.UTF_8)) }.getOrDefault(JSONObject())
+        lastSavedJournal = stored
         previous = metadata.optJSONObject("state")?.let(SyncFormat::stateFromJson) ?: SyncState()
         ids = metadata.optJSONObject("playlist_ids") ?: JSONObject()
         refs = metadata.optJSONObject("references") ?: JSONObject()
         history = metadata.optJSONArray("history") ?: JSONArray()
         device = device.copy(id = metadata.optString("id").ifEmpty { device.id }, name = metadata.optString("name").ifEmpty { Build.MODEL })
         val legacy = settings.legacyArtistCovers()
-        db.withTransaction {
-            meshReplica.ensureInitialized(device.id)
-            syncRows.pruneRetiredCaches()
-            meshReplica.prepareCacheStorage()
-            coverChoices.migrate(legacy)
+        // 常规冷启动表已就绪且无待清理旧缓存时，跳过空写事务，避免阻塞首屏与首次切页的 SQLite 读/触发器同步。
+        val needsInit = !meshReplica.active || syncRows.hasRetiredCaches() || meshReplica.needsCachePreparation() || legacy.isNotEmpty()
+        if (needsInit) {
+            db.withTransaction {
+                meshReplica.ensureInitialized(device.id)
+                syncRows.pruneRetiredCaches()
+                meshReplica.prepareCacheStorage()
+                coverChoices.migrate(legacy)
+            }
         }
         loaded = true
         groupActive = meshReplica.active
@@ -144,7 +150,10 @@ class SyncService @Inject constructor(
     private suspend fun saveJournal() {
         metadata.put("id", device.id).put("name", device.name).put("state", SyncFormat.stateToJson(previous))
             .put("playlist_ids", ids).put("references", refs).put("history", history)
-        db.syncJournalDao().write(SyncJournalEntity(content = metadata.toString()))
+        val encoded = metadata.toString()
+        if (encoded == lastSavedJournal) return
+        db.syncJournalDao().write(SyncJournalEntity(content = encoded))
+        lastSavedJournal = encoded
     }
 
     private suspend fun applyPendingRules() {
@@ -281,7 +290,8 @@ class SyncService @Inject constructor(
         }
     }
 
-    private suspend fun apply(result: MergeResult, match: (String) -> String?) {
+    private suspend fun apply(result: MergeResult, match: (String) -> String?): Boolean {
+        var modified = false
         val now = System.currentTimeMillis()
         for (old in result.replaced) history.put(JSONObject().put("at", now).put("from", old.deviceName)
             .put("playlist", SyncFormat.stateToJson(SyncState(playlists = mapOf(old.old.uid to old.old))).getJSONArray("playlists").getJSONObject(0)))
@@ -289,41 +299,67 @@ class SyncService @Inject constructor(
         val existing = db.playlistDao().all().associateBy { ids.optString(it.id.toString()) }
         for ((uid, p) in result.state.playlists) {
             val mine = existing[uid]
-            val id = mine?.id ?: db.playlistDao().insert(PlaylistEntity(name = p.name, createdAt = now, updatedAt = p.updatedAt)).also { ids.put(it.toString(), uid) }
+            val id = mine?.id ?: db.playlistDao().insert(PlaylistEntity(name = p.name, createdAt = now, updatedAt = p.updatedAt)).also {
+                ids.put(it.toString(), uid)
+                modified = true
+            }
             val keys = p.items.map { match(it) ?: "foreign:$it" }
             if (mine == null || mine.updatedAt != p.updatedAt || db.playlistDao().items(id).map { it.trackKey } != keys) {
                 db.playlistDao().rename(id, p.name, p.updatedAt)
                 db.playlistDao().clearItems(id)
                 db.playlistDao().insertItems(keys.mapIndexed { i, key -> PlaylistItemEntity(playlistId = id, position = i, trackKey = key) })
+                modified = true
             }
         }
-        for ((uid, at) in result.state.deletedPlaylists) existing[uid]?.takeIf { it.updatedAt <= at }?.let { db.playlistDao().delete(it.id) }
+        for ((uid, at) in result.state.deletedPlaylists) existing[uid]?.takeIf { it.updatedAt <= at }?.let {
+            db.playlistDao().delete(it.id)
+            modified = true
+        }
         result.state.nav?.let { n ->
             val current = db.tabDao().all()
             val normalized = SyncFormat.normalizeNavigation(n.value)
             if (current.map { NavRef(it.type, it.ref.takeIf(String::isNotEmpty)) } != normalized) {
                 current.map { it.type }.distinct().forEach { db.tabDao().deleteType(it) }
                 db.tabDao().insert(normalized.mapIndexed { i, v -> PinnedTabEntity(type = v.type, ref = v.ref.orEmpty(), position = i) })
+                modified = true
             }
         }
         val existingOverrides = db.tagDao().overrides().associateBy { it.trackKey to it.dimension }
         for ((ref, dims) in result.state.tagOverrides) for ((dim, stamp) in dims) {
             val key = match(ref) ?: "foreign:$ref"
             val old = existingOverrides[key to dim]
-            if (stamp.value == null) { if (old != null) db.tagDao().clearOverride(key, dim) }
-            else if (old?.value != stamp.value) db.tagDao().setOverride(TagOverrideEntity(key, dim, stamp.value))
-            if (key != "foreign:$ref" && existingOverrides.containsKey("foreign:$ref" to dim)) db.tagDao().clearOverride("foreign:$ref", dim)
+            if (stamp.value == null) {
+                if (old != null) { db.tagDao().clearOverride(key, dim); modified = true }
+            } else if (old?.value != stamp.value) {
+                db.tagDao().setOverride(TagOverrideEntity(key, dim, stamp.value))
+                modified = true
+            }
+            if (key != "foreign:$ref" && existingOverrides.containsKey("foreign:$ref" to dim)) {
+                db.tagDao().clearOverride("foreign:$ref", dim)
+                modified = true
+            }
         }
-        for (o in existingOverrides.values) if (o.trackKey.startsWith("foreign:") && match(o.trackKey.removePrefix("foreign:")) != null)
+        for (o in existingOverrides.values) if (o.trackKey.startsWith("foreign:") && match(o.trackKey.removePrefix("foreign:")) != null) {
             db.tagDao().clearOverride(o.trackKey, o.dimension)
+            modified = true
+        }
         val existingOffsets = db.lyricsDao().allOffsets().associateBy { it.trackKey }
         for ((ref, stamp) in result.state.lyricsOffsets) {
             val key = match(ref) ?: "foreign:$ref"
-            if (existingOffsets[key]?.offsetMs != stamp.value) db.lyricsDao().setOffset(LyricsOffsetEntity(key, stamp.value))
-            if (key != "foreign:$ref" && existingOffsets.containsKey("foreign:$ref")) db.lyricsDao().clearOffset("foreign:$ref")
+            if (existingOffsets[key]?.offsetMs != stamp.value) {
+                db.lyricsDao().setOffset(LyricsOffsetEntity(key, stamp.value))
+                modified = true
+            }
+            if (key != "foreign:$ref" && existingOffsets.containsKey("foreign:$ref")) {
+                db.lyricsDao().clearOffset("foreign:$ref")
+                modified = true
+            }
         }
-        for (o in existingOffsets.values) if (o.trackKey.startsWith("foreign:") && match(o.trackKey.removePrefix("foreign:")) != null)
+        for (o in existingOffsets.values) if (o.trackKey.startsWith("foreign:") && match(o.trackKey.removePrefix("foreign:")) != null) {
             db.lyricsDao().clearOffset(o.trackKey)
+            modified = true
+        }
+        return modified
     }
 
     private fun write(folder: LibraryFolderEntity, name: String, bytes: ByteArray): Boolean {
@@ -551,6 +587,32 @@ class SyncService @Inject constructor(
             }
             historicalMap = moves
         }
+        fun cachedFeatureSeed(row: TrackFeaturesEntity, track: TrackEntity): Pair<String, String> {
+            val startMs = track.startMs ?: 0L
+            val cached = featureSeedCache[row.trackKey]
+            if (cached != null && cached.row == row && cached.size == track.size && cached.durationMs == track.durationMs && cached.startMs == startMs) {
+                return cached.suffix to cached.canonicalPayload
+            }
+            val payload = JSONObject()
+                .put("analyzer_version", row.analyzerVersion)
+                .put("size", track.size)
+                .put("duration_ms", track.durationMs)
+                .put("start_ms", startMs)
+                .put("features", featureJson(row))
+            val nextSuffix = "${row.analyzerVersion}:${track.size}:${track.durationMs}:$startMs"
+            val nextCanonical = GroupUserData.canonical(payload)
+            featureSeedCache[row.trackKey] = FeatureSeedCache(row, track.size, track.durationMs, startMs, nextSuffix, nextCanonical)
+            return nextSuffix to nextCanonical
+        }
+        // 在开启 Room 写事务之前预热所有特征 JSON 规范化缓存，把最耗时的纯 CPU 序列化移出 SQLite 写锁区间。
+        if (captureLocal) {
+            for (row in db.tagDao().allFeatures()) {
+                if (!row.complete() || row.analyzerVersion != TagRepository.ANALYZER_VERSION) continue
+                val track = byKey[row.trackKey] ?: continue
+                if (row.signature != "${track.dateModified}:${track.size}") continue
+                cachedFeatureSeed(row, track)
+            }
+        }
         fun match(value: String) = index[value] ?: index[canonical(value)]
         suspend fun projection(): SyncState {
             val captured = capture(folders, ::canonical)
@@ -566,22 +628,7 @@ class SyncService @Inject constructor(
                 val track = byKey[row.trackKey] ?: continue
                 val expectedSig = "${track.dateModified}:${track.size}"
                 if (row.signature != expectedSig) continue
-                val startMs = track.startMs ?: 0L
-                val cached = featureSeedCache[row.trackKey]
-                val (suffix, canonicalPayload) = if (cached != null && cached.row == row && cached.size == track.size && cached.durationMs == track.durationMs && cached.startMs == startMs) {
-                    cached.suffix to cached.canonicalPayload
-                } else {
-                    val payload = JSONObject()
-                        .put("analyzer_version", row.analyzerVersion)
-                        .put("size", track.size)
-                        .put("duration_ms", track.durationMs)
-                        .put("start_ms", startMs)
-                        .put("features", featureJson(row))
-                    val nextSuffix = "${row.analyzerVersion}:${track.size}:${track.durationMs}:$startMs"
-                    val nextCanonical = GroupUserData.canonical(payload)
-                    featureSeedCache[row.trackKey] = FeatureSeedCache(row, track.size, track.durationMs, startMs, nextSuffix, nextCanonical)
-                    nextSuffix to nextCanonical
-                }
+                val (suffix, canonicalPayload) = cachedFeatureSeed(row, track)
                 result[GroupUserData.tupleKey("features", references.getValue(track.trackKey), suffix)] = GroupSeed(canonicalPayload, row.analyzedAt)
             }
             return result
@@ -595,7 +642,7 @@ class SyncService @Inject constructor(
                 if (captureLocal) {
                     previous = SyncMerge.normalizeReferences(previous, ::canonical)
                     if (groupLibrarySignatures != librarySignatures || pendingBinding != null) {
-                        apply(MergeResult(projection(), emptyList(), emptyList()), ::match); changed = true
+                        if (apply(MergeResult(projection(), emptyList(), emptyList()), ::match)) changed = true
                     }
                     if (historicalMap.isNotEmpty()) meshReplica.rebindReferences({ historicalMap[it] ?: it }, seeds())
                     val s = seeds(); capturedSeeds = s; meshReplica.capture(s)

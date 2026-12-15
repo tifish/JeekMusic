@@ -61,29 +61,159 @@ class SongSorter internal constructor(settings: Flow<Settings>, createSortKeys: 
     }
 
     /** 按文件名（中文按拼音），CUE 整轨里的各首按音轨号。 */
-    val byFileName: Comparator<TrackEntity> =
-        compareBy<TrackEntity, String>(NaturalOrderComparator) { key(it.fileName) }
-            .thenBy(NaturalOrderComparator) { it.fileName }
-            .thenBy { it.fileKey }.thenBy { it.cueTrackNo ?: 0 }.thenBy { it.id }
+    val byFileName: Comparator<TrackEntity> = Comparator { a, b -> compareByFileName(a, b, key(a.fileName), key(b.fileName)) }
 
     /** 按歌名（拼音），同名的按文件名。 */
-    val byTitle: Comparator<TrackEntity> = compareBy<TrackEntity, String>(NaturalOrderComparator) { key(it.title) }.then(byFileName)
+    val byTitle: Comparator<TrackEntity> = Comparator { a, b -> compareByTitle(a, b, key(a.title), key(b.title)) }
+
+    private fun compareByFileName(a: TrackEntity, b: TrackEntity, keyA: String, keyB: String): Int {
+        var cmp = NaturalOrderComparator.compare(keyA, keyB)
+        if (cmp != 0) return cmp
+        cmp = NaturalOrderComparator.compare(a.fileName, b.fileName)
+        if (cmp != 0) return cmp
+        cmp = a.fileKey.compareTo(b.fileKey)
+        if (cmp != 0) return cmp
+        cmp = (a.cueTrackNo ?: 0).compareTo(b.cueTrackNo ?: 0)
+        if (cmp != 0) return cmp
+        return a.id.compareTo(b.id)
+    }
+
+    private fun compareByTitle(a: TrackEntity, b: TrackEntity, keyA: String, keyB: String): Int {
+        val cmp = NaturalOrderComparator.compare(keyA, keyB)
+        return if (cmp != 0) cmp else compareByFileName(a, b, key(a.fileName), key(b.fileName))
+    }
 
     /** 按 [sort] 排序；[track] 为 null 的条目（播放列表里暂时不可用的歌）排在最后。 */
-    fun <T> sorted(items: List<T>, sort: SongSort, track: (T) -> TrackEntity?): List<T> {
-        val comparator = comparator(sort)
-        val (present, missing) = items.partition { track(it) != null }
-        return present.sortedWith(compareBy(comparator) { track(it)!! }) + missing
-    }
+    fun <T> sorted(items: List<T>, sort: SongSort, track: (T) -> TrackEntity?): List<T> =
+        sorted(items, SongOrder(sort, reversed = false), track)
 
     fun albumSorted(tracks: List<TrackEntity>, sort: SongSort?): List<TrackEntity> =
         if (sort == null) tracks.sortedWith(compareBy<TrackEntity> { it.discNo ?: 1 }
             .thenBy { it.trackNo ?: it.cueTrackNo ?: Int.MAX_VALUE }.then(byFileName))
         else sorted(tracks, sort) { it }
 
+    /**
+     * 对大列表预先一次性计算主排序键（O(N) 而非 O(N log N) 次查缓存），再按顺序/倒序排列；
+     * 无效时间与未知元数据在正序和倒序下都保持在末尾。
+     */
     fun <T> sorted(items: List<T>, order: SongOrder, track: (T) -> TrackEntity?): List<T> {
-        val (present, missing) = items.partition { track(it) != null }
-        return present.sortedWith(compareBy(comparator(order)) { track(it)!! }) + missing
+        if (items.size <= 1) return items.toList()
+        val present = ArrayList<T>(items.size)
+        val tracks = ArrayList<TrackEntity>(items.size)
+        var missing: MutableList<T>? = null
+        for (item in items) {
+            val t = track(item)
+            if (t != null) {
+                present.add(item)
+                tracks.add(t)
+            } else {
+                if (missing == null) missing = ArrayList()
+                missing.add(item)
+            }
+        }
+        val n = present.size
+        if (n <= 1) return if (missing == null) present else present + missing
+
+        val indices = Array(n) { it }
+        val sign = if (order.reversed) -1 else 1
+        when (order.sort) {
+            SongSort.FILE_NAME -> {
+                val keys = Array(n) { i -> key(tracks[i].fileName) }
+                indices.sortWith { i, j ->
+                    sign * compareByFileName(tracks[i], tracks[j], keys[i], keys[j])
+                }
+            }
+            SongSort.TITLE -> {
+                val keys = Array(n) { i -> key(tracks[i].title) }
+                indices.sortWith { i, j ->
+                    sign * compareByTitle(tracks[i], tracks[j], keys[i], keys[j])
+                }
+            }
+            SongSort.MODIFIED -> {
+                val valid = BooleanArray(n) { i -> FileModified.isValid(tracks[i].dateModified) }
+                val nanos = IntArray(n) { i ->
+                    if (valid[i]) tracks[i].modifiedNanos?.takeIf { it in 0..999_999_999 } ?: 0 else 0
+                }
+                indices.sortWith { i, j ->
+                    val vi = valid[i]
+                    val vj = valid[j]
+                    if (vi != vj) return@sortWith if (vi) -1 else 1
+                    val a = tracks[i]
+                    val b = tracks[j]
+                    var cmp = if (vi) b.dateModified.compareTo(a.dateModified) else 0
+                    if (cmp == 0 && vi) cmp = nanos[j].compareTo(nanos[i])
+                    if (cmp == 0) cmp = compareByFileName(a, b, key(a.fileName), key(b.fileName))
+                    sign * cmp
+                }
+            }
+            SongSort.ARTIST -> {
+                val blank = BooleanArray(n) { i -> tracks[i].artistDisplay.isBlank() }
+                val keys = Array(n) { i -> if (blank[i]) "" else key(tracks[i].artistDisplay) }
+                indices.sortWith { i, j ->
+                    if (blank[i] != blank[j]) return@sortWith if (blank[i]) 1 else -1
+                    val a = tracks[i]
+                    val b = tracks[j]
+                    var cmp = a.artistDisplay.isEmpty().compareTo(b.artistDisplay.isEmpty())
+                    if (cmp == 0) cmp = NaturalOrderComparator.compare(keys[i], keys[j])
+                    if (cmp == 0) cmp = compareByTitle(a, b, key(a.title), key(b.title))
+                    sign * cmp
+                }
+            }
+            SongSort.ALBUM -> {
+                val blank = BooleanArray(n) { i -> tracks[i].album.isNullOrBlank() }
+                val keys = Array(n) { i -> if (blank[i]) "" else key(tracks[i].album.orEmpty()) }
+                indices.sortWith { i, j ->
+                    if (blank[i] != blank[j]) return@sortWith if (blank[i]) 1 else -1
+                    val a = tracks[i]
+                    val b = tracks[j]
+                    var cmp = NaturalOrderComparator.compare(keys[i], keys[j])
+                    if (cmp == 0) cmp = compareByTitle(a, b, key(a.title), key(b.title))
+                    sign * cmp
+                }
+            }
+            SongSort.DURATION -> {
+                indices.sortWith { i, j ->
+                    val a = tracks[i]
+                    val b = tracks[j]
+                    val invalidA = a.durationMs <= 0
+                    val invalidB = b.durationMs <= 0
+                    if (invalidA != invalidB) return@sortWith if (invalidA) 1 else -1
+                    var cmp = a.durationMs.compareTo(b.durationMs)
+                    if (cmp == 0) cmp = compareByTitle(a, b, key(a.title), key(b.title))
+                    sign * cmp
+                }
+            }
+            SongSort.FORMAT -> {
+                val exts = Array(n) { i -> tracks[i].fileName.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT) }
+                indices.sortWith { i, j ->
+                    var cmp = NaturalOrderComparator.compare(exts[i], exts[j])
+                    if (cmp == 0) cmp = compareByTitle(tracks[i], tracks[j], key(tracks[i].title), key(tracks[j].title))
+                    sign * cmp
+                }
+            }
+        }
+
+        val out = ArrayList<T>(n + (missing?.size ?: 0))
+        for (idx in indices) out.add(present[idx])
+        if (missing != null) out.addAll(missing)
+        return out
+    }
+
+    /** 目录按文件名排序：CUE 虚拟歌曲排在普通歌曲后面，其余与 [sorted] 保持一致且同样 O(N) 预计算排序键。 */
+    fun sortedDirectory(tracks: List<TrackEntity>, order: SongOrder): List<TrackEntity> {
+        if (order.sort != SongSort.FILE_NAME) return sorted(tracks, order) { it }
+        val n = tracks.size
+        if (n <= 1) return tracks.toList()
+        val keys = Array(n) { i -> key(tracks[i].fileName) }
+        val indices = Array(n) { it }
+        val sign = if (order.reversed) -1 else 1
+        indices.sortWith { i, j ->
+            val a = tracks[i]
+            val b = tracks[j]
+            val cueCmp = (a.cueTrackNo != null).compareTo(b.cueTrackNo != null)
+            if (cueCmp != 0) cueCmp else sign * compareByFileName(a, b, keys[i], keys[j])
+        }
+        return ArrayList<TrackEntity>(n).apply { for (idx in indices) add(tracks[idx]) }
     }
 
     fun albumOrdered(tracks: List<TrackEntity>, order: SongOrder?): List<TrackEntity> =

@@ -61,7 +61,7 @@ class TagFilterRepository private constructor(
             lists.map { it.toHashSet() }.reduce { a, b -> a.apply { retainAll(b) } }
         }
     }.distinctUntilChanged().flowOn(Dispatchers.Default).let { flow ->
-        if (scope != null) flow.shareIn(scope, SharingStarted.WhileSubscribed(stopTimeoutMillis = 0, replayExpirationMillis = 0), replay = 1)
+        if (scope != null) flow.shareIn(scope, SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000, replayExpirationMillis = 5_000), replay = 1)
         else flow
     }
 

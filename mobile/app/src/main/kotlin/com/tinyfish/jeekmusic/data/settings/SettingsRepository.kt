@@ -245,7 +245,7 @@ class SettingsRepository private constructor(
         .map { it.toSettings() }
         .onEach { latest = it }
         .let { flow ->
-            if (scope != null) flow.shareIn(scope, SharingStarted.WhileSubscribed(stopTimeoutMillis = 0, replayExpirationMillis = 0), replay = 1)
+            if (scope != null) flow.shareIn(scope, SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000, replayExpirationMillis = 5_000), replay = 1)
             else flow
         }
 

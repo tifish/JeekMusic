@@ -515,6 +515,9 @@ interface TagDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveFeatures(features: TrackFeaturesEntity)
 
+    @Query("SELECT EXISTS(SELECT 1 FROM track_features WHERE analyzer_version < :version)")
+    suspend fun hasObsoleteFeatures(version: Int): Boolean
+
     @Query("DELETE FROM track_features WHERE analyzer_version < :version")
     suspend fun deleteObsoleteFeatures(version: Int): Int
 

@@ -296,6 +296,36 @@ class MeshReplicaTest {
         replica.capture(seeds)
         assertEquals(0, projectionReads)
         assertEquals(502L, replica.info().getLong("head"))
+        var writes = 0
+        val countingRows = object : GroupRows {
+            private val backing = MemoryRows()
+            override fun read(kind: String, key: String) = backing.read(kind, key)
+            override fun put(kind: String, key: String, value: String, cursor: Long) {
+                writes++
+                backing.put(kind, key, value, cursor)
+            }
+            override fun delete(kind: String, key: String) {
+                writes++
+                backing.delete(kind, key)
+            }
+            override fun page(kind: String, after: Long, through: Long, limit: Int) = backing.page(kind, after, through, limit)
+            override fun scan(kind: String, afterKey: String, limit: Int) = backing.scan(kind, afterKey, limit)
+            override fun count(kind: String) = backing.count(kind)
+        }
+        val steady = MeshReplica(countingRows) { 9000L }
+        assertTrue(steady.needsCachePreparation())
+        steady.ensureInitialized("phone-a", "inc-a")
+        steady.prepareCacheStorage()
+        assertFalse(steady.needsCachePreparation())
+        val featureKey = GroupUserData.tupleKey("features", "collection:c1/s.flac", "7:1:2:0")
+        val featureSeeds = mapOf(
+            featureKey to GroupSeed("""{"analyzer_version":7,"duration_ms":2,"features":{},"size":1,"start_ms":0}""", 10L),
+            "offset:collection:c1/s.flac" to GroupSeed("15", 10L),
+        )
+        steady.capture(featureSeeds)
+        writes = 0
+        steady.capture(featureSeeds)
+        assertEquals("No-op steady-state capture must perform zero writes", 0, writes)
     }
 
     @Test

@@ -31,7 +31,7 @@ class LanguageRepository private constructor(
         }
         tracks.size to results
     }.flowOn(Dispatchers.Default).let { flow ->
-        if (scope != null) flow.shareIn(scope, SharingStarted.WhileSubscribed(stopTimeoutMillis = 0, replayExpirationMillis = 0), replay = 1)
+        if (scope != null) flow.shareIn(scope, SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000, replayExpirationMillis = 5_000), replay = 1)
         else flow
     }
     val results = library.map { it.second }

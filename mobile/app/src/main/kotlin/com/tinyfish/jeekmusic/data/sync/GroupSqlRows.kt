@@ -41,6 +41,26 @@ internal class GroupSqlRows(private val database: JeekDatabase) : GroupRows {
         db.execSQL("DELETE FROM sync_group_row WHERE $where", args)
     }
 
+    /** 只读预检是否存在待清理的旧组或旧版本特征缓存，避免常规冷启动无故开启写事务。 */
+    internal fun hasRetiredCaches(): Boolean {
+        val metaRaw = read("meta", "mesh") ?: return false
+        val meta = JSONObject(metaRaw)
+        read("meta", "active")?.let { raw ->
+            val old = JSONObject(raw)
+            val id = old.optString("groupId")
+            if (id.isNotEmpty() && id != MeshReplica.MESH_GROUP_ID && old.optString("incarnation") == meta.getString("incarnation") &&
+                canRetireGroup(id)
+            ) return true
+        }
+        val kinds = "kind IN ('register:mesh','projection:mesh','apply:mesh')"
+        db.query("SELECT DISTINCT `key` FROM sync_group_row WHERE $kinds AND `key` GLOB 'features:*'").use { cursor ->
+            while (cursor.moveToNext()) {
+                if (GroupUserData.isObsoleteAnalysis(cursor.getString(0))) return true
+            }
+        }
+        return false
+    }
+
     /** Runs in the initialization transaction, after mesh migration and before the first exchange. */
     internal fun pruneRetiredCaches() {
         val meta = JSONObject(checkNotNull(read("meta", "mesh")))
@@ -95,11 +115,31 @@ internal class GroupSqlRows(private val database: JeekDatabase) : GroupRows {
         return true
     }
 
+    private fun utf8ByteLength(s: String): Int {
+        var count = 0
+        var i = 0
+        val len = s.length
+        while (i < len) {
+            val c = s[i].code
+            when {
+                c < 0x80 -> count += 1
+                c < 0x800 -> count += 2
+                c in 0xD800..0xDBFF && i + 1 < len && s[i + 1].code in 0xDC00..0xDFFF -> {
+                    count += 4
+                    i++
+                }
+                else -> count += 3
+            }
+            i++
+        }
+        return count
+    }
+
     private fun readPage(sql: String,args: Array<Any>,limit: Int): List<GroupRow> {
         if(limit !in 1..201)throw GroupSyncException("batch_limit")
         val result=mutableListOf<GroupRow>();var bytes=0
         db.query(sql,args+limit).use { cursor -> while(cursor.moveToNext()) {
-            val value=cursor.getString(1);val length=value.toByteArray(Charsets.UTF_8).size
+            val value=cursor.getString(1);val length=utf8ByteLength(value)
             if(result.isNotEmpty() && bytes+length>1_048_576)break
             result+=GroupRow(cursor.getString(0),value,cursor.getLong(2));bytes+=length
         } }

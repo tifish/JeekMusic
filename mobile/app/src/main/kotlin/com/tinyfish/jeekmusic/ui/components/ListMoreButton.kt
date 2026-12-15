@@ -47,11 +47,12 @@ class ListDownloadViewModel @Inject constructor(
     private val scheduler: ListDownloadScheduler,
     private val settings: SettingsRepository,
 ) : ViewModel() {
-    private val progress = DownloadKind.entries.associateWith { kind ->
+    // 按需创建 WorkManager 进度流，避免首次打开文件夹或固定艺术家时在主线程提前触发 WorkManager 初始化。
+    private val progress = java.util.EnumMap<DownloadKind, StateFlow<FetchProgress?>>(DownloadKind::class.java)
+
+    fun progress(kind: DownloadKind): StateFlow<FetchProgress?> = progress.getOrPut(kind) {
         scheduler.progress(kind).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
     }
-
-    fun progress(kind: DownloadKind): StateFlow<FetchProgress?> = progress.getValue(kind)
 
     suspend fun enabled(kind: DownloadKind): Boolean = settings.current().let {
         if (kind == DownloadKind.COVERS) it.onlineCovers else it.onlineLyrics

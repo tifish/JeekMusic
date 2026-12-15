@@ -348,11 +348,11 @@ class ArtistDetailViewModel @AssistedInject constructor(
     }
 
     val artist: StateFlow<ArtistEntity?> = library.artist(nameKey)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), library.cachedArtist(nameKey))
 
     /** 直接显示全部歌曲，不按专辑分组（需求 A-6）。 */
     val tracks: StateFlow<List<TrackEntity>?> = library.artistTracks(nameKey)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), library.cachedArtistTracks(nameKey))
 
     val currentTrackId: StateFlow<Long?> = player.state.map { it.nowPlaying?.trackId }.distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)

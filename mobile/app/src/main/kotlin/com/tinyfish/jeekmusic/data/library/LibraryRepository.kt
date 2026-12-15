@@ -79,7 +79,15 @@ class LibraryRepository @Inject constructor(
         val order: SongOrder,
     )
 
+    private data class ArtistTracksCacheKey(
+        val nameKey: String,
+        val filter: TagFilter,
+        val order: SongOrder,
+    )
+
     private val directoryCache = LruCache<DirectoryCacheKey, DirectoryContent>(32)
+    private val artistTracksCache = LruCache<ArtistTracksCacheKey, List<TrackEntity>>(32)
+    private val artistCache = LruCache<String, ArtistEntity>(64)
     private val dbGeneration = AtomicLong(0L)
     private val cacheReady = AtomicBoolean(false)
 
@@ -87,10 +95,16 @@ class LibraryRepository @Inject constructor(
         // 异步注册表失效监听，避免构造阶段在主线程等待数据库打开锁；就绪前不写缓存，保证绝无陈旧数据。
         appScope.launch(Dispatchers.IO) {
             db.invalidationTracker.addObserver(
-                object : InvalidationTracker.Observer(arrayOf("track", "track_tag", "track_language", "library_folder")) {
+                object : InvalidationTracker.Observer(
+                    arrayOf("track", "track_tag", "track_language", "library_folder", "artist", "track_artist"),
+                ) {
                     override fun onInvalidated(tables: Set<String>) {
                         dbGeneration.incrementAndGet()
                         directoryCache.evictAll()
+                        artistTracksCache.evictAll()
+                        if ("artist" in tables || "track_artist" in tables || "track" in tables) {
+                            artistCache.evictAll()
+                        }
                     }
                 },
             )
@@ -222,17 +236,16 @@ class LibraryRepository @Inject constructor(
 
     /** 仅当前目录直属歌曲（不含子目录统计），供播放队列跟随当前目录使用。 */
     fun directoryTracks(folderId: Long, path: String): Flow<List<TrackEntity>> =
-        combine(trackDao.observeInDirectory(folderId, path), tagFilter.allowedKeys, sorter.order) { direct, allowed, sort ->
+        combine(trackDao.observeInDirectory(folderId, path), tagFilter.allowedKeys, tagFilter.filter, sorter.order) { direct, allowed, filter, sort ->
+            if (cacheReady.get()) {
+                directoryCache.get(DirectoryCacheKey(folderId, path, filter, sort))?.let { return@combine it.tracks }
+            }
             sortDirectoryTracks(direct.filterByTags(allowed) { it.trackKey }, sort)
         }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     private fun sortDirectoryTracks(tracks: List<TrackEntity>, sort: SongOrder): List<TrackEntity> =
         // 按文件名时 CUE 虚拟歌曲排在同目录普通歌曲的后面，按音轨号排序
-        if (sort.sort == SongSort.FILE_NAME) {
-            tracks.sortedWith(compareBy<TrackEntity> { it.cueTrackNo != null }.then(sorter.comparator(sort)))
-        } else {
-            sorter.sorted(tracks, sort) { it }
-        }
+        sorter.sortedDirectory(tracks, sort)
 
     /** 文件夹及其子文件夹中的全部歌曲（"播放全部（含子文件夹）"）；按文件名时先按所在目录、再按文件名。 */
     suspend fun tracksUnder(folderId: Long, path: String): List<TrackEntity> {
@@ -253,13 +266,34 @@ class LibraryRepository @Inject constructor(
         }
     }
 
-    fun artist(nameKey: String): Flow<ArtistEntity?> = artistDao.observeByNameKey(nameKey)
+    /** 命中最近打开过的艺术家元数据时，供界面首帧直接展示。 */
+    fun cachedArtist(nameKey: String): ArtistEntity? = if (cacheReady.get()) artistCache.get(nameKey) else null
+
+    /** 命中最近打开过的同艺术家且筛选/排序/曲库均未变化时，供界面首帧直接展示，避免切标签白屏。 */
+    fun cachedArtistTracks(nameKey: String): List<TrackEntity>? {
+        if (!cacheReady.get()) return null
+        val current = settings.latest ?: return null
+        val key = ArtistTracksCacheKey(nameKey, current.tagFilter, SongOrder(current.songSort, current.sortReversed))
+        return artistTracksCache.get(key)
+    }
+
+    fun artist(nameKey: String): Flow<ArtistEntity?> = artistDao.observeByNameKey(nameKey).map { entity ->
+        if (cacheReady.get()) {
+            if (entity != null) artistCache.put(nameKey, entity) else artistCache.remove(nameKey)
+        }
+        entity
+    }.distinctUntilChanged()
 
     /** 艺术家的全部歌曲，不分组，默认修改时间倒序（需求 A-6、U-8）。 */
     fun artistTracks(nameKey: String): Flow<List<TrackEntity>> =
-        combine(trackDao.observeByArtist(nameKey), tagFilter.allowedKeys, sorter.order) { tracks, allowed, sort ->
-            sorter.sorted(tracks.filterByTags(allowed) { it.trackKey }, sort) { it }
-        }.flowOn(Dispatchers.Default)
+        combine(trackDao.observeByArtist(nameKey), tagFilter.allowedKeys, tagFilter.filter, sorter.order) { tracks, allowed, filter, sort ->
+            val gen = dbGeneration.get()
+            val sorted = sorter.sorted(tracks.filterByTags(allowed) { it.trackKey }, sort) { it }
+            if (cacheReady.get() && dbGeneration.get() == gen) {
+                artistTracksCache.put(ArtistTracksCacheKey(nameKey, filter, sort), sorted)
+            }
+            sorted
+        }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     /** 专辑没有显式排序偏好时按碟号、音轨号，CUE 同源分轨按曲序。 */
     fun albumTracks(albumKey: String): Flow<List<TrackEntity>> =

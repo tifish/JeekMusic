@@ -49,6 +49,7 @@ import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.guava.await
 import javax.inject.Inject
 
@@ -216,7 +217,9 @@ class PlaybackService : MediaLibraryService() {
     private suspend fun restoreQueue(player: Player) {
         val restored = persistence.restore() ?: return
         if (queueTouched || player.mediaItemCount > 0) return
-        player.setMediaItems(restored.mediaItems(), restored.index, restored.positionMs)
+        val items = withContext(Dispatchers.Default) { restored.mediaItems() }
+        if (queueTouched || player.mediaItemCount > 0) return
+        player.setMediaItems(items, restored.index, restored.positionMs)
         queue.restoreShuffle(restored.shuffle)
         player.repeatMode = restored.repeatMode
         queue.restoreContext(restored.context)

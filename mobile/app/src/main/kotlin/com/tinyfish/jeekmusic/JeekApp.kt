@@ -2,6 +2,7 @@ package com.tinyfish.jeekmusic
 
 import android.app.Application
 import android.util.Log
+import androidx.room.InvalidationTracker
 import androidx.work.Configuration
 import com.tinyfish.jeekmusic.data.db.JeekDatabase
 import com.tinyfish.jeekmusic.data.filter.SongSorter
@@ -32,7 +33,15 @@ class JeekApp : Application(), Configuration.Provider {
         snapshot.preload()
         Thread({
             runCatching {
-                database.get().openHelper.writableDatabase
+                val db = database.get()
+                db.openHelper.writableDatabase
+                // 预同步核心表 Room 触发器：避免首次切换到文件夹/固定艺术家时，
+                // 新订阅的 Room Flow 在 syncTriggers() 里被后台同步写事务卡住。
+                db.invalidationTracker.addObserver(
+                    object : InvalidationTracker.Observer(CORE_OBSERVED_TABLES) {
+                        override fun onInvalidated(tables: Set<String>) = Unit
+                    },
+                )
                 songSorter.get().warmup()
                 lanSync.get().startRecovery()
                 lanSync.get().initializeAutomation()
@@ -42,4 +51,19 @@ class JeekApp : Application(), Configuration.Provider {
 
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder().setMinimumLoggingLevel(Log.INFO).build()
+
+    private companion object {
+        val CORE_OBSERVED_TABLES = arrayOf(
+            "library_folder",
+            "track",
+            "artist",
+            "track_artist",
+            "pinned_tab",
+            "playlist",
+            "playlist_item",
+            "track_tag",
+            "track_language",
+            "sync_group_row",
+        )
+    }
 }

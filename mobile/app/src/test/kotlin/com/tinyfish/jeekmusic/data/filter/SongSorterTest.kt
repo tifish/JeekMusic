@@ -97,4 +97,35 @@ class SongSorterTest {
         assertFalse(SortKeys.isPureAscii("周杰伦"))
         assertFalse(SortKeys.isPureAscii("Café"))
     }
+
+    @Test fun precomputedSortAndSortedDirectoryMatchComparatorAcrossAllModes() {
+        val icu = com.ibm.icu.text.Transliterator.getInstance("Han-Latin; Latin-ASCII")
+        val realSorter = SongSorter(preferences) { SortKeys.cached { if (SortKeys.isPureAscii(it)) it else icu.transliterate(it) } }
+        val tracks = listOf(
+            song(1, "周深 - 大鱼.flac", date).copy(title = "大鱼", artistDisplay = "周深", album = "大鱼海棠", durationMs = 310_000, modifiedNanos = 500),
+            song(2, "周深 - 达拉崩吧.mp3", date).copy(title = "达拉崩吧", artistDisplay = "周深", album = null, durationMs = 280_000, modifiedNanos = 500),
+            song(3, "A-Lin - 给我一个理由忘记.flac", date + 10).copy(title = "给我一个理由忘记", artistDisplay = "A-Lin", album = "寂寞不痛", durationMs = 290_000),
+            song(4, "02. Track.wav", 0).copy(title = "Track 2", artistDisplay = "", album = "", durationMs = 0),
+            song(5, "10. Track.mp3", date).copy(title = "Track 10", artistDisplay = "   ", album = "   ", durationMs = -1),
+            song(6, "album.flac", date, cue = 2).copy(title = "第2轨", artistDisplay = "周杰伦", album = "叶惠美", durationMs = 200_000),
+            song(7, "album.flac", date, cue = 1).copy(title = "第1轨", artistDisplay = "周杰伦", album = "叶惠美", durationMs = 210_000),
+            song(8, "2.mp3", date - 5).copy(title = "2", artistDisplay = "周深", album = "单曲", durationMs = 180_000, modifiedNanos = 999),
+            song(9, "02.mp3", date - 5).copy(title = "02", artistDisplay = "周深", album = "单曲", durationMs = 180_000, modifiedNanos = 100),
+        )
+        for (mode in SongSort.entries) {
+            for (reversed in listOf(false, true)) {
+                val order = SongOrder(mode, reversed)
+                val expectedIds = tracks.sortedWith(realSorter.comparator(order)).map { it.id }
+                val actualIds = realSorter.sorted(tracks, order) { it }.map { it.id }
+                assertEquals("Mismatch for $order", expectedIds, actualIds)
+
+                val expectedDirIds = if (mode == SongSort.FILE_NAME) {
+                    tracks.sortedWith(compareBy<TrackEntity> { it.cueTrackNo != null }.then(realSorter.comparator(order))).map { it.id }
+                } else {
+                    expectedIds
+                }
+                assertEquals("Directory mismatch for $order", expectedDirIds, realSorter.sortedDirectory(tracks, order).map { it.id })
+            }
+        }
+    }
 }

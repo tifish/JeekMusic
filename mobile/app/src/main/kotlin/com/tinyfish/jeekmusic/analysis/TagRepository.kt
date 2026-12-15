@@ -15,6 +15,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
 import javax.inject.Singleton
+import com.tinyfish.jeekmusic.data.preference.answerRevision
 import com.tinyfish.jeekmusic.data.preference.personalResults
 
 /**
@@ -44,7 +45,17 @@ class TagRepository @Inject constructor(
 
     fun pendingCount(): Flow<Int> = dao.observePendingCount(ANALYZER_VERSION)
 
-    suspend fun recomputeAll() = mutex.withLock { db.withTransaction { recomputeCore() } }
+    suspend fun recomputeAll() = mutex.withLock {
+        val fingerprint = desktopHeadsFingerprint()
+        db.withTransaction { recomputeCore() }
+        if (fingerprint != null) feedback.store.setLocal(KEY_APPLIED_DESKTOP_HEADS, fingerprint)
+    }
+
+    private fun desktopHeadsFingerprint(): String? {
+        val raw = feedback.store.local("desktop-heads") ?: return null
+        val revisions = TagDimension.entries.joinToString("|") { "${it.name}:${feedback.answerRevision(it.name)}" }
+        return "${feedback.store.generation}:$revisions:$raw"
+    }
 
     private suspend fun recomputeCore() {
         val sensitivity = Sensitivity.NORMAL
@@ -80,13 +91,11 @@ class TagRepository @Inject constructor(
             val dimension = TagDimension.entries.firstOrNull { it.name == o.dimension } ?: return@mapNotNull null
             overrideTag(dimension, o.value)?.let { TrackTagEntity(o.trackKey, o.dimension, it.name, SOURCE_MANUAL) }
         }
-        db.withTransaction {
-            dao.clearTags()
-            val covered = (combined + manual).filter { it.dimension == TagDimension.GENRE.name }.mapTo(HashSet()) { it.trackKey }
-            val titleOnly = classicalTitles.filter { it !in covered && TagDimension.GENRE.name !in overrides[it].orEmpty() }
-                .map { TrackTagEntity(it, TagDimension.GENRE.name, Tag.CLASSICAL.name, SOURCE_AUTO) }
-            dao.insertTags(combined + manual + titleOnly)
-        }
+        dao.clearTags()
+        val covered = (combined + manual).filter { it.dimension == TagDimension.GENRE.name }.mapTo(HashSet()) { it.trackKey }
+        val titleOnly = classicalTitles.filter { it !in covered && TagDimension.GENRE.name !in overrides[it].orEmpty() }
+            .map { TrackTagEntity(it, TagDimension.GENRE.name, Tag.CLASSICAL.name, SOURCE_AUTO) }
+        dao.insertTags(combined + manual + titleOnly)
     }
 
     /** 仅重算受影响曲目的 track_tag，避免单曲/批量手动修正时清空并重算整库标签。 */
@@ -144,10 +153,15 @@ class TagRepository @Inject constructor(
     suspend fun recomputeIfRulesChanged() {
         val saved = settings.current().tagRulesVersion
         mutex.withLock {
+            val hasObsolete = dao.hasObsoleteFeatures(ANALYZER_VERSION)
+            val fingerprint = desktopHeadsFingerprint()
+            val headsChanged = fingerprint != null && fingerprint != feedback.store.local(KEY_APPLIED_DESKTOP_HEADS)
+            if (!hasObsolete && saved >= RULES_VERSION && !headsChanged) return@withLock
             db.withTransaction {
-                val removed = dao.deleteObsoleteFeatures(ANALYZER_VERSION)
-                if (removed > 0 || saved < RULES_VERSION || feedback.store.local("desktop-heads") != null) recomputeCore()
+                val removed = if (hasObsolete) dao.deleteObsoleteFeatures(ANALYZER_VERSION) else 0
+                if (removed > 0 || saved < RULES_VERSION || headsChanged) recomputeCore()
             }
+            if (fingerprint != null) feedback.store.setLocal(KEY_APPLIED_DESKTOP_HEADS, fingerprint)
         }
         if (saved >= RULES_VERSION) return
         settings.setTagRulesVersion(RULES_VERSION)
@@ -279,5 +293,6 @@ class TagRepository @Inject constructor(
         private const val TAG = "TagRepository"
         const val SOURCE_MANUAL = "MANUAL"
         private const val SQL_CHUNK = 500
+        private const val KEY_APPLIED_DESKTOP_HEADS = "desktop-heads-applied"
     }
 }

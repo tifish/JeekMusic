@@ -39,21 +39,27 @@ class MeshReplica(
     private fun cacheSize(key: String, raw: String) =
         REGISTER_KIND.length.toLong() + key.toByteArray().size + raw.toByteArray().size
 
-    private fun digest(payload: String?): String? {
+    private fun digest(payload: String?, sha: MessageDigest = MessageDigest.getInstance("SHA-256")): String? {
         if (payload == null) return null
+        sha.reset()
         val hex = "0123456789abcdef"
         return buildString(64) {
-            for (byte in MessageDigest.getInstance("SHA-256").digest(payload.toByteArray())) {
+            for (byte in sha.digest(payload.toByteArray())) {
                 append(hex[(byte.toInt() ushr 4) and 15])
                 append(hex[byte.toInt() and 15])
             }
         }
     }
 
-    private fun project(key: String, payload: String?) {
-        val projection = if (GroupUserData.isRebuildable(key) || GroupUserData.isFolderCover(key)) JSONObject().put("sha256", digest(payload) ?: JSONObject.NULL)
+    private fun project(key: String, payload: String?, sha: MessageDigest = MessageDigest.getInstance("SHA-256")) {
+        val projection = if (GroupUserData.isRebuildable(key) || GroupUserData.isFolderCover(key)) JSONObject().put("sha256", digest(payload, sha) ?: JSONObject.NULL)
             else JSONObject().put("payload", payload ?: JSONObject.NULL)
         put(PROJECTION_KIND, key, projection)
+    }
+
+    fun needsCachePreparation(): Boolean {
+        val meta = read(META_KIND, META_KEY) ?: return true
+        return meta.isNull("cacheBytes") || meta.optLong("cacheBytes") > cacheLimit
     }
 
     // Only replaceable register rows count against the budget. Hashes and versions are sync metadata.
@@ -256,6 +262,7 @@ class MeshReplica(
     fun capture(current: Map<String, GroupSeed>) {
         val meta = meta()
         val allowCache = cacheWritesAllowed
+        val sha = MessageDigest.getInstance("SHA-256")
         val existing = HashMap<String, String>(current.size)
         val changed = sortedMapOf<String, GroupSeed>()
         var after = ""
@@ -279,7 +286,7 @@ class MeshReplica(
                 val hashed = projected.has("sha256")
                 val field = if (hashed) "sha256" else "payload"
                 val previous = if (projected.isNull(field)) null else projected.getString(field)
-                if (previous == (if (hashed) digest(seed.payload) else seed.payload)) continue
+                if (previous == (if (hashed) digest(seed.payload, sha) else seed.payload)) continue
             }
             changed[key] = seed
         }
@@ -302,11 +309,13 @@ class MeshReplica(
             meta.put("nextOrigin", sequence)
             val won = upsertRegister(meta, mutation, enqueueApply = true)
             if (!won && rows.read(REGISTER_KIND, key) == null) continue
-            project(key, seed.payload)
+            project(key, seed.payload, sha)
             if (won || registerValue(key).payload == seed.payload) rows.delete(APPLY_KIND, key)
         }
-        meta.put("seeded", true)
-        save(meta)
+        if (changed.isNotEmpty() || !meta.optBoolean("seeded") || meta.optLong("cacheBytes") > cacheLimit) {
+            meta.put("seeded", true)
+            save(meta)
+        }
     }
 
     fun rebindReferences(referenceMap: (String) -> String, actual: Map<String, GroupSeed>) {

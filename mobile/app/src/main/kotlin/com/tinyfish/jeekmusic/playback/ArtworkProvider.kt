@@ -5,12 +5,12 @@ import android.content.ContentValues
 import android.database.Cursor
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.util.Log
 import com.tinyfish.jeekmusic.data.cover.CoverStore
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
-import kotlinx.coroutines.runBlocking
 import java.io.FileNotFoundException
 
 /**
@@ -39,8 +39,13 @@ class ArtworkProvider : ContentProvider() {
         val segments = uri.pathSegments
         val trackId = segments.getOrNull(1)?.toLongOrNull() ?: throw FileNotFoundException(uri.toString())
         val large = segments.getOrNull(2) == "large"
-        val file = runBlocking {
-            deps.coverStore().cachedFileById(trackId, large)
+        val file = try {
+            deps.coverStore().cachedFileByIdBlocking(trackId, large)
+        } catch (e: FileNotFoundException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.w(TAG, "Failed to resolve artwork for $uri", e)
+            throw FileNotFoundException("artwork error for $uri: ${e.message}")
         } ?: throw FileNotFoundException("no artwork for $uri")
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
     }
@@ -50,4 +55,8 @@ class ArtworkProvider : ContentProvider() {
     override fun insert(uri: Uri, values: ContentValues?): Uri? = null
     override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
     override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
+
+    private companion object {
+        const val TAG = "ArtworkProvider"
+    }
 }

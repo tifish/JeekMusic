@@ -4,6 +4,7 @@ import android.os.Process
 import android.util.Log
 import androidx.room.withTransaction
 import com.tinyfish.jeekmusic.analysis.AnalysisScheduler
+import com.tinyfish.jeekmusic.data.cover.CoverStore
 import com.tinyfish.jeekmusic.data.online.OnlineFetchScheduler
 import com.tinyfish.jeekmusic.data.db.ArtistDao
 import com.tinyfish.jeekmusic.data.db.ArtistEntity
@@ -55,6 +56,7 @@ class LibraryScanner @Inject constructor(
     private val cueResolver: CueResolver,
     private val analysisScheduler: dagger.Lazy<AnalysisScheduler>,
     private val onlineFetch: dagger.Lazy<OnlineFetchScheduler>,
+    private val coverStore: dagger.Lazy<CoverStore>,
     private val settings: SettingsRepository,
     private val lan: com.tinyfish.jeekmusic.data.sync.LanSyncStore,
     @param:ApplicationScope private val scope: CoroutineScope,
@@ -187,6 +189,8 @@ class LibraryScanner @Inject constructor(
 
         try {
             // 5-7. 分批解析和写入；整轨文件可能展开成多条 CUE 虚拟歌曲
+            val updatedTracks = ArrayList<com.tinyfish.jeekmusic.data.db.TrackEntity>()
+            val addedTracks = ArrayList<com.tinyfish.jeekmusic.data.db.TrackEntity>()
             for (chunk in toParse.chunked(BATCH_SIZE)) {
                 val built = coroutineScope {
                     chunk.map { (audio, folder) ->
@@ -215,11 +219,14 @@ class LibraryScanner @Inject constructor(
                 }
                 db.withTransaction {
                     val (updates, inserts) = built.partition { it.entity.id != 0L }
-                    trackDao.update(updates.map { it.entity })
+                    val updatedEntities = updates.map { it.entity }
+                    trackDao.update(updatedEntities)
                     val insertedIds = trackDao.insert(inserts.map { it.entity })
                     val withIds = updates.map { it.entity.id to it.artists } +
                         inserts.mapIndexed { i, b -> insertedIds[i] to b.artists }
                     writeArtistLinks(withIds)
+                    updatedTracks += updatedEntities
+                    inserts.forEachIndexed { i, b -> addedTracks += b.entity.copy(id = insertedIds[i]) }
                     added += inserts.size
                     updated += updates.size
                 }
@@ -241,6 +248,7 @@ class LibraryScanner @Inject constructor(
 
             val result = ScanResult(added, updated, removedIds.size, unsupported, System.currentTimeMillis() - start)
             if (added + updated > 0) {
+                coverStore.get().invalidateTracks(updatedTracks, addedTracks)
                 analysisScheduler.get().schedule()
                 onlineFetch.get().scheduleAuto()
             }

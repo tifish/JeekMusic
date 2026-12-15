@@ -19,6 +19,18 @@ class DocumentTree @Inject constructor(
 ) {
     data class Child(val documentId: String, val name: String, val isDirectory: Boolean)
 
+    internal sealed interface ListResult {
+        data class Ok(val children: List<Child>) : ListResult
+        data object NotFound : ListResult
+        data object Failed : ListResult
+    }
+
+    internal sealed interface ReadResult {
+        data class Ok(val bytes: ByteArray) : ReadResult
+        data object NotFound : ReadResult
+        data object Failed : ReadResult
+    }
+
     internal val resolver get() = context.contentResolver
 
     internal fun changed(documentId: String) {
@@ -27,10 +39,16 @@ class DocumentTree @Inject constructor(
         fileIndex.changed(volume,path.relativePath.trimEnd('/'),android.os.FileObserver.CLOSE_WRITE)
     }
 
-    fun list(folder: LibraryFolderEntity, relativePath: String): List<Child> = runCatching {
+    fun list(folder: LibraryFolderEntity, relativePath: String): List<Child> =
+        when (val result = listDetailed(folder, relativePath)) {
+            is ListResult.Ok -> result.children
+            ListResult.NotFound, ListResult.Failed -> emptyList()
+        }
+
+    internal fun listDetailed(folder: LibraryFolderEntity, relativePath: String): ListResult = try {
         val treeUri = Uri.parse(folder.treeUri)
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, directoryDocumentId(folder, relativePath))
-        context.contentResolver.query(
+        val cursor = context.contentResolver.query(
             children,
             arrayOf(
                 DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -38,18 +56,55 @@ class DocumentTree @Inject constructor(
                 DocumentsContract.Document.COLUMN_MIME_TYPE,
             ),
             null, null, null,
-        )?.use { c ->
-            buildList {
-                while (c.moveToNext()) {
-                    add(Child(c.getString(0), c.getString(1), c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR))
-                }
+        )
+        if (cursor == null) {
+            ListResult.Failed
+        } else {
+            cursor.use { c ->
+                ListResult.Ok(
+                    buildList {
+                        while (c.moveToNext()) {
+                            add(Child(c.getString(0), c.getString(1), c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR))
+                        }
+                    },
+                )
             }
-        }.orEmpty()
-    }.getOrDefault(emptyList())
+        }
+    } catch (e: java.io.FileNotFoundException) {
+        ListResult.NotFound
+    } catch (e: IllegalArgumentException) {
+        if (isMissingFileError(e)) ListResult.NotFound else ListResult.Failed
+    } catch (_: Throwable) {
+        ListResult.Failed
+    }
 
-    fun read(folder: LibraryFolderEntity, documentId: String): ByteArray? = runCatching {
-        context.contentResolver.openInputStream(documentUri(folder, documentId))?.use { it.readBytes() }
-    }.getOrNull()
+    fun read(folder: LibraryFolderEntity, documentId: String): ByteArray? =
+        when (val result = readDetailed(folder, documentId)) {
+            is ReadResult.Ok -> result.bytes
+            ReadResult.NotFound, ReadResult.Failed -> null
+        }
+
+    internal fun readDetailed(folder: LibraryFolderEntity, documentId: String): ReadResult = try {
+        val stream = context.contentResolver.openInputStream(documentUri(folder, documentId))
+        if (stream == null) ReadResult.Failed else ReadResult.Ok(stream.use { it.readBytes() })
+    } catch (e: java.io.FileNotFoundException) {
+        ReadResult.NotFound
+    } catch (e: IllegalArgumentException) {
+        if (isMissingFileError(e)) ReadResult.NotFound else ReadResult.Failed
+    } catch (_: Throwable) {
+        ReadResult.Failed
+    }
+
+    private fun isMissingFileError(error: Throwable): Boolean {
+        var cur: Throwable? = error
+        while (cur != null) {
+            if (cur is java.io.FileNotFoundException) return true
+            val msg = cur.message
+            if (msg != null && (msg.contains("Missing file") || msg.contains("FileNotFoundException"))) return true
+            cur = cur.cause
+        }
+        return false
+    }
 
     /** Bound allocation before reading a sync file from another device. */
     fun readLimited(folder: LibraryFolderEntity, documentId: String, maxBytes: Int): ByteArray? = runCatching {

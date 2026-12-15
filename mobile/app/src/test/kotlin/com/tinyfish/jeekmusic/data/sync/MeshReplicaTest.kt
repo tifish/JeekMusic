@@ -308,4 +308,91 @@ class MeshReplicaTest {
         assertFalse(SyncService.cacheTrackMatches(334_579_648L, 542_000L, 34_426L, isCue = true, 334_579_648L, 544_000L, 34_426L))
         assertFalse(SyncService.cacheTrackMatches(334_579_648L, 542_000L, 34_426L, isCue = true, 334_579_648L, 542_000L, 34_500L))
     }
+
+    @Test
+    fun materializeCacheBatchSeparatesMultiRegisterLanguageMutationsAndKeepsMatchingFeatures() {
+        val pc = MeshReplica(MemoryRows()) { 1000L }
+        val phone = MeshReplica(MemoryRows()) { 2000L }
+        pc.ensureInitialized("pc")
+        phone.ensureInitialized("phone")
+
+        val refAuto4 = "collection:c1/multi-auto.mp3"
+        val refBoth4 = "collection:c1/multi-both.mp3"
+        fun langPayload(source: String, lang: String, conf: Double?, size: Long, durationMs: Long): String =
+            GroupUserData.canonical(
+                JSONObject()
+                    .put("source", source)
+                    .put("state", "known")
+                    .put("languages", org.json.JSONArray().put(lang))
+                    .put("confidence", conf ?: JSONObject.NULL)
+                    .put("size", size)
+                    .put("duration_ms", durationMs)
+                    .put("start_ms", 0L),
+            )
+
+        fun featurePayload(size: Long, durationMs: Long, bpm: Double): String =
+            GroupUserData.canonical(
+                JSONObject()
+                    .put("analyzer_version", 7)
+                    .put("size", size)
+                    .put("duration_ms", durationMs)
+                    .put("start_ms", 0L)
+                    .put("features", JSONObject().put("bpm", bpm)),
+            )
+
+        // Four AUTO language registers for the same track (2 sizes x 2 cross-platform MP3 durations),
+        // plus 2 AUTO + 2 MANUAL registers for another track, and 2 feature registers (current + stale size).
+        pc.capture(
+            mapOf(
+                GroupUserData.tupleKey("language", refAuto4, "AUTO:6729935:167758:0") to GroupSeed(langPayload("AUTO", "zh", 0.98, 6729935L, 167758L), 100L),
+                GroupUserData.tupleKey("language", refAuto4, "AUTO:6729935:167784:0") to GroupSeed(langPayload("AUTO", "zh", 0.95, 6729935L, 167784L), 101L),
+                GroupUserData.tupleKey("language", refAuto4, "AUTO:6730026:167758:0") to GroupSeed(langPayload("AUTO", "en", 0.90, 6730026L, 167758L), 102L),
+                GroupUserData.tupleKey("language", refAuto4, "AUTO:6730026:167784:0") to GroupSeed(langPayload("AUTO", "en", 0.89, 6730026L, 167784L), 103L),
+                GroupUserData.tupleKey("language", refBoth4, "AUTO:8048326:193968:0") to GroupSeed(langPayload("AUTO", "zh", 0.96, 8048326L, 193968L), 104L),
+                GroupUserData.tupleKey("language", refBoth4, "AUTO:8048326:193992:0") to GroupSeed(langPayload("AUTO", "zh", 0.94, 8048326L, 193992L), 105L),
+                GroupUserData.tupleKey("language", refBoth4, "MANUAL:8048326:193968:0") to GroupSeed(langPayload("MANUAL", "zh", null, 8048326L, 193968L), 106L),
+                GroupUserData.tupleKey("language", refBoth4, "MANUAL:8048326:193992:0") to GroupSeed(langPayload("MANUAL", "zh", null, 8048326L, 193992L), 107L),
+                GroupUserData.tupleKey("features", refAuto4, "7:6729935:167784:0") to GroupSeed(featurePayload(6729935L, 167784L, 128.0), 108L),
+                GroupUserData.tupleKey("features", refAuto4, "7:6730026:167758:0") to GroupSeed(featurePayload(6730026L, 167758L, 90.0), 109L),
+            ),
+        )
+        phone.capture(emptyMap())
+        syncPair(phone, pc)
+        val pending = phone.pendingApply()
+        assertEquals(10, pending.size)
+
+        // Confirm the legacy merged materialization would violate single-envelope LanguageExchange bounds (>2 rows).
+        val merged = GroupUserData.materialize(pending, 5000L).getJSONObject("vocal_languages")
+        val legacyError = assertThrows(IllegalArgumentException::class.java) {
+            LanguageExchange.parseRows(merged.getJSONObject("items").getJSONArray(refAuto4))
+        }
+        assertEquals("Invalid vocal-language records", legacyError.message)
+
+        // Confirm single-envelope duplicate source validation still rejects malformed single envelopes.
+        val dupRows = org.json.JSONArray()
+            .put(JSONObject(langPayload("AUTO", "zh", 0.9, 6729935L, 167758L)).put("updated_at", 5000L))
+            .put(JSONObject(langPayload("AUTO", "en", 0.9, 6729935L, 167784L)).put("updated_at", 5000L))
+        val dupError = assertThrows(IllegalArgumentException::class.java) { LanguageExchange.parseRows(dupRows) }
+        assertEquals("Duplicate vocal-language source", dupError.message)
+
+        // Materializing per mutation keeps every language envelope valid (1 row each) and prevents stale features
+        // from overwriting the current-size feature entry.
+        val batch = SyncService.materializeCacheBatch(pending, 5000L) { ref, size, durationMs, startMs ->
+            when (ref) {
+                refAuto4 -> SyncService.cacheTrackMatches(6729935L, 167758L, 0L, isCue = false, size, durationMs, startMs)
+                refBoth4 -> SyncService.cacheTrackMatches(8048326L, 193968L, 0L, isCue = false, size, durationMs, startMs)
+                else -> false
+            }
+        }
+        assertEquals(8, batch.languageInputs.size)
+        for (input in batch.languageInputs) {
+            val items = LanguageExchange.validateEnvelope(input)
+            assertEquals(1, items.length())
+            val key = items.keys().next()
+            assertEquals(1, LanguageExchange.parseRows(items.getJSONArray(key)).size)
+        }
+        val matchedFeature = batch.featuresByVersion.getValue(7).getJSONObject(refAuto4)
+        assertEquals(6729935L, matchedFeature.getLong("size"))
+        assertEquals(128.0, matchedFeature.getJSONObject("features").getDouble("bpm"), 0.001)
+    }
 }

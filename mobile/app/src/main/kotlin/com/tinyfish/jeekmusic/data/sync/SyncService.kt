@@ -626,22 +626,15 @@ class SyncService @Inject constructor(
                         maxOf(System.currentTimeMillis(), newest + 1)
                     } else System.currentTimeMillis()
                     if (cacheMutations.isNotEmpty()) {
-                        val cache = GroupUserData.materialize(cacheMutations, stamp)
-                        LanguageExchange(db).accept(cache.optJSONObject("vocal_languages"), ::match)
-                        val entries = cache.optJSONArray("analysis_cache")
-                        if (entries != null) {
-                            val byVersion = mutableMapOf<Int, JSONObject>()
-                            repeat(entries.length()) { index ->
-                                val entry = entries.getJSONObject(index)
-                                val track = match(entry.getString("reference"))?.let { key -> byKey[key] }
-                                if (track != null && entry.getLong("start_ms") == (track.startMs ?: 0L)) {
-                                    val version = entry.getInt("analyzer_version")
-                                    byVersion.getOrPut(version) { JSONObject() }.put(entry.getString("reference"), entry)
-                                }
-                            }
-                            for ((version, items) in byVersion) {
-                                shareFeatures(emptyList(), tracks, roots, ::match, JSONObject().put("format", 2).put("analyzer_version", version).put("items", items), notify = false)
-                            }
+                        val batch = materializeCacheBatch(cacheMutations, stamp) { ref, size, durationMs, startMs ->
+                            val track = match(ref)?.let(byKey::get) ?: return@materializeCacheBatch false
+                            cacheTrackMatches(track.size, track.durationMs, track.startMs ?: 0L, track.cueTrackNo != null, size, durationMs, startMs)
+                        }
+                        if (batch.languageInputs.isNotEmpty()) {
+                            LanguageExchange(db).acceptBatch(batch.languageInputs, ::match)
+                        }
+                        for ((version, items) in batch.featuresByVersion) {
+                            shareFeatures(emptyList(), tracks, roots, ::match, JSONObject().put("format", 2).put("analyzer_version", version).put("items", items), notify = false)
                         }
                     }
                     if (nonCacheMutations.isNotEmpty()) {
@@ -718,7 +711,37 @@ class SyncService @Inject constructor(
         syncNow()
     }
 
+    internal data class MaterializedCacheBatch(
+        val languageInputs: List<JSONObject>,
+        val featuresByVersion: Map<Int, JSONObject>,
+    )
+
     companion object {
+        internal fun materializeCacheBatch(
+            cacheMutations: List<GroupMutation>,
+            stamp: Long,
+            matchesTrack: (ref: String, size: Long, durationMs: Long, startMs: Long) -> Boolean,
+        ): MaterializedCacheBatch {
+            val languageInputs = mutableListOf<JSONObject>()
+            val byVersion = mutableMapOf<Int, JSONObject>()
+            for (mutation in cacheMutations) {
+                val cache = GroupUserData.materialize(listOf(mutation), stamp)
+                cache.optJSONObject("vocal_languages")?.let(languageInputs::add)
+                val entries = cache.optJSONArray("analysis_cache")
+                if (entries != null) {
+                    repeat(entries.length()) { index ->
+                        val entry = entries.getJSONObject(index)
+                        val ref = entry.getString("reference")
+                        if (matchesTrack(ref, entry.getLong("size"), entry.getLong("duration_ms"), entry.getLong("start_ms"))) {
+                            val version = entry.getInt("analyzer_version")
+                            byVersion.getOrPut(version) { JSONObject() }.put(ref, entry)
+                        }
+                    }
+                }
+            }
+            return MaterializedCacheBatch(languageInputs, byVersion)
+        }
+
         /**
          * Cross-platform cache matching: whole files (non-CUE) match by exact path + byte size
          * because Windows TagLib and Android MediaStore can diverge by tens of seconds on VBR MP3s

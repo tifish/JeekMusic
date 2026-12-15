@@ -62,6 +62,46 @@ class LibraryDaoTest {
         } finally { settings.setTagFilter(original) }
     }
 
+    @Test fun languageExchangeBatchAcceptsMultiRegisterCrossPlatformEntries() = runTest {
+        val folder = addFolder("LanguageBatchFixture/")
+        val song = track(folder, "LanguageBatchFixture/", "multi.mp3").copy(size = 6729935L, durationMs = 167758L)
+        val id = tracks.insert(listOf(song)).single()
+        val target = song.copy(id = id)
+        val ref = "collection:c1/multi.mp3"
+        fun envelope(source: String, lang: String, conf: Double?, size: Long, durationMs: Long, at: Long) =
+            org.json.JSONObject().put("version", 1).put(
+                "items",
+                org.json.JSONObject().put(
+                    ref,
+                    org.json.JSONArray().put(
+                        org.json.JSONObject()
+                            .put("source", source)
+                            .put("state", "known")
+                            .put("languages", org.json.JSONArray().put(lang))
+                            .put("confidence", conf ?: org.json.JSONObject.NULL)
+                            .put("updated_at", at)
+                            .put("size", size)
+                            .put("duration_ms", durationMs)
+                            .put("start_ms", 0L),
+                    ),
+                ),
+            )
+        val exchange = com.tinyfish.jeekmusic.data.sync.LanguageExchange(db)
+        exchange.acceptBatch(
+            listOf(
+                envelope("AUTO", "zh", 0.91, 6729935L, 167758L, 5000L),
+                envelope("AUTO", "zh", 0.98, 6729935L, 167784L, 5000L),
+                envelope("AUTO", "en", 0.99, 6730026L, 167758L, 6000L), // stale size -> ignored
+                envelope("MANUAL", "zh", null, 6729935L, 167784L, 5000L),
+            ),
+        ) { if (it == ref) target.trackKey else null }
+        val rows = db.languageDao().forTrack(target.trackKey).associateBy { it.source }
+        assertEquals(setOf("AUTO", "MANUAL"), rows.keys)
+        assertEquals("zh", rows.getValue("AUTO").languages)
+        assertEquals(0.98, rows.getValue("AUTO").confidence!!, 0.0001)
+        assertEquals("zh", rows.getValue("MANUAL").languages)
+    }
+
     @Test fun batchTagCorrectionCommitsTogetherAndRollsBackOnAnyFailure() = runTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val settings = com.tinyfish.jeekmusic.data.settings.SettingsRepository(context)

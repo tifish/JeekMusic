@@ -231,7 +231,7 @@ fun LanSyncSettings(lan: LanSyncService) {
                     scope.launch {
                         busy = true
                         try { lan.synchronizeMesh() }
-                        catch (e: Exception) { if (e is CancellationException) throw e; error = e.message }
+                        catch (e: Exception) { if (e is CancellationException) throw e; error = e.message ?: e.javaClass.simpleName }
                         finally { busy = false }
                     }
                 },

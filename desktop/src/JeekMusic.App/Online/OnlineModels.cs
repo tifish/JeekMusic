@@ -6,7 +6,7 @@ namespace JeekMusic.Online;
 
 /// <summary>一个在线封面候选（同移动端 CoverCandidate）。<see cref="ImageUrls"/> 按清晰度从高到低，前一个下载失败时用后一个。</summary>
 /// <param name="Score">和要找的歌对得上的程度：0 对不上，1 歌名和艺术家对得上，2 连括号里的附注也一样。手动搜索时用来跨来源排序。</param>
-public sealed record CoverCandidate(OnlineSource Source, string Title, string Artist, string? Album, string ThumbUrl, IReadOnlyList<string> ImageUrls, int Score = 0);
+public sealed record CoverCandidate(OnlineSource Source, string Title, string Artist, string? Album, string ThumbUrl, IReadOnlyList<string> ImageUrls, int Score = 0, long? DurationMs = null);
 
 /// <summary>在线歌词（同移动端 OnlineLyrics）。</summary>
 /// <param name="Matched">歌名和艺术家对得上；手动搜索时用来排序。</param>

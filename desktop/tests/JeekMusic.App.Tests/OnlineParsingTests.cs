@@ -34,4 +34,15 @@ public sealed class OnlineParsingTests
         Assert.True(OnlineLyricsClient.IsInstrumentalPlaceholder(LrcParser.Parse("[00:00.00]此歌曲为没有填词的纯音乐，请您欣赏")));
         Assert.False(OnlineLyricsClient.IsInstrumentalPlaceholder(LrcParser.Parse("[00:00.00]A normal lyric")));
     }
+
+    [Fact]
+    public void ITunesParserPreservesTrackDurationMs()
+    {
+        var candidate = Assert.Single(CoverClient.ParseITunes("""
+            {"results":[{"trackName":"大夢歸","artistName":"周深","collectionName":"大夢歸 - Single",
+            "trackTimeMillis":229001,"artworkUrl100":"https://example.test/100x100bb.jpg"}]}
+            """));
+        Assert.Equal(229001, candidate.DurationMs);
+        Assert.Equal("周深", candidate.Artist);
+    }
 }

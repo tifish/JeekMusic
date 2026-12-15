@@ -44,10 +44,10 @@ public sealed class CoverClient(SettingsStore settings, NetEaseMusic netEase, Qq
     }
 
     /// <summary>
-    /// 批量获取：按启用的来源依次找第一个歌名和艺术家都对得上的结果，返回封面图片；都找不到返回 null。
+    /// 批量获取：按启用的来源依次找第一个歌名、艺术家和时长都对得上的结果，返回封面图片；都找不到返回 null。
     /// 某个来源出错（比如国内打不开）时跳过它试下一个；全部出错时抛出最后一个异常（不算"没找到"，下次还会再试）。
     /// </summary>
-    public async Task<byte[]?> FetchBestAsync(string title, string artist, string? album, CancellationToken ct = default)
+    public async Task<byte[]?> FetchBestAsync(string title, string artist, string? album, long durationMs = 0, CancellationToken ct = default)
     {
         Exception? error = null;
         var anySucceeded = false;
@@ -57,15 +57,30 @@ public sealed class CoverClient(SettingsStore settings, NetEaseMusic netEase, Qq
             try { found = await CandidatesAsync(source, title, artist, strict: true, ct); }
             catch (Exception e) when (e is IOException or HttpRequestException or JsonException) { error = e; continue; }
             anySucceeded = true;
-            var ordered = found.Where(c => Matches(c, title, artist))
-                .OrderByDescending(c => album is not null && c.Album is not null && _matcher.TitleMatches(album, c.Album))
-                .ThenByDescending(c => Score(c, title, artist));
-            foreach (var c in ordered.Take(4))
+            foreach (var c in SelectBestCandidates(found, title, artist, album, durationMs).Take(4))
                 if (await DownloadImageAsync(c, ct) is { } image) return image;
         }
         if (!anySucceeded && error is not null) throw error;
         return null;
     }
+
+    internal IReadOnlyList<CoverCandidate> SelectBestCandidates(IEnumerable<CoverCandidate> found, string title, string artist, string? album, long durationMs = 0) =>
+        found.Where(c => Matches(c, title, artist) && DurationClose(c.DurationMs, durationMs))
+            .OrderByDescending(c => ExactArtist(c.Artist, artist))
+            .ThenByDescending(c => album is not null && c.Album is not null && _matcher.TitleMatches(album, c.Album))
+            .ThenByDescending(c => Score(c, title, artist))
+            .ThenBy(c => durationMs > 0 && c.DurationMs is > 0 ? Math.Abs(c.DurationMs.Value - durationMs) : long.MaxValue)
+            .ToList();
+
+    internal static bool DurationClose(long? candidateMs, long expectedMs)
+    {
+        if (candidateMs is not > 0 || expectedMs <= 0) return true;
+        var diff = Math.Abs(candidateMs.Value - expectedMs);
+        return diff <= 15_000 || (diff <= 30_000 && diff * 4 <= expectedMs);
+    }
+
+    bool ExactArtist(string actual, string? expected) =>
+        !string.IsNullOrWhiteSpace(expected) && _matcher.Normalize(expected) == _matcher.Normalize(actual);
 
     async Task<IReadOnlyList<CoverCandidate>> CandidatesAsync(OnlineSource source, string title, string? artist, bool strict, CancellationToken ct)
     {
@@ -82,7 +97,7 @@ public sealed class CoverClient(SettingsStore settings, NetEaseMusic netEase, Qq
     }
 
     static CoverCandidate? FromSong(OnlineSong song) =>
-        song.ThumbUrl is { } thumb && song.ImageUrl is { } image ? new CoverCandidate(song.Source, song.Title, song.Artist, song.Album, thumb, [image, thumb]) : null;
+        song.ThumbUrl is { } thumb && song.ImageUrl is { } image ? new CoverCandidate(song.Source, song.Title, song.Artist, song.Album, thumb, [image, thumb], DurationMs: song.DurationMs) : null;
 
     bool Matches(CoverCandidate c, string title, string? artist) =>
         _matcher.TitleMatches(title, c.Title) && (string.IsNullOrWhiteSpace(artist) || _matcher.ArtistMatches(artist, c.Artist));
@@ -108,8 +123,9 @@ public sealed class CoverClient(SettingsStore settings, NetEaseMusic netEase, Qq
             JsonElement? j = r;
             var art = j.Prop("artworkUrl100").Str();
             if (!art.Contains("100x100", StringComparison.Ordinal)) return null;
+            var dur = j.Prop("trackTimeMillis").Long();
             return new CoverCandidate(OnlineSource.ITUNES, j.Prop("trackName").Str(), j.Prop("artistName").Str(), j.Prop("collectionName").StrOrNull(),
-                art.Replace("100x100", "300x300"), [art.Replace("100x100", "1000x1000"), art.Replace("100x100", "600x600")]);
+                art.Replace("100x100", "300x300"), [art.Replace("100x100", "1000x1000"), art.Replace("100x100", "600x600")], DurationMs: dur > 0 ? dur : null);
         }).OfType<CoverCandidate>().ToList();
     }
 
@@ -133,6 +149,7 @@ public sealed class CoverClient(SettingsStore settings, NetEaseMusic netEase, Qq
             JsonElement? rec = r;
             if (rec.Prop("score").Long() < minScore) continue;
             var artistName = string.Join(", ", rec.Prop("artist-credit").Items().Select(a => ((JsonElement?)a).Prop("name").Str()));
+            var dur = rec.Prop("length").Long();
             foreach (var rel in rec.Prop("releases").Items())
             {
                 JsonElement? release = rel;
@@ -140,7 +157,7 @@ public sealed class CoverClient(SettingsStore settings, NetEaseMusic netEase, Qq
                 if (group is null || !seen.Add(group)) continue;
                 var b = $"https://coverartarchive.org/release-group/{group}";
                 list.Add(new CoverCandidate(OnlineSource.MUSICBRAINZ, rec.Prop("title").Str(), artistName, release.Prop("title").StrOrNull(),
-                    b + "/front-250", [b + "/front-1200", b + "/front-500"]));
+                    b + "/front-250", [b + "/front-1200", b + "/front-500"], DurationMs: dur > 0 ? dur : null));
             }
         }
         return list;
@@ -182,8 +199,7 @@ public sealed class OnlineLyricsClient(SettingsStore settings, LrcLibClient lrcL
                 if (source == OnlineSource.LRCLIB) found = await lrcLib.GetAsync(title, artist, album, durationSec, ct);
                 else
                 {
-                    var songs = (await SongsAsync(source, title, artist, ct))
-                        .Where(s => Matches(s, title, artist) && DurationClose(s.DurationMs, durationSec)).Take(2);
+                    var songs = SelectBestSongs(await SongsAsync(source, title, artist, ct), title, artist, durationSec).Take(2);
                     foreach (var s in songs)
                         if ((found = await LyricsOfAsync(s, ct)) is not null) break;
                 }
@@ -242,6 +258,12 @@ public sealed class OnlineLyricsClient(SettingsStore settings, LrcLibClient lrcL
     /// <summary>网易云、QQ 音乐给纯音乐的占位歌词（"此歌曲为没有填词的纯音乐，请您欣赏"），不算歌词。</summary>
     internal static bool IsInstrumentalPlaceholder(LyricsText lyrics) =>
         lyrics.Lines.Count(l => !string.IsNullOrWhiteSpace(l.Text)) <= 2 && lyrics.Lines.Any(l => l.Text.Contains("纯音乐", StringComparison.Ordinal));
+
+    internal IReadOnlyList<OnlineSong> SelectBestSongs(IEnumerable<OnlineSong> found, string title, string artist, long durationSec) =>
+        found.Where(s => Matches(s, title, artist) && DurationClose(s.DurationMs, durationSec))
+            .OrderByDescending(s => !string.IsNullOrWhiteSpace(artist) && _matcher.Normalize(artist) == _matcher.Normalize(s.Artist))
+            .ThenBy(s => durationSec > 0 && s.DurationMs is > 0 ? Math.Abs(s.DurationMs.Value - durationSec * 1000) : long.MaxValue)
+            .ToList();
 
     bool Matches(OnlineSong s, string title, string artist) => _matcher.TitleMatches(title, s.Title) && _matcher.ArtistMatches(artist, s.Artist);
 

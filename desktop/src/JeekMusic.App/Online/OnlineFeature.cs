@@ -143,9 +143,9 @@ public sealed partial class OnlineFeature : IFeature
             if (await Covers.HasCoverAsync(t)) return await FillAlbum(t, ct);
             if (string.IsNullOrWhiteSpace(t.ArtistDisplay)) return false;
             ct.ThrowIfCancellationRequested();
-            var key = t.AlbumKey ?? t.TrackKey;
+            var key = CoverService.CoverKey(t);
             if (!ignoreMiss && _app.Db.CoverMissAt(key) is { } miss && now - miss < 30L * 86400000) return false;
-            var bytes = await CoverClient.FetchBestAsync(t.Title, t.ArtistDisplay, t.Album, ct);
+            var bytes = await CoverClient.FetchBestAsync(t.Title, t.ArtistDisplay, t.Album, t.DurationMs, ct);
             ct.ThrowIfCancellationRequested();
             if (bytes is null) { _app.Db.SetCoverMiss(key, true); return false; }
             await SaveCover(t, bytes);

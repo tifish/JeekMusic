@@ -35,7 +35,7 @@ public sealed partial class CoverService
         var choice = ArtistChoice(artist);
         var preferred = choice is null ? null : artist.Tracks.FirstOrDefault(t => t.TrackKey == choice);
         var songs = artist.Tracks.Where(t => t.HasEmbeddedCover).Concat(artist.Tracks);
-        return (preferred is null ? songs : songs.Prepend(preferred)).DistinctBy(t => t.AlbumKey ?? t.TrackKey);
+        return (preferred is null ? songs : songs.Prepend(preferred)).DistinctBy(CoverKey);
     }
 
     internal Task<(Track? Track, Bitmap? Bitmap)> ArtistCoverAsync(ArtistInfo artist, CancellationToken ct = default) => Task.Run<(Track?, Bitmap?)>(async () =>

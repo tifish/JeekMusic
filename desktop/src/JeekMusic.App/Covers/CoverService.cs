@@ -13,13 +13,14 @@ using JeekMusic.Settings;
 namespace JeekMusic.Covers;
 
 /// <summary>
-/// 封面的查找、缓存和保存（需求 C-1 ~ C-5、C-7；规则同移动端 data/cover/CoverStore.kt）。封面按专辑共用，查找顺序：
+/// 封面的查找、缓存和保存（需求 C-1 ~ C-5、C-7；规则同移动端 data/cover/CoverStore.kt）。封面按封面归属键共用
+/// （有专辑艺术家时按专辑共用，没有专辑艺术家时再按第一位艺术家区分，避免同目录不同歌手的同名专辑/单曲串封面；没有专辑时按歌曲）。查找顺序：
 /// <list type="number">
 /// <item>这首歌自己的：隐藏目录 .jeekmusic\covers\ 里的在线封面（用户选的，最优先）→ 歌曲旁边的同名图片 → 内嵌封面；</item>
-/// <item>同专辑其他歌的（同样的顺序）：专辑里只要有一个文件带封面，整张专辑都用它，也不会再去下载；</item>
+/// <item>同封面归属组其他歌的（同样的顺序）：组里只要有一个文件带封面，组内都用它，也不会再去下载；</item>
 /// <item>同目录的 cover.jpg / folder.jpg 等。</item>
 /// </list>
-/// 结果缩放后按专辑缓存在 %LOCALAPPDATA%\JeekMusic\covers\（没有专辑时按歌曲），"没有封面"也会缓存（标记文件，每次启动清掉）。
+/// 结果缩放后按封面归属键缓存在 %LOCALAPPDATA%\JeekMusic\covers\，"没有封面"也会缓存（标记文件，每次启动清掉）。
 /// 解码和读文件都在后台线程上；内存里按尺寸缓存最近用过的 Bitmap。
 /// </summary>
 public sealed partial class CoverService
@@ -108,7 +109,23 @@ public sealed partial class CoverService
         catch (IOException) { }
     }
 
-    public static string CacheKey(Track t) => Sha1(t.AlbumKey ?? t.TrackKey);
+    /// <summary>
+    /// 封面归属键（同移动端 CoverStore.coverKey）：有专辑艺术家时按专辑共用（AlbumKey）；
+    /// 没有专辑艺术家时，同一目录里的不同歌手可能各有同名专辑或单曲（如《大梦归》《广寒宫》），按第一位艺术家再区分，避免串封面；
+    /// 没有专辑标签时按歌曲。
+    /// </summary>
+    public static string CoverKey(Track t)
+    {
+        if (string.IsNullOrWhiteSpace(t.AlbumKey)) return t.TrackKey;
+        if (!string.IsNullOrWhiteSpace(t.AlbumArtist) || t.AlbumKey.StartsWith("a:", StringComparison.Ordinal)) return t.AlbumKey;
+        var primary = CoverMatcher.PrimaryArtist(t.ArtistDisplay);
+        if (string.IsNullOrWhiteSpace(primary)) return t.AlbumKey;
+        var norm = CoverMatcher.Default.Normalize(primary);
+        if (norm.Length == 0) norm = primary.Trim().ToLowerInvariant();
+        return $"{t.AlbumKey}|a:{norm}";
+    }
+
+    public static string CacheKey(Track t) => Sha1(CoverKey(t));
 
     static string Sha1(string text) => Convert.ToHexStringLower(SHA1.HashData(Encoding.UTF8.GetBytes(text)));
 
@@ -199,13 +216,14 @@ public sealed partial class CoverService
     {
         yield return t;
         if (t.AlbumKey is not { } k || !_library.Snapshot.Albums.TryGetValue(k, out var album) || album.Count <= 1) yield break;
+        var coverKey = CoverKey(t);
         var seen = new HashSet<(long FolderId, string Dir, string FileName)>(new TrackPathComparer())
         {
             (t.FolderId, t.Dir, t.FileName),
         };
         foreach (var x in album)
         {
-            if (x.Id == t.Id) continue;
+            if (x.Id == t.Id || !string.Equals(CoverKey(x), coverKey, StringComparison.Ordinal)) continue;
             if (seen.Add((x.FolderId, x.Dir, x.FileName))) yield return x;
         }
     }

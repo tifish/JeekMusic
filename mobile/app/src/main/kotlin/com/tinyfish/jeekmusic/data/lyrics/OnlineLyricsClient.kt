@@ -43,8 +43,7 @@ class OnlineLyricsClient @Inject constructor(
             val found = runCatching {
                 when (source) {
                     OnlineSource.LRCLIB -> lrcLib.get(title, artist, album, durationSec)
-                    else -> songs(source, title, artist)
-                        .filter { matches(it, title, artist) && durationClose(it.durationMs, durationSec) }
+                    else -> selectBestSongs(songs(source, title, artist), title, artist, durationSec, matcher)
                         .take(2)
                         .firstNotNullOfOrNull { lyricsOf(it) }
                 }
@@ -114,10 +113,30 @@ class OnlineLyricsClient @Inject constructor(
         matcher.titleMatches(title, song.title) && matcher.artistMatches(artist, song.artist)
 
     private fun durationClose(onlineMs: Long?, localSec: Long): Boolean =
-        onlineMs == null || localSec <= 0 || abs(onlineMs / 1000.0 - localSec) <= DURATION_TOLERANCE_SEC
+        Companion.durationClose(onlineMs, localSec)
 
-    private companion object {
-        const val DURATION_TOLERANCE_SEC = 5
-        const val SEARCH_COUNT = 6
+    companion object {
+        private const val DURATION_TOLERANCE_SEC = 5
+        private const val SEARCH_COUNT = 6
+
+        internal fun durationClose(onlineMs: Long?, localSec: Long): Boolean =
+            onlineMs == null || localSec <= 0 || abs(onlineMs / 1000.0 - localSec) <= DURATION_TOLERANCE_SEC
+
+        internal fun selectBestSongs(
+            found: List<OnlineSong>,
+            title: String,
+            artist: String,
+            durationSec: Long,
+            matcher: CoverMatcher = ChineseText.matcher,
+        ): List<OnlineSong> = found
+            .filter { s ->
+                matcher.titleMatches(title, s.title) &&
+                    matcher.artistMatches(artist, s.artist) &&
+                    durationClose(s.durationMs, durationSec)
+            }
+            .sortedWith(
+                compareByDescending<OnlineSong> { artist.isNotBlank() && matcher.normalize(artist) == matcher.normalize(it.artist) }
+                    .thenBy { s -> if (durationSec > 0L && (s.durationMs ?: 0L) > 0L) abs(s.durationMs!! - durationSec * 1000L) else Long.MAX_VALUE },
+            )
     }
 }

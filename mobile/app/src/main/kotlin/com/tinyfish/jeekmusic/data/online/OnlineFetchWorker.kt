@@ -13,6 +13,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.tinyfish.jeekmusic.data.cover.CoverMissLog
+import com.tinyfish.jeekmusic.data.cover.CoverStore
 import com.tinyfish.jeekmusic.data.db.TrackDao
 import com.tinyfish.jeekmusic.data.settings.FetchMode
 import com.tinyfish.jeekmusic.data.settings.Settings
@@ -64,9 +65,9 @@ class OnlineFetchWorker(context: Context, params: WorkerParameters) : CoroutineW
 
         setProgress(workDataOf(KEY_CHECKING to true))
         val tracks = targetIds?.chunked(SQL_CHUNK)?.flatMap { deps.trackDao().byIds(it) } ?: deps.trackDao().all()
-        // 要封面时按专辑分组（封面按专辑共用）；只要歌词时每首一组。按目录排，目录列表的缓存才能命中
+        // 要封面时按封面归属键分组（避免无专辑艺术家时同目录不同歌手的同名专辑/单曲串封面）；只要歌词时每首一组。按目录排，目录列表的缓存才能命中
         val groups = tracks.sortedWith(compareBy({ it.folderId }, { it.relativePath }))
-            .groupBy { if (DownloadKind.COVERS in kinds) it.albumKey ?: it.trackKey else it.trackKey }
+            .groupBy { if (DownloadKind.COVERS in kinds) CoverStore.coverKey(it) else it.trackKey }
         val plans = groups.values.mapNotNull { group ->
             if (isStopped) null else fetcher.plan(group, kinds, explicit, quick = false)
         }

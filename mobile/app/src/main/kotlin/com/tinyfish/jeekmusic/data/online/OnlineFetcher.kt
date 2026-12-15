@@ -92,7 +92,7 @@ class OnlineFetcher @Inject constructor(
         } else {
             emptyList()
         }
-        Plan(first.albumKey ?: first.trackKey, coverTargets, lyricsTargets, sidecarLyrics)
+        Plan(CoverStore.coverKey(first), coverTargets, lyricsTargets, sidecarLyrics)
             .takeIf { coverTargets.isNotEmpty() || lyricsTargets.isNotEmpty() }
     }
 
@@ -112,7 +112,7 @@ class OnlineFetcher @Inject constructor(
                 if (query == null) {
                     misses.add(plan.key)
                 } else {
-                    val result = runCatching { client.fetchBest(query.titleTag ?: query.title, query.artistDisplay, query.album) }
+                    val result = runCatching { client.fetchBest(query.titleTag ?: query.title, query.artistDisplay, query.album, query.durationMs) }
                         .onFailure { if (it is CancellationException) throw it else Log.w(TAG, "cover fetch failed: ${query.title}", it) }
                     image = result.getOrNull()
                     // 网络出错的不算"找不到"，下次还会再试

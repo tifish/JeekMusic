@@ -12,6 +12,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.abs
 
 /** 一个在线封面候选。[imageUrls] 按清晰度从高到低，前一个下载失败时用后一个。 */
 data class CoverCandidate(
@@ -23,6 +24,7 @@ data class CoverCandidate(
     val imageUrls: List<String>,
     /** 和要找的歌对得上的程度：0 对不上，1 歌名和艺术家对得上，2 连括号里的附注也一样。手动搜索时用来跨来源排序。 */
     val score: Int = 0,
+    val durationMs: Long? = null,
 )
 
 /**
@@ -62,7 +64,7 @@ class CoverClient @Inject constructor(
      * 批量获取：按启用的来源依次找第一个歌名和艺术家都对得上的结果，返回封面图片；都找不到返回 null。
      * 某个来源出错（比如国内打不开）时跳过它试下一个；全部出错时抛出最后一个异常，由调用方决定是否重试。
      */
-    suspend fun fetchBest(title: String, artist: String, album: String?): ByteArray? = withContext(Dispatchers.IO) {
+    suspend fun fetchBest(title: String, artist: String, album: String?, durationMs: Long = 0L): ByteArray? = withContext(Dispatchers.IO) {
         var error: Throwable? = null
         var anySucceeded = false
         for (source in enabledSources()) {
@@ -73,10 +75,7 @@ class CoverClient @Inject constructor(
                 }
                 .getOrNull() ?: continue
             anySucceeded = true
-            val ordered = found.filter { matches(it, title, artist) }.sortedWith(
-                compareByDescending<CoverCandidate> { c -> album != null && c.album != null && matcher.titleMatches(album, c.album) }
-                    .thenByDescending { score(it, title, artist) },
-            )
+            val ordered = selectBestCandidates(found, title, artist, album, durationMs, matcher)
             ordered.take(4).firstNotNullOfOrNull { downloadImage(it) }?.let { return@withContext it }
         }
         if (!anySucceeded) error?.let { throw it }
@@ -102,7 +101,7 @@ class CoverClient @Inject constructor(
     private fun fromSong(song: OnlineSong): CoverCandidate? {
         val thumb = song.thumbUrl ?: return null
         val image = song.imageUrl ?: return null
-        return CoverCandidate(song.source, song.title, song.artist, song.album, thumb, listOf(image, thumb))
+        return CoverCandidate(song.source, song.title, song.artist, song.album, thumb, listOf(image, thumb), durationMs = song.durationMs)
     }
 
     private fun matches(c: CoverCandidate, title: String, artist: String?): Boolean =
@@ -130,6 +129,7 @@ class CoverClient @Inject constructor(
                 album = r.optString("collectionName").takeIf { it.isNotEmpty() },
                 thumbUrl = art.replace("100x100", "300x300"),
                 imageUrls = listOf(art.replace("100x100", "1000x1000"), art.replace("100x100", "600x600")),
+                durationMs = r.optLong("trackTimeMillis").takeIf { it > 0L },
             )
         }
     }
@@ -164,6 +164,7 @@ class CoverClient @Inject constructor(
                             album = release.optString("title").takeIf { it.isNotEmpty() },
                             thumbUrl = "$base/front-250",
                             imageUrls = listOf("$base/front-1200", "$base/front-500"),
+                            durationMs = r.optLong("length").takeIf { it > 0L },
                         ),
                     )
                 }
@@ -175,13 +176,39 @@ class CoverClient @Inject constructor(
     private fun download(url: String): ByteArray? = Http.bytes(url, mapOf("User-Agent" to Http.BROWSER_AGENT))
         ?.takeIf { it.size in MIN_IMAGE_BYTES..MAX_IMAGE_BYTES }
 
-    private companion object {
-        const val ITUNES_INTERVAL_MS = 3_000L
-        const val MUSICBRAINZ_INTERVAL_MS = 1_100L
-        const val MIN_IMAGE_BYTES = 1_000
-        const val MAX_IMAGE_BYTES = 8_000_000
+    companion object {
+        private const val ITUNES_INTERVAL_MS = 3_000L
+        private const val MUSICBRAINZ_INTERVAL_MS = 1_100L
+        private const val MIN_IMAGE_BYTES = 1_000
+        private const val MAX_IMAGE_BYTES = 8_000_000
+
+        internal fun durationClose(candidateMs: Long?, expectedMs: Long): Boolean {
+            if (candidateMs == null || candidateMs <= 0L || expectedMs <= 0L) return true
+            val diff = abs(candidateMs - expectedMs)
+            return diff <= 15_000L || (diff <= 30_000L && diff * 4L <= expectedMs)
+        }
+
+        internal fun selectBestCandidates(
+            found: List<CoverCandidate>,
+            title: String,
+            artist: String,
+            album: String?,
+            durationMs: Long = 0L,
+            matcher: CoverMatcher = ChineseText.matcher,
+        ): List<CoverCandidate> = found
+            .filter { c ->
+                matcher.titleMatches(title, c.title) &&
+                    (artist.isBlank() || matcher.artistMatches(artist, c.artist)) &&
+                    durationClose(c.durationMs, durationMs)
+            }
+            .sortedWith(
+                compareByDescending<CoverCandidate> { artist.isNotBlank() && matcher.normalize(artist) == matcher.normalize(it.artist) }
+                    .thenByDescending { c -> album != null && c.album != null && matcher.titleMatches(album, c.album) }
+                    .thenByDescending { c -> if (matcher.normalize(title) == matcher.normalize(c.title)) 2 else 1 }
+                    .thenBy { c -> if (durationMs > 0L && (c.durationMs ?: 0L) > 0L) abs(c.durationMs!! - durationMs) else Long.MAX_VALUE },
+            )
 
         /** 去掉会破坏 Lucene 查询的引号和反斜杠。 */
-        fun luceneEscape(value: String): String = value.replace("\\", " ").replace("\"", " ").trim()
+        private fun luceneEscape(value: String): String = value.replace("\\", " ").replace("\"", " ").trim()
     }
 }

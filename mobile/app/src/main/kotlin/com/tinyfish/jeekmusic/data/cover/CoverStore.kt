@@ -18,6 +18,7 @@ import com.tinyfish.jeekmusic.data.library.appDirectory
 import com.tinyfish.jeekmusic.data.library.AudioFileEditor
 import com.tinyfish.jeekmusic.data.library.delete
 import com.tinyfish.jeekmusic.data.library.writeFile
+import com.tinyfish.jeekmusic.data.online.ChineseText
 import com.tinyfish.jeekmusic.data.scanner.MediaStoreSource
 import com.tinyfish.jeekmusic.data.settings.CoverSaveMode
 import com.tinyfish.jeekmusic.di.ApplicationScope
@@ -33,6 +34,7 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -360,7 +362,9 @@ class CoverStore private constructor(
      * CUE 整轨的各首共用一个文件，只保留一首。
      */
     suspend fun albumOf(track: TrackEntity): List<TrackEntity> {
-        val others = track.albumKey?.let { trackDao.byAlbum(it) }.orEmpty().filter { it.id != track.id }
+        val key = coverKey(track)
+        val others = track.albumKey?.let { trackDao.byAlbum(it) }.orEmpty()
+            .filter { it.id != track.id && coverKey(it) == key }
         return (listOf(track) + others).distinctBy { it.fileKey }
     }
 
@@ -492,8 +496,7 @@ class CoverStore private constructor(
                     presence.remove("$key:$size")
                 }
             }
-            bumpIds += track.albumKey?.let { trackDao.idsByAlbum(it) }.orEmpty()
-            bumpIds += track.id
+            bumpIds += coverGroupIds(track)
         }
         for (track in added.distinctBy { cacheKey(it) }) {
             val key = cacheKey(track)
@@ -509,8 +512,7 @@ class CoverStore private constructor(
                 }
             }
             if (clearedNegative) {
-                bumpIds += track.albumKey?.let { trackDao.idsByAlbum(it) }.orEmpty()
-                bumpIds += track.id
+                bumpIds += coverGroupIds(track)
             }
         }
         if (bumpIds.isNotEmpty()) onArtworkVersionsBump(bumpIds)
@@ -682,7 +684,16 @@ class CoverStore private constructor(
                 presence.remove("$key:$size")
             }
         }
-        onArtworkVersionsBump(track.albumKey?.let { trackDao.idsByAlbum(it) }.orEmpty() + track.id)
+        onArtworkVersionsBump(coverGroupIds(track))
+    }
+
+    private suspend fun coverGroupIds(track: TrackEntity): List<Long> {
+        val key = coverKey(track)
+        val ids = track.albumKey?.let { trackDao.byAlbum(it) }
+            ?.filter { coverKey(it) == key }
+            ?.map { it.id }
+            .orEmpty()
+        return ids + track.id
     }
 
     private fun deleteHidden(folder: LibraryFolderEntity, track: TrackEntity) {
@@ -704,8 +715,7 @@ class CoverStore private constructor(
                 else presence.remove("$key:$size")
             }
         }
-        val ids = track.albumKey?.let { trackDao.idsByAlbum(it) } ?: listOf(track.id)
-        onArtworkVersionsBump(ids + track.id)
+        onArtworkVersionsBump(coverGroupIds(track))
     }
 
     companion object {
@@ -781,7 +791,25 @@ class CoverStore private constructor(
         private val HEX_CHARS = charArrayOf('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f')
         private val sha1Cache = BoundedLruCache<String, String>(512)
 
-        private fun cacheKey(track: TrackEntity): String = sha1(track.albumKey ?: track.trackKey)
+        private val keyMatcher = CoverMatcher { text ->
+            runCatching { ChineseText.toSimplified(text) }.getOrNull()?.takeIf { it.isNotEmpty() } ?: text
+        }
+
+        /**
+         * 封面归属键（同桌面端 CoverService.CoverKey）：有专辑艺术家时按专辑共用（albumKey）；
+         * 没有专辑艺术家时，同一目录里的不同歌手可能各有同名专辑或单曲（如《大梦归》《广寒宫》），按第一位艺术家再区分，避免串封面；
+         * 没有专辑标签时按歌曲。
+         */
+        fun coverKey(track: TrackEntity): String {
+            val albumKey = track.albumKey?.takeIf { it.isNotBlank() } ?: return track.trackKey
+            if (!track.albumArtist.isNullOrBlank() || albumKey.startsWith("a:")) return albumKey
+            val primary = CoverMatcher.primaryArtist(track.artistDisplay)
+            if (primary.isBlank()) return albumKey
+            val norm = keyMatcher.normalize(primary).ifEmpty { primary.trim().lowercase(Locale.ROOT) }
+            return "$albumKey|a:$norm"
+        }
+
+        private fun cacheKey(track: TrackEntity): String = sha1(coverKey(track))
 
         internal fun sha1(text: String): String {
             sha1Cache.get(text)?.let { return it }

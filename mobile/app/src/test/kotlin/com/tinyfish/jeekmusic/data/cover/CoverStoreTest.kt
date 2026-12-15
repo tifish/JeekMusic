@@ -53,6 +53,8 @@ class CoverStoreTest {
         albumKey: String? = album?.let { "a:$it|artist" },
         relativePath: String = "Music/Sub/",
         folderId: Long = 1L,
+        artistDisplay: String = "Artist",
+        albumArtist: String? = null,
     ) = TrackEntity(
         id = id,
         trackKey = "external_primary:$relativePath$name",
@@ -65,10 +67,10 @@ class CoverStoreTest {
         titleTag = name.substringBeforeLast('.'),
         title = name.substringBeforeLast('.'),
         album = album,
-        albumArtist = null,
+        albumArtist = albumArtist,
         albumKey = albumKey,
-        artistRaw = "Artist",
-        artistDisplay = "Artist",
+        artistRaw = artistDisplay,
+        artistDisplay = artistDisplay,
         artistInferred = false,
         trackNo = null,
         discNo = null,
@@ -433,5 +435,72 @@ class CoverStoreTest {
         for (sample in samples) {
             assertEquals("SHA-1 mismatch for $sample", legacySha1(sample), CoverStore.sha1(sample))
         }
+    }
+
+    @Test
+    fun sameAlbumWithoutAlbumArtist_doesNotShareCoverAcrossDifferentArtists() = runBlocking {
+        val dirKey = "d:大梦归|external_primary:Music/散曲/"
+        val yuyi = track(101L, name = "于奕 - 大梦归.mp3", album = "大梦归", albumKey = dirKey, relativePath = "Music/散曲/", artistDisplay = "于奕", albumArtist = null)
+        val zhoushen = track(102L, name = "周深 - 大梦归.ogg", album = "大梦归", albumKey = dirKey, relativePath = "Music/散曲/", artistDisplay = "周深", albumArtist = null)
+        val store = CoverStore(
+            cacheRoot = temp.newFolder("cache-cross-artist"),
+            trackDao = fakeTrackDao({ listOf(yuyi, zhoushen) }),
+            folderDao = fakeFolderDao({ listOf(folder()) }),
+            readEmbedded = { t -> if (t.id == 101L) CoverLookup.Found("yuyi-cover".toByteArray()) else CoverLookup.Missing },
+        )
+
+        assertTrue(CoverStore.coverKey(yuyi) != CoverStore.coverKey(zhoushen))
+        assertEquals(listOf(102L), store.albumOf(zhoushen).map { it.id })
+        assertEquals(listOf(101L), store.albumOf(yuyi).map { it.id })
+        assertNull(store.cachedFileByIdBlocking(zhoushen.id, large = false))
+        assertArrayEquals("yuyi-cover".toByteArray(), store.cachedFileByIdBlocking(yuyi.id, large = false)!!.readBytes())
+    }
+
+    @Test
+    fun sameAlbumWithoutAlbumArtist_preservesOwnCoversForEachArtist() {
+        val dirKey = "d:广寒宫|external_primary:Music/散曲/"
+        val he = track(201L, name = "何杰玲 - 广寒宫.mp3", album = "广寒宫", albumKey = dirKey, relativePath = "Music/散曲/", artistDisplay = "何杰玲", albumArtist = null)
+        val wu = track(202L, name = "吴碧霞 - 广寒宫.mp3", album = "广寒宫", albumKey = dirKey, relativePath = "Music/散曲/", artistDisplay = "吴碧霞", albumArtist = null)
+        val store = CoverStore(
+            cacheRoot = temp.newFolder("cache-distinct-own"),
+            trackDao = fakeTrackDao({ listOf(he, wu) }),
+            folderDao = fakeFolderDao({ listOf(folder()) }),
+            readEmbedded = { t -> CoverLookup.Found("cover-${t.id}".toByteArray()) },
+        )
+
+        assertArrayEquals("cover-201".toByteArray(), store.cachedFileByIdBlocking(he.id, large = false)!!.readBytes())
+        assertArrayEquals("cover-202".toByteArray(), store.cachedFileByIdBlocking(wu.id, large = false)!!.readBytes())
+    }
+
+    @Test
+    fun sameArtistWithoutAlbumArtist_andExplicitAlbumArtist_stillShareCover() = runBlocking {
+        val dirKey = "d:克卜勒|external_primary:Music/散曲/"
+        val s1 = track(301L, name = "孙燕姿 - 克卜勒.mp3", album = "克卜勒", albumKey = dirKey, relativePath = "Music/散曲/", artistDisplay = "孙燕姿", albumArtist = null)
+        val s2 = track(302L, name = "孙燕姿 - 围绕.mp3", album = "克卜勒", albumKey = dirKey, relativePath = "Music/散曲/", artistDisplay = "孙燕姿", albumArtist = null)
+
+        val compKey = "a:compilation|various artists"
+        val c1 = track(401L, name = "01.mp3", album = "Compilation", albumKey = compKey, artistDisplay = "Singer A", albumArtist = "Various Artists")
+        val c2 = track(402L, name = "02.mp3", album = "Compilation", albumKey = compKey, artistDisplay = "Singer B", albumArtist = "Various Artists")
+
+        val store = CoverStore(
+            cacheRoot = temp.newFolder("cache-same-share"),
+            trackDao = fakeTrackDao({ listOf(s1, s2, c1, c2) }),
+            folderDao = fakeFolderDao({ listOf(folder()) }),
+            readEmbedded = { t ->
+                when (t.id) {
+                    301L -> CoverLookup.Found("kepler-cover".toByteArray())
+                    401L -> CoverLookup.Found("comp-cover".toByteArray())
+                    else -> CoverLookup.Missing
+                }
+            },
+        )
+
+        assertEquals(CoverStore.coverKey(s1), CoverStore.coverKey(s2))
+        assertEquals(2, store.albumOf(s2).size)
+        assertArrayEquals("kepler-cover".toByteArray(), store.cachedFileByIdBlocking(s2.id, large = false)!!.readBytes())
+
+        assertEquals(CoverStore.coverKey(c1), CoverStore.coverKey(c2))
+        assertEquals(2, store.albumOf(c2).size)
+        assertArrayEquals("comp-cover".toByteArray(), store.cachedFileByIdBlocking(c2.id, large = false)!!.readBytes())
     }
 }

@@ -85,7 +85,7 @@ internal data class ArtistCovers(val tracks: List<TrackEntity>, val choice: Stri
 internal fun artistCoverCandidates(songs: List<TrackEntity>, choice: String?, versions: Map<Long, Int>): ArtistCovers {
     val ordered = songs.sortedBy { it.id }
     val selected = ordered.find { it.trackKey == choice }
-    val distinct = (listOfNotNull(selected) + ordered).distinctBy { it.albumKey ?: it.trackKey }
+    val distinct = (listOfNotNull(selected) + ordered).distinctBy { CoverStore.coverKey(it) }
     return ArtistCovers(distinct, choice, distinct.map { versions[it.id] })
 }
 

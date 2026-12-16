@@ -253,6 +253,9 @@
     <string name="info_year">Year</string>
     <string name="info_genre">Genre</string>
     <string name="info_track">Track</string>
+    <string name="info_cue">CUE sheet</string>
+    <string name="info_cue_value">Track %1$d, %2$s – %3$s</string>
+    <string name="info_cue_end">end</string>
 
 
     <string name="settings_tabs">Tab bar</string>

@@ -199,8 +199,10 @@ class LibraryScanner @Inject constructor(
                             val old = existing[audio.fileKey].orEmpty()
                             val idsByKey = old.associate { it.trackKey to it.id }
                             val explicitCues = lan.cues(audio.fileKey)
-                            val cue = if (tags?.cueSheet != null || cueResolver.isCandidate(audio) || explicitCues.isNotEmpty()) {
-                                runCatching { cueResolver.resolve(folder, audio, tags?.cueSheet, directoryCache, explicitCues) }.getOrNull()
+                            val cue = if (tags?.cueSheet != null || cueResolver.isCandidate(audio, tags?.durationMs) || explicitCues.isNotEmpty()) {
+                                runCatching { cueResolver.resolve(folder, audio, tags?.cueSheet, directoryCache, explicitCues, tags?.durationMs) }
+                                    .onFailure { Log.w(TAG, "CUE resolve failed for ${audio.fileKey}", it) }
+                                    .getOrNull()
                             } else {
                                 null
                             }

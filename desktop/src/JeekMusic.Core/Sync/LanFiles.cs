@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Runtime.InteropServices;
+using JeekMusic.Core.Text;
 using JeekTools.Sync;
 using Microsoft.Win32.SafeHandles;
 
@@ -14,8 +15,49 @@ public static partial class LanFiles
     public sealed record Entry(string Path, long Size, long ModifiedNs, string Hash, IReadOnlyList<string>? Dependencies = null);
     static readonly HashSet<string> Extensions = new(StringComparer.OrdinalIgnoreCase)
     { ".mp3", ".flac", ".m4a", ".mp4", ".aac", ".ogg", ".oga", ".opus", ".wav", ".mka", ".amr", ".cue", ".lrc", ".jpg", ".jpeg", ".png", ".webp" };
+    static readonly HashSet<string> AudioExtensions = new(StringComparer.OrdinalIgnoreCase)
+    { ".mp3", ".flac", ".m4a", ".mp4", ".aac", ".ogg", ".oga", ".opus", ".wav", ".mka", ".amr" };
     static readonly HashSet<string> ImageExtensions = new(StringComparer.OrdinalIgnoreCase) { ".jpg", ".jpeg", ".png", ".webp" };
     static readonly HashSet<string> CoverStems = new(StringComparer.OrdinalIgnoreCase) { "cover", "folder", "front", "albumart", "album" };
+
+    /// <summary>解析 CUE 声明的音频依赖：精确路径优先，缺失时按 CUE-5 匹配同目录同名唯一受支持音频（如 .wav → .flac）。</summary>
+    public static string ResolveCueDependency(string root, string declaredRelative)
+    {
+        var validatedRoot = ValidateRoot(root);
+        return ResolveCueDependencyUnderValidatedRoot(validatedRoot, declaredRelative);
+    }
+
+    static string ResolveCueDependencyUnderValidatedRoot(string validatedRoot, string declaredRelative)
+    {
+        var normalized = Relative(declaredRelative);
+        try
+        {
+            var exact = ResolveUnderValidatedRoot(validatedRoot, normalized);
+            var exactExt = System.IO.Path.GetExtension(exact).ToLowerInvariant();
+            if (File.Exists(exact) && AudioExtensions.Contains(exactExt)) return normalized;
+        }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+        {
+            // Fall through to CUE-5 same-stem check.
+        }
+        var dirRel = normalized.Contains('/') ? normalized[..normalized.LastIndexOf('/')] : "";
+        var dirFull = ResolveUnderValidatedRoot(validatedRoot, dirRel, allowRoot: true);
+        if (!Directory.Exists(dirFull)) throw new IOException("CUE audio dependency unavailable");
+        var stem = System.IO.Path.GetFileNameWithoutExtension(normalized);
+        var matches = new List<string>();
+        foreach (var entry in new DirectoryInfo(dirFull).EnumerateFiles())
+        {
+            if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+            if (!AudioExtensions.Contains(entry.Extension)) continue;
+            if (!System.IO.Path.GetFileNameWithoutExtension(entry.Name).Equals(stem, StringComparison.OrdinalIgnoreCase)) continue;
+            var candidate = Join(dirRel, entry.Name);
+            Relative(candidate);
+            ResolveUnderValidatedRoot(validatedRoot, candidate);
+            matches.Add(candidate);
+        }
+        if (matches.Count == 1) return matches[0];
+        throw new IOException("CUE audio dependency unavailable");
+    }
 
     public static string Relative(string value, bool allowRoot = false)
     {
@@ -188,8 +230,17 @@ public static partial class LanFiles
             if (cueLength > 2_000_000) throw new IOException("CUE too large");
             string text;
             if (cueCacheDirectory != null) text = await LanCueMetadataCache.Text(cueCacheDirectory, validatedRoot, cue, cancel);
-            else { using var cueStream = OpenRead(validatedRoot, cue); using var cueReader = new StreamReader(cueStream, Encoding.UTF8, true); text = await cueReader.ReadToEndAsync(cancel); Interlocked.Add(ref FileMetadata.SidecarParseBytes, cueStream.Position); }
-            if (text.Contains('\uFFFD')) throw new IOException("CUE encoding cannot be safely resolved; convert to UTF-8");
+            else
+            {
+                using var cueStream = OpenRead(validatedRoot, cue);
+                using var cueBuffer = new MemoryStream();
+                await cueStream.CopyToAsync(cueBuffer, cancel);
+                if (cueBuffer.Length > 2_000_000) throw new IOException("CUE too large");
+                Interlocked.Add(ref FileMetadata.SidecarParseBytes, cueBuffer.Length);
+                text = CharsetDetector.DecodeStrictOrNull(cueBuffer.ToArray()) ?? throw new IOException("CUE encoding cannot be safely resolved; convert to UTF-8");
+            }
+            if (text.StartsWith('\uFEFF')) text = text[1..];
+            if (text.Contains('\0') || text.Contains('\uFFFD')) throw new IOException("CUE encoding cannot be safely resolved; convert to UTF-8");
             if (Regex.Matches(text, @"^\s*FILE\b", RegexOptions.IgnoreCase | RegexOptions.Multiline).Count != CueFile().Matches(text).Count)
                 throw new IOException("Malformed CUE FILE declaration");
             var cueModel = JeekMusic.Core.Library.CueParser.Parse(text);
@@ -199,12 +250,10 @@ public static partial class LanFiles
                 name = name.Replace('\\', '/');
                 if (name.StartsWith('/') || name.Contains(':')) throw new IOException("Rooted CUE FILE path");
                 var dependency = System.IO.Path.GetFullPath(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(full)!, name));
-                var dep = System.IO.Path.GetRelativePath(validatedRoot, dependency).Replace('\\', '/');
+                var declaredDep = System.IO.Path.GetRelativePath(validatedRoot, dependency).Replace('\\', '/');
                 // Dot segments are permitted only after normalization proves they remain inside this root.
-                Relative(dep);
+                var dep = ResolveCueDependencyUnderValidatedRoot(validatedRoot, declaredDep);
                 var audio = ResolveUnderValidatedRoot(validatedRoot, dep);
-                var audioExtension = System.IO.Path.GetExtension(audio).ToLowerInvariant();
-                if (!File.Exists(audio) || !Extensions.Contains(audioExtension) || audioExtension is ".cue" or ".lrc" or ".jpg" or ".jpeg" or ".png" or ".webp") throw new IOException("CUE audio dependency unavailable");
                 Add(dep);
                 if (++dependencyCount > 100_000 || required.Count >= 1000 || (workMemory += 32L) > budget.Memory) throw new IOException("CUE dependency budget exceeded");
                 required.Add(dep);

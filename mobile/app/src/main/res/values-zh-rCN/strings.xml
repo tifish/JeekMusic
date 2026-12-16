@@ -248,6 +248,9 @@
     <string name="info_year">年份</string>
     <string name="info_genre">流派</string>
     <string name="info_track">音轨</string>
+    <string name="info_cue">CUE 整轨</string>
+    <string name="info_cue_value">第 %1$d 首，%2$s – %3$s</string>
+    <string name="info_cue_end">结尾</string>
 
 
     <string name="settings_tabs">标签栏</string>

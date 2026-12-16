@@ -433,8 +433,8 @@ class LanSyncStore @Inject constructor(@param:ApplicationContext context: Contex
             val m = mappings.getJSONObject(i)
             if(!LanMappingTargets.isCurrent(m)) continue
             val prefix = m.getString("volume") + ":" + m.getString("relative")
-            if (!fileKey.startsWith(prefix)) continue
-            for (cue in fileDatabase.cues(m.getString("key"), fileKey.removePrefix(prefix))) {
+            if (!fileKey.startsWith(prefix, ignoreCase = true)) continue
+            for (cue in fileDatabase.cues(m.getString("key"), fileKey.substring(prefix.length))) {
                 found += m.getString("relative") + LanProtocol.relative(cue)
             }
         }

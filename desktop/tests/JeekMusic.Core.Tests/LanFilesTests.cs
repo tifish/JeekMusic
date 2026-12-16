@@ -53,6 +53,28 @@ public sealed class LanFilesTests : IDisposable
         Assert.Contains(files, f => f.Path == "Shared/disc.wav"); Assert.Contains(files, f => f.Path == "Shared/cover.jpg"); Assert.DoesNotContain(files, f => f.Path.StartsWith("Other/"));
         Assert.Contains("Shared/disc.wav", files.Single(f => f.Path.EndsWith(".cue")).Dependencies!);
     }
+    [Fact]
+    public async Task CueSupportsGbkEncodingBomFirstLineAndCue5ExtensionMismatch()
+    {
+        var gbkCue = "PERFORMER \"阿卡多\"\r\nTITLE \"魔鬼的颤音\"\r\nFILE \"Accardo.wav\" WAVE\r\n  TRACK 01 AUDIO\r\n    TITLE \"第一首\"\r\n    INDEX 01 00:00:00\r\n  TRACK 02 AUDIO\r\n    TITLE \"第二首\"\r\n    INDEX 01 03:00:00\r\n";
+        var fullCue = Path.Combine(_root, "Accardo/Accardo.cue");
+        Directory.CreateDirectory(Path.GetDirectoryName(fullCue)!);
+        File.WriteAllBytes(fullCue, JeekMusic.Core.Text.Encodings.Gbk.GetBytes(gbkCue));
+        Put("Accardo/Accardo.flac", "fLaC-fake");
+
+        // UTF-8 BOM 且首行即为 FILE 声明
+        var bomCue = Path.Combine(_root, "BomFirst/disc.cue");
+        Directory.CreateDirectory(Path.GetDirectoryName(bomCue)!);
+        File.WriteAllBytes(bomCue, [0xEF, 0xBB, 0xBF, .. System.Text.Encoding.UTF8.GetBytes("FILE \"disc.flac\" WAVE\nTRACK 01 AUDIO\n INDEX 01 00:00:00\nTRACK 02 AUDIO\n INDEX 01 02:00:00\n")]);
+        Put("BomFirst/disc.flac", "fLaC-fake");
+
+        var cacheDir = Path.Combine(_root, ".cue-cache");
+        var files = await LanFiles.Manifest(_root, ["Accardo", "BomFirst"], cueCacheDirectory: cacheDir);
+        var accardoEntry = files.Single(f => f.Path == "Accardo/Accardo.cue");
+        Assert.Contains("Accardo/Accardo.flac", accardoEntry.Dependencies!);
+        var bomEntry = files.Single(f => f.Path == "BomFirst/disc.cue");
+        Assert.Contains("BomFirst/disc.flac", bomEntry.Dependencies!);
+    }
     [Theory]
     [InlineData("../outside.wav")][InlineData("C:\\outside.wav")][InlineData("/outside.wav")][InlineData("..\\outside.wav")]
     public async Task CueCannotEscapeRoot(string dependency)

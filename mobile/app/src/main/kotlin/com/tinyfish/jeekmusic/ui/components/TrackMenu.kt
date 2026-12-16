@@ -464,6 +464,11 @@ private fun SongInfoDialog(track: TrackEntity, viewModel: TrackMenuViewModel, on
         text = {
             Column(Modifier.verticalScrollWithScrollbar(rememberScrollState())) {
                 InfoRow(R.string.info_path, track.relativePath + track.fileName)
+                track.cueTrackNo?.let { cueNo ->
+                    val start = formatDuration(track.startMs ?: 0L)
+                    val end = track.endMs?.let(::formatDuration) ?: stringResource(R.string.info_cue_end)
+                    InfoRow(R.string.info_cue, stringResource(R.string.info_cue_value, cueNo, start, end))
+                }
                 InfoRow(R.string.info_album, track.album)
                 InfoRow(R.string.info_track, listOfNotNull(track.discNo?.let { "$it-" }, track.trackNo?.toString()).joinToString("").ifEmpty { null })
                 InfoRow(R.string.info_year, track.year?.toString())

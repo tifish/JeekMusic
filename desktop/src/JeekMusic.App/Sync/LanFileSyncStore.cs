@@ -257,7 +257,7 @@ internal sealed partial class LanFileSyncStore:IDisposable
         if(!File.Exists(part) || new FileInfo(part).Length!=task["size"]!.GetValue<long>())throw new LanFileDeferred("upload_incomplete");
         using(var owned=LanFileMutation.OpenPrivate(part,false))
             if(S(task["partialIdentity"])!=LanFileMutation.Identity(owned) || S(task["partialStamp"])!=FileMetadata.Stamp(owned.SafeFileHandle))throw new LanFileConflict("private_staging_changed");
-        var references=await LanFileContent.Validate(part,path,ct);
+        var references=await LanFileContent.Validate(part,path,ct,root);
         foreach(var reference in references) {
             PathAllowed(scope,reference);
             await using var audio=LanFiles.OpenRead(root,reference);

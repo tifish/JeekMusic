@@ -2,9 +2,14 @@ package com.tinyfish.jeekmusic.data.library
 
 import android.content.Context
 import android.net.Uri
+import android.os.Environment
+import android.os.storage.StorageManager
 import android.provider.DocumentsContract
+import android.util.Log
 import com.tinyfish.jeekmusic.data.db.LibraryFolderEntity
+import com.tinyfish.jeekmusic.data.scanner.SafPaths
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -45,37 +50,51 @@ class DocumentTree @Inject constructor(
             ListResult.NotFound, ListResult.Failed -> emptyList()
         }
 
-    internal fun listDetailed(folder: LibraryFolderEntity, relativePath: String): ListResult = try {
-        val treeUri = Uri.parse(folder.treeUri)
-        val children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, directoryDocumentId(folder, relativePath))
-        val cursor = context.contentResolver.query(
-            children,
-            arrayOf(
-                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                DocumentsContract.Document.COLUMN_MIME_TYPE,
-            ),
-            null, null, null,
-        )
-        if (cursor == null) {
-            ListResult.Failed
-        } else {
-            cursor.use { c ->
-                ListResult.Ok(
-                    buildList {
-                        while (c.moveToNext()) {
-                            add(Child(c.getString(0), c.getString(1), c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR))
-                        }
-                    },
-                )
+    internal fun listDetailed(folder: LibraryFolderEntity, relativePath: String): ListResult {
+        val safResult = try {
+            val treeUri = Uri.parse(folder.treeUri)
+            val children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, directoryDocumentId(folder, relativePath))
+            val cursor = context.contentResolver.query(
+                children,
+                arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE,
+                ),
+                null, null, null,
+            )
+            if (cursor == null) {
+                logWarn("SAF list returned null cursor for ${folder.volumeName}:$relativePath")
+                ListResult.Failed
+            } else {
+                cursor.use { c ->
+                    ListResult.Ok(
+                        buildList {
+                            while (c.moveToNext()) {
+                                add(Child(c.getString(0), c.getString(1), c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR))
+                            }
+                        },
+                    )
+                }
             }
+        } catch (e: java.io.FileNotFoundException) {
+            ListResult.NotFound
+        } catch (e: IllegalArgumentException) {
+            if (isMissingFileError(e)) ListResult.NotFound else {
+                logWarn("SAF list failed for ${folder.volumeName}:$relativePath", e)
+                ListResult.Failed
+            }
+        } catch (e: Throwable) {
+            logWarn("SAF list failed for ${folder.volumeName}:$relativePath", e)
+            ListResult.Failed
         }
-    } catch (e: java.io.FileNotFoundException) {
-        ListResult.NotFound
-    } catch (e: IllegalArgumentException) {
-        if (isMissingFileError(e)) ListResult.NotFound else ListResult.Failed
-    } catch (_: Throwable) {
-        ListResult.Failed
+        if (safResult is ListResult.Ok) return safResult
+        val fallback = listViaFilesystemFallback(folder, relativePath)
+        if (fallback is ListResult.Ok) {
+            logWarn("SAF list ${if (safResult is ListResult.NotFound) "not found" else "failed"} for ${folder.volumeName}:$relativePath; recovered via File fallback (${fallback.children.size} items)")
+            return fallback
+        }
+        return safResult
     }
 
     fun read(folder: LibraryFolderEntity, documentId: String): ByteArray? =
@@ -84,15 +103,33 @@ class DocumentTree @Inject constructor(
             ReadResult.NotFound, ReadResult.Failed -> null
         }
 
-    internal fun readDetailed(folder: LibraryFolderEntity, documentId: String): ReadResult = try {
-        val stream = context.contentResolver.openInputStream(documentUri(folder, documentId))
-        if (stream == null) ReadResult.Failed else ReadResult.Ok(stream.use { it.readBytes() })
-    } catch (e: java.io.FileNotFoundException) {
-        ReadResult.NotFound
-    } catch (e: IllegalArgumentException) {
-        if (isMissingFileError(e)) ReadResult.NotFound else ReadResult.Failed
-    } catch (_: Throwable) {
-        ReadResult.Failed
+    internal fun readDetailed(folder: LibraryFolderEntity, documentId: String): ReadResult {
+        val safResult = try {
+            val stream = context.contentResolver.openInputStream(documentUri(folder, documentId))
+            if (stream == null) {
+                logWarn("SAF read returned null stream for $documentId")
+                ReadResult.Failed
+            } else {
+                ReadResult.Ok(stream.use { it.readBytes() })
+            }
+        } catch (e: java.io.FileNotFoundException) {
+            ReadResult.NotFound
+        } catch (e: IllegalArgumentException) {
+            if (isMissingFileError(e)) ReadResult.NotFound else {
+                logWarn("SAF read failed for $documentId", e)
+                ReadResult.Failed
+            }
+        } catch (e: Throwable) {
+            logWarn("SAF read failed for $documentId", e)
+            ReadResult.Failed
+        }
+        if (safResult is ReadResult.Ok) return safResult
+        val fallback = readViaFilesystemFallback(folder, documentId, maxBytes = null)
+        if (fallback is ReadResult.Ok) {
+            logWarn("SAF read ${if (safResult is ReadResult.NotFound) "not found" else "failed"} for $documentId; recovered via File fallback (${fallback.bytes.size} bytes)")
+            return fallback
+        }
+        return safResult
     }
 
     private fun isMissingFileError(error: Throwable): Boolean {
@@ -107,8 +144,79 @@ class DocumentTree @Inject constructor(
     }
 
     /** Bound allocation before reading a sync file from another device. */
-    fun readLimited(folder: LibraryFolderEntity, documentId: String, maxBytes: Int): ByteArray? = runCatching {
-        context.contentResolver.openInputStream(documentUri(folder, documentId))?.use { input ->
+    fun readLimited(folder: LibraryFolderEntity, documentId: String, maxBytes: Int): ByteArray? {
+        val safBytes = try {
+            context.contentResolver.openInputStream(documentUri(folder, documentId))?.use { input ->
+                readStreamLimited(input, maxBytes)
+            }
+        } catch (e: Throwable) {
+            logWarn("SAF readLimited failed for $documentId", e)
+            null
+        }
+        if (safBytes != null) return safBytes
+        return when (val fallback = readViaFilesystemFallback(folder, documentId, maxBytes)) {
+            is ReadResult.Ok -> {
+                logWarn("SAF readLimited unavailable for $documentId; recovered via File fallback (${fallback.bytes.size} bytes)")
+                fallback.bytes
+            }
+            ReadResult.NotFound, ReadResult.Failed -> null
+        }
+    }
+
+    private fun hasAllFilesAccess(): Boolean = runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)
+
+    private fun volumeDirectory(volumeName: String): File? = runCatching {
+        context.getSystemService(StorageManager::class.java)
+            ?.storageVolumes
+            ?.singleOrNull { it.mediaStoreVolumeName == volumeName }
+            ?.directory
+    }.getOrNull()
+
+    private fun listViaFilesystemFallback(folder: LibraryFolderEntity, relativePath: String): ListResult {
+        if (!hasAllFilesAccess()) return ListResult.Failed
+        val volumeRoot = volumeDirectory(folder.volumeName) ?: return ListResult.Failed
+        return listFromDirectory(volumeRoot, folder, relativePath)
+    }
+
+    private fun readViaFilesystemFallback(folder: LibraryFolderEntity, documentId: String, maxBytes: Int?): ReadResult {
+        if (!hasAllFilesAccess()) return ReadResult.Failed
+        val path = SafPaths.fromTreeDocumentId(documentId) ?: return ReadResult.Failed
+        val volumeRoot = volumeDirectory(path.volumeName) ?: return ReadResult.Failed
+        return readFromDirectory(volumeRoot, path.relativePath.trimEnd('/'), maxBytes)
+    }
+
+    private fun logWarn(message: String, error: Throwable? = null) {
+        runCatching { if (error != null) Log.w(TAG, message, error) else Log.w(TAG, message) }
+    }
+
+    fun documentUri(folder: LibraryFolderEntity, documentId: String): Uri =
+        DocumentsContract.buildDocumentUriUsingTree(Uri.parse(folder.treeUri), documentId)
+
+    companion object {
+        private const val TAG = "DocumentTree"
+
+        /** App 在每个音乐文件夹根下的目录：备份、在线封面、在线歌词。 */
+        const val APP_DIR = ".jeekmusic"
+
+        /** 音乐文件夹根下 `.jeekmusic/<name>/` 的相对路径，用于 [list]。 */
+        fun appPath(folder: LibraryFolderEntity, name: String) = "${folder.relativePath}$APP_DIR/$name/"
+
+        /** 歌曲所在目录在 SAF 树中的 documentId（前缀匹配兼容大小写差异，如 music/ 与 Music/）。 */
+        fun directoryDocumentId(folder: LibraryFolderEntity, relativePath: String): String {
+            val prefix = folder.relativePath
+            val rest = when {
+                prefix.isEmpty() -> relativePath
+                relativePath.startsWith(prefix, ignoreCase = true) -> relativePath.substring(prefix.length)
+                else -> relativePath
+            }.trimEnd('/')
+            return when {
+                rest.isEmpty() -> folder.treeDocumentId
+                folder.treeDocumentId.endsWith(":") -> folder.treeDocumentId + rest
+                else -> "${folder.treeDocumentId.trimEnd('/')}/$rest"
+            }
+        }
+
+        internal fun readStreamLimited(input: java.io.InputStream, maxBytes: Int): ByteArray? {
             val output = java.io.ByteArrayOutputStream()
             val buffer = ByteArray(16 * 1024)
             while (true) {
@@ -117,27 +225,56 @@ class DocumentTree @Inject constructor(
                 if (output.size() + count > maxBytes) return null
                 output.write(buffer, 0, count)
             }
-            output.toByteArray()
+            return output.toByteArray()
         }
-    }.getOrNull()
 
-    fun documentUri(folder: LibraryFolderEntity, documentId: String): Uri =
-        DocumentsContract.buildDocumentUriUsingTree(Uri.parse(folder.treeUri), documentId)
+        /** 在已授所有文件访问权时，按路径逐级（大小写不敏感）定位真实文件/目录，并校验不逃逸卷根。 */
+        internal fun resolveCaseInsensitiveFile(volumeRoot: File, relativePath: String): File? {
+            val rootCanonical = runCatching { volumeRoot.canonicalFile }.getOrNull() ?: return null
+            val trimmed = relativePath.trim('/')
+            if (trimmed.isEmpty()) return rootCanonical
+            val direct = File(rootCanonical, trimmed)
+            val candidate = if (direct.exists()) {
+                direct
+            } else {
+                var current = rootCanonical
+                for (segment in trimmed.split('/')) {
+                    if (segment.isEmpty() || segment == ".") continue
+                    if (segment == "..") return null
+                    val exact = File(current, segment)
+                    current = when {
+                        exact.exists() -> exact
+                        else -> current.listFiles()?.firstOrNull { it.name.equals(segment, ignoreCase = true) } ?: return null
+                    }
+                }
+                current
+            }
+            val canonical = runCatching { candidate.canonicalFile }.getOrNull() ?: return null
+            val rootPrefix = rootCanonical.path.trimEnd(File.separatorChar) + File.separatorChar
+            return if (canonical.path == rootCanonical.path || canonical.path.startsWith(rootPrefix)) canonical else null
+        }
 
-    companion object {
-        /** App 在每个音乐文件夹根下的目录：备份、在线封面、在线歌词。 */
-        const val APP_DIR = ".jeekmusic"
+        internal fun listFromDirectory(volumeRoot: File, folder: LibraryFolderEntity, relativePath: String): ListResult {
+            val dir = resolveCaseInsensitiveFile(volumeRoot, relativePath) ?: return ListResult.NotFound
+            if (!dir.isDirectory) return ListResult.NotFound
+            val files = dir.listFiles() ?: return ListResult.Failed
+            val dirId = directoryDocumentId(folder, relativePath)
+            return ListResult.Ok(files.map { child -> Child(childDocumentId(dirId, child.name), child.name, child.isDirectory) })
+        }
 
-        /** 音乐文件夹根下 `.jeekmusic/<name>/` 的相对路径，用于 [list]。 */
-        fun appPath(folder: LibraryFolderEntity, name: String) = "${folder.relativePath}$APP_DIR/$name/"
-
-        /** 歌曲所在目录在 SAF 树中的 documentId。 */
-        fun directoryDocumentId(folder: LibraryFolderEntity, relativePath: String): String {
-            val rest = relativePath.removePrefix(folder.relativePath).trimEnd('/')
-            return when {
-                rest.isEmpty() -> folder.treeDocumentId
-                folder.treeDocumentId.endsWith(":") -> folder.treeDocumentId + rest
-                else -> "${folder.treeDocumentId.trimEnd('/')}/$rest"
+        internal fun readFromDirectory(volumeRoot: File, relativePath: String, maxBytes: Int? = null): ReadResult {
+            val file = resolveCaseInsensitiveFile(volumeRoot, relativePath) ?: return ReadResult.NotFound
+            if (!file.isFile) return ReadResult.NotFound
+            if (maxBytes != null && file.length() > maxBytes) return ReadResult.Failed
+            return try {
+                val bytes = if (maxBytes != null) {
+                    file.inputStream().use { readStreamLimited(it, maxBytes) } ?: return ReadResult.Failed
+                } else {
+                    file.readBytes()
+                }
+                ReadResult.Ok(bytes)
+            } catch (_: Throwable) {
+                ReadResult.Failed
             }
         }
     }

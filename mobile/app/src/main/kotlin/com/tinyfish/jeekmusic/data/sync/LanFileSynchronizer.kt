@@ -50,7 +50,9 @@ internal class LanFileSynchronizer(private val context: Context,private val db: 
     private fun privatePart(mapping: JSONObject,path: String,hash: String)=File(partials,LanProtocol.sha((mapping.getString("key")+"/"+path+"/"+hash).toByteArray())+".part")
     private fun cueReferences(part: File,path: String): List<String> {
         if(part.length()>2_000_000)throw LanLocalDeferred("cue_byte_budget")
-        val text=Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT).decode(java.nio.ByteBuffer.wrap(part.readBytes())).toString()
+        val text=com.tinyfish.jeekmusic.data.scanner.CharsetDetector.decodeStrictOrNull(part.readBytes())
+            ?.removePrefix("\uFEFF")
+            ?: throw LanLocalDeferred("cue_encoding_invalid")
         val declarations=Regex("""(?im)^\s*FILE\s+(?:"([^"]+)"|(\S+))\s+\S+\s*$""").findAll(text).toList()
         if(declarations.size !in 1..1000 || Regex("""(?im)^\s*FILE\b""").findAll(text).count()!=declarations.size)throw LanLocalDeferred("cue_invalid")
         return declarations.map { match ->
@@ -60,6 +62,26 @@ internal class LanFileSynchronizer(private val context: Context,private val db: 
             for(segment in raw.split('/'))when(segment) { "","."->Unit;".."->if(parts.isEmpty())throw LanLocalDeferred("cue_path_invalid") else parts.removeAt(parts.lastIndex);else->parts+=segment }
             LanProtocol.relative(parts.joinToString("/"))
         }.distinct()
+    }
+    private suspend fun resolveCueDependency(io: LanLocalFiles, reference: String): Pair<String, JSONObject> {
+        val exact=io.observe(reference)
+        if(meta(exact)!=null)return reference to exact
+        // CUE-5: .cue 里声明 .wav 等扩展名，但实际音频是同目录同名 .flac / .wav
+        val dir=reference.substringBeforeLast('/',"")
+        val name=reference.substringAfterLast('/')
+        val stem=name.substringBeforeLast('.',name)
+        if(stem.isNotEmpty()) {
+            val matches=listOf("flac","wav").mapNotNull { ext ->
+                val candidate=if(dir.isEmpty()) "$stem.$ext" else "$dir/$stem.$ext"
+                if(candidate.equals(reference,true)) null
+                else runCatching { LanProtocol.relative(candidate) }.getOrNull()?.let { rel ->
+                    val observed=io.observe(rel)
+                    if(meta(observed)!=null) rel to observed else null
+                }
+            }
+            if(matches.size==1)return matches[0]
+        }
+        return reference to exact
     }
     private fun privateBytes(): Long {
         val old=System.currentTimeMillis()-2*60*60*1000L
@@ -140,12 +162,15 @@ internal class LanFileSynchronizer(private val context: Context,private val db: 
         if(path.endsWith(".cue",true)) {
             val selection=mapping.getJSONArray("selection").let { a -> List(a.length()) { a.getString(it) } }
             val dependencies=cueReferences(part,path)
-            for(reference in dependencies) {
+            val resolved=mutableListOf<String>()
+            for(declared in dependencies) {
+                val (reference,here)=resolveCueDependency(io,declared)
                 if(!selected(reference,selection) || db.held(mapping.getString("key"),reference))throw LanLocalDeferred("cue_dependency_outside_selection_or_conflicted")
-                val here=io.observe(reference);val there=call(client,scope,"file_probe",JSONObject().put("path",reference))
+                val there=call(client,scope,"file_probe",JSONObject().put("path",reference))
                 if(meta(here)==null || !equivalent(mapping,reference,here,there))throw LanLocalDeferred("cue_dependency_not_synchronized")
+                resolved+=reference
             }
-            local.put("dependencies",JSONArray(dependencies))
+            local.put("dependencies",JSONArray(resolved.distinct()))
         }
         val begin=call(client,scope,"file_begin",JSONObject().put("operation",row.getString("operation")).put("path",path).put("stamp",desired).put("size",part.length()).put("modifiedNs",local.optLong("modifiedNs")).put("editedAtMs",local.optLong("editedAtMs")).put("expectedStamp",remoteHash ?: JSONObject.NULL).put("expectedVersion",row.opt("expectedVersion") ?: JSONObject.NULL).put("baselineVersion",baseline?.optString("version").orEmpty()).put("resolve",resolve))
         if(LanUploadProgress.restartRequired(begin))store(row,"aborted")
@@ -368,11 +393,14 @@ internal class LanFileSynchronizer(private val context: Context,private val db: 
                                     val part=download(client,scope,mapping,path,remote,planId,inside,report,notifyProgress,io,meta(local))
                                     if(cues) {
                                         val dependencies=cueReferences(part,path)
-                                        for(reference in dependencies) {
-                                            val here=io.observe(reference);val there=if(selected(reference,selection))call(client,scope,"file_probe",JSONObject().put("path",reference)) else db.entry(key,"remote",reference)
+                                        val resolved=mutableListOf<String>()
+                                        for(declared in dependencies) {
+                                            val (reference,here)=resolveCueDependency(io,declared)
+                                            val there=if(selected(reference,selection))call(client,scope,"file_probe",JSONObject().put("path",reference)) else db.entry(key,"remote",reference)
                                             if(db.held(key,reference) || meta(here)==null || !equivalent(mapping,reference,here,there))throw LanLocalDeferred("cue_dependency_not_synchronized")
+                                            resolved+=reference
                                         }
-                                        remote.put("dependencies",JSONArray(dependencies))
+                                        remote.put("dependencies",JSONArray(resolved.distinct()))
                                     }
                                     transaction=transaction(mapping,scope,path,"download",stamp(local),stamp(remote),version,remote.getLong("size")).put("part",part.name).put("modifiedNs",remote.getLong("modifiedNs")).put("editedAtMs",remote.optLong("editedAtMs")).put("sourceVersion",meta(remote)).put("expectedVersion",meta(local) ?: JSONObject.NULL)
                                     store(transaction,"created");io.indexChanged(fileIndex,path);beforeChange(path,remote,false)
@@ -408,7 +436,7 @@ internal class LanFileSynchronizer(private val context: Context,private val db: 
                                 if(inside)ack(client,scope,mapping,path,local,remote,baseline,decision.action,transaction ?: pending) else { db.dependencyBaseline(key,path,meta(local)!!,meta(remote)!!);if(transaction!=null)db.confirmed(transaction) }
                                 report.actions[decision.action]=(report.actions[decision.action] ?: 0)+1
                             }
-                            if(cues && decision.action!="none" && meta(local)!=null)beforeChange(path,remote,false)
+                            if(cues && decision.action!="none" && meta(local)!=null)beforeChange(path,if(decision.action=="upload") local else remote,false)
                             if(sharedConflicts && (sharedConflictActive || db.issueForPath(key,path)!=null))call(client,scope,"file_conflict_clear",JSONObject().put("path",path).put("localVersion",meta(local) ?: JSONObject.NULL).put("remoteVersion",meta(remote) ?: JSONObject.NULL))
                             db.resolved(key,path)
                             if(decision.action!="none")afterChange()

@@ -28,31 +28,45 @@ public static partial class CueParser
 
         string? fileName = null;
         var tracks = new List<CueTrack>();
+        var fallbackTracks = new List<CueTrack>();
+        var inTrack = false;
         int? trackNumber = null;
         string? trackTitle = null, trackPerformer = null;
         long? trackStart = null;
+        long? trackIndex00 = null;
 
         void EndTrack()
         {
-            if (trackNumber is not { } number) return;
-            if (trackStart is { } start) tracks.Add(new CueTrack(number, trackTitle, trackPerformer ?? performer, start));
+            if (trackNumber is { } number)
+            {
+                if (trackStart is { } start)
+                    tracks.Add(new CueTrack(number, trackTitle, trackPerformer ?? performer, start));
+                else if (trackIndex00 is { } index00)
+                    fallbackTracks.Add(new CueTrack(number, trackTitle, trackPerformer ?? performer, index00));
+            }
             trackNumber = null;
             trackTitle = null;
             trackPerformer = null;
             trackStart = null;
+            trackIndex00 = null;
         }
 
         void EndFile()
         {
             EndTrack();
-            if (fileName is not null) files.Add(new CueFile(fileName, tracks));
+            var resolved = tracks.Count > 0 ? tracks : fallbackTracks;
+            if (fileName is not null) files.Add(new CueFile(fileName, resolved));
             fileName = null;
+            inTrack = false;
             tracks = [];
+            fallbackTracks = [];
         }
 
+        if (text.StartsWith('\uFEFF')) text = text[1..];
         foreach (var raw in Lines(text))
         {
-            var match = Line().Match(raw);
+            var cleaned = raw.StartsWith('\uFEFF') ? raw[1..] : raw;
+            var match = Line().Match(cleaned);
             if (!match.Success) continue;
             var command = match.Groups[1].Value.ToUpperInvariant();
             var args = match.Groups[2].Value;
@@ -63,25 +77,60 @@ public static partial class CueParser
                     fileName = ParseFileName(args);
                     break;
                 case "TRACK":
+                {
                     EndTrack();
-                    trackNumber = int.TryParse(Before(args, ' '), out var n) ? n : null;
+                    inTrack = true;
+                    var parts = Whitespace().Split(args.Trim());
+                    var number = parts.Length > 0 && int.TryParse(parts[0], out var n) ? n : (int?)null;
+                    var mode = parts.Length >= 2 ? parts[1] : null;
+                    trackNumber = number is not null && (mode is null || mode.Equals("AUDIO", StringComparison.OrdinalIgnoreCase)) ? number : null;
                     break;
+                }
                 case "TITLE":
-                    if (trackNumber is not null) trackTitle = Unquote(args);
-                    else title = Unquote(args);
+                    if (inTrack)
+                    {
+                        if (trackNumber is not null) trackTitle = Unquote(args);
+                    }
+                    else
+                    {
+                        title = Unquote(args);
+                    }
                     break;
                 case "PERFORMER":
-                    if (trackNumber is not null) trackPerformer = Unquote(args);
-                    else performer = Unquote(args);
+                    if (inTrack)
+                    {
+                        if (trackNumber is not null) trackPerformer = Unquote(args);
+                    }
+                    else
+                    {
+                        performer = Unquote(args);
+                    }
                     break;
                 case "INDEX":
-                    var parts = Whitespace().Split(args);
-                    if (parts.Length == 2 && int.TryParse(parts[0], out var index) && index == 1) trackStart = ParseTime(parts[1]);
+                    if (trackNumber is not null)
+                    {
+                        var parts = Whitespace().Split(args.Trim());
+                        if (parts.Length >= 2 && int.TryParse(parts[0], out var index))
+                        {
+                            if (index == 1) trackStart = ParseTime(parts[1]);
+                            else if (index == 0 && trackIndex00 is null) trackIndex00 = ParseTime(parts[1]);
+                        }
+                    }
                     break;
                 case "REM":
-                    var key = Before(args, ' ').ToUpperInvariant();
-                    var space = args.IndexOf(' ');
-                    var value = Unquote(space >= 0 ? args[(space + 1)..] : "");
+                {
+                    var trimmed = args.Trim();
+                    var split = -1;
+                    for (var i = 0; i < trimmed.Length; i++)
+                    {
+                        if (char.IsWhiteSpace(trimmed[i]))
+                        {
+                            split = i;
+                            break;
+                        }
+                    }
+                    var key = (split >= 0 ? trimmed[..split] : trimmed).ToUpperInvariant();
+                    var value = Unquote(split >= 0 ? trimmed[(split + 1)..] : "");
                     if (key == "DATE")
                     {
                         var y = Year().Match(value);
@@ -92,6 +141,7 @@ public static partial class CueParser
                         genre = value.Length == 0 ? null : value;
                     }
                     break;
+                }
             }
         }
         EndFile();
@@ -116,8 +166,8 @@ public static partial class CueParser
             var quote = rest.IndexOf('"');
             return quote >= 0 ? rest[..quote] : rest;
         }
-        var lastSpace = trimmed.LastIndexOf(' ');
-        var name = lastSpace >= 0 ? trimmed[..lastSpace] : trimmed;
+        var lastSpace = trimmed.LastIndexOfAny([' ', '\t']);
+        var name = lastSpace > 0 ? trimmed[..lastSpace].TrimEnd() : trimmed;
         return name.Length == 0 ? trimmed : name;
     }
 

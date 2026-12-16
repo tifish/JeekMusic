@@ -54,7 +54,7 @@ public static class Encodings
 
 /// <summary>
 /// 文本文件（.cue、.lrc）的编码识别（移动端 CharsetDetector.kt，移动端设计 §8.3）：
-/// BOM → 严格 UTF-8 → GBK / Big5 → UTF-8 替换模式。
+/// BOM → 严格 UTF-8 → GBK / Big5 → Shift-JIS → UTF-8 替换模式。
 ///
 /// Big5 的字节序列往往也是合法的 GBK，所以不能只看能否解码：
 /// 所有双字节都落在 GB2312 区（两个字节都 ≥ 0xA1）时按 GBK；否则先试 Big5（它的第二个字节常小于 0xA1），再试 GBK。
@@ -67,12 +67,84 @@ public static class CharsetDetector
         if (StartsWith(bytes, 0xFF, 0xFE)) return Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2);
         if (StartsWith(bytes, 0xFE, 0xFF)) return Encoding.BigEndianUnicode.GetString(bytes, 2, bytes.Length - 2);
         if (Encodings.DecodeStrict(bytes, Encodings.Utf8) is { } utf8) return utf8;
-        var order = AllPairsInGb2312(bytes) ? new[] { Encodings.Gbk, Encodings.Big5 } : [Encodings.Big5, Encodings.Gbk];
-        foreach (var encoding in order)
+        foreach (var encoding in LegacyCandidateOrder(bytes))
         {
             if (Encodings.DecodeStrict(bytes, encoding) is { } decoded) return decoded;
         }
         return Encoding.UTF8.GetString(bytes);
+    }
+
+    /// <summary>严格解码文本 sidecar（同步校验用）：支持 BOM / UTF-8 / GBK / Big5 / Shift-JIS，拒绝含 NUL 或不可解码二进制。</summary>
+    public static string? DecodeStrictOrNull(byte[] bytes)
+    {
+        string? decoded;
+        if (StartsWith(bytes, 0xEF, 0xBB, 0xBF))
+        {
+            decoded = Encodings.DecodeStrict(bytes, Encodings.Utf8, 3);
+        }
+        else if (StartsWith(bytes, 0xFF, 0xFE))
+        {
+            decoded = Encodings.DecodeStrict(bytes, new UnicodeEncoding(bigEndian: false, byteOrderMark: false, throwOnInvalidBytes: true), 2);
+        }
+        else if (StartsWith(bytes, 0xFE, 0xFF))
+        {
+            decoded = Encodings.DecodeStrict(bytes, new UnicodeEncoding(bigEndian: true, byteOrderMark: false, throwOnInvalidBytes: true), 2);
+        }
+        else
+        {
+            decoded = Encodings.DecodeStrict(bytes, Encodings.Utf8);
+            if (decoded is null)
+            {
+                foreach (var encoding in LegacyCandidateOrder(bytes))
+                {
+                    if (Encodings.DecodeStrict(bytes, encoding) is { } candidate)
+                    {
+                        decoded = candidate;
+                        break;
+                    }
+                }
+            }
+        }
+        if (decoded is null || decoded.Contains('\0') || decoded.Contains('\uFFFD')) return null;
+        return decoded;
+    }
+
+    private static Encoding[] LegacyCandidateOrder(byte[] bytes)
+    {
+        if (LooksLikeShiftJis(bytes)) return [Encodings.ShiftJis, Encodings.Gbk, Encodings.Big5];
+        return AllPairsInGb2312(bytes)
+            ? [Encodings.Gbk, Encodings.Big5, Encodings.ShiftJis]
+            : [Encodings.Big5, Encodings.Gbk, Encodings.ShiftJis];
+    }
+
+    /// <summary>
+    /// Shift-JIS 的双字节区间被 GBK 覆盖；若整段字节满足合法 Shift-JIS 结构且含全角平假名/片假名
+    /// （首字节 0x82/0x83，GB2312 与 Big5 首字节均 >= 0xA1），优先按 Shift-JIS 解码。
+    /// </summary>
+    private static bool LooksLikeShiftJis(byte[] bytes)
+    {
+        var i = 0;
+        var hasKana = false;
+        while (i < bytes.Length)
+        {
+            var b = bytes[i];
+            if (b < 0x80 || b is >= 0xA1 and <= 0xDF)
+            {
+                i++;
+                continue;
+            }
+            if (b is (>= 0x81 and <= 0x9F) or (>= 0xE0 and <= 0xFC))
+            {
+                if (i + 1 >= bytes.Length) return false;
+                var b2 = bytes[i + 1];
+                if (b2 is < 0x40 or > 0xFC or 0x7F) return false;
+                if ((b == 0x82 && b2 is >= 0x9F and <= 0xF1) || (b == 0x83 && b2 is >= 0x40 and <= 0x96)) hasKana = true;
+                i += 2;
+                continue;
+            }
+            return false;
+        }
+        return hasKana;
     }
 
     internal static bool AllPairsInGb2312(byte[] bytes)

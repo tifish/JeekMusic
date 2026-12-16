@@ -200,4 +200,21 @@ public sealed class LanFileSyncStoreTests
         using var f=new Fixture();var source=Path.Combine(f.Directory,"upload.part");Write(source,"MZ synthetic executable envelope"u8.ToArray());
         await Assert.ThrowsAnyAsync<IOException>(()=>LanFileContent.Validate(source,name,default));Assert.Empty(System.IO.Directory.GetFiles(f.Root));
     }
+    [Fact]
+    public async Task CueUploadValidationAcceptsGbkBomAndCue5SameStemAudio()
+    {
+        using var f=new Fixture();
+        var flacPath=Path.Combine(f.Root,"Accardo","Accardo.flac");
+        Directory.CreateDirectory(Path.GetDirectoryName(flacPath)!);
+        Write(flacPath,"fLaCaudio"u8.ToArray());
+        var gbkCue="PERFORMER \"阿卡多\"\r\nFILE \"Accardo.wav\" WAVE\r\n  TRACK 01 AUDIO\r\n    INDEX 01 00:00:00\r\n  TRACK 02 AUDIO\r\n    INDEX 01 05:00:00\r\n";
+        var source=Path.Combine(f.Directory,"upload.cue.part");
+        Write(source,JeekMusic.Core.Text.Encodings.Gbk.GetBytes(gbkCue));
+        var refs=await LanFileContent.Validate(source,"Accardo/Accardo.cue",default,f.Root);
+        Assert.Equal(["Accardo/Accardo.flac"],refs);
+
+        var badBinary=Path.Combine(f.Directory,"bad.cue.part");
+        Write(badBinary,[0x46,0x49,0x00,0x4C,0x45]);
+        await Assert.ThrowsAsync<IOException>(()=>LanFileContent.Validate(badBinary,"Accardo/bad.cue",default,f.Root));
+    }
 }

@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.RegularExpressions;
 using JeekMusic.Core.Sync;
+using JeekMusic.Core.Text;
 
 namespace JeekMusic.Sync;
 
@@ -9,7 +10,7 @@ internal static partial class LanFileContent
     static readonly HashSet<string> Audio=[".mp3",".flac",".m4a",".mp4",".aac",".ogg",".oga",".opus",".wav",".mka",".amr"];
     static readonly HashSet<string> Sidecars=[".cue",".lrc",".jpg",".jpeg",".png",".webp"];
     public static bool Supported(string path)=>Audio.Contains(Path.GetExtension(path).ToLowerInvariant()) || Sidecars.Contains(Path.GetExtension(path).ToLowerInvariant());
-    public static async Task<IReadOnlyList<string>> Validate(string source,string relative,CancellationToken ct)
+    public static async Task<IReadOnlyList<string>> Validate(string source,string relative,CancellationToken ct,string? root=null)
     {
         var ext=Path.GetExtension(relative).ToLowerInvariant();if(!Supported(relative))throw new IOException("Unsupported upload extension");
         await using var input=new FileStream(source,FileMode.Open,FileAccess.Read,FileShare.Read,4096,FileOptions.Asynchronous);
@@ -28,8 +29,11 @@ internal static partial class LanFileContent
         if(!valid)throw new IOException("Upload container signature rejected");
         if(ext is not (".cue" or ".lrc"))return [];
         if(input.Length>2_000_000)throw new IOException("Text sidecar budget exceeded");
-        input.Position=0;using var reader=new StreamReader(input,new UTF8Encoding(false,true),detectEncodingFromByteOrderMarks:true,leaveOpen:true);var text=await reader.ReadToEndAsync(ct);
-        if(text.Contains('\0') || text.Contains('\uFFFD'))throw new IOException("Invalid text sidecar");
+        input.Position=0;
+        using var buffer=new MemoryStream((int)input.Length);
+        await input.CopyToAsync(buffer,ct);
+        var text=CharsetDetector.DecodeStrictOrNull(buffer.ToArray()) ?? throw new IOException("Invalid text sidecar");
+        if(text.StartsWith('\uFEFF'))text=text[1..];
         if(ext!=".cue")return [];
         var references=new List<string>();
         var lines=Regex.Matches(text,@"^\s*FILE\b",RegexOptions.IgnoreCase|RegexOptions.Multiline);var declarations=CueFile().Matches(text);
@@ -42,7 +46,15 @@ internal static partial class LanFileContent
             var parts=new List<string>();foreach(var part in (directory+"/"+path).Split('/',StringSplitOptions.RemoveEmptyEntries)) {
                 if(part==".")continue;if(part=="..") { if(parts.Count==0)throw new IOException("Escaping CUE reference rejected");parts.RemoveAt(parts.Count-1); }else parts.Add(part);
             }
-            var normalized=LanFiles.Relative(string.Join('/',parts));if(!Audio.Contains(Path.GetExtension(normalized).ToLowerInvariant()))throw new IOException("Unsupported CUE reference");
+            var normalized=LanFiles.Relative(string.Join('/',parts));
+            if(root is not null)
+            {
+                normalized=LanFiles.ResolveCueDependency(root,normalized);
+            }
+            else if(!Audio.Contains(Path.GetExtension(normalized).ToLowerInvariant()))
+            {
+                throw new IOException("Unsupported CUE reference");
+            }
             references.Add(normalized);
         }
         return references.Distinct(StringComparer.Ordinal).ToArray();

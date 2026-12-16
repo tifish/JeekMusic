@@ -27,6 +27,7 @@ object CueParser {
 
     private val LINE = Regex("""^\s*(\S+)\s*(.*?)\s*$""")
     private val TIME = Regex("""^(\d+):(\d{1,2}):(\d{1,2})$""")
+    private val WHITESPACE = Regex("""\s+""")
 
     fun parse(text: String): CueSheet {
         var title: String? = null
@@ -37,30 +38,46 @@ object CueParser {
 
         var fileName: String? = null
         var tracks = mutableListOf<CueTrack>()
+        var fallbackTracks = mutableListOf<CueTrack>()
+        var inTrack = false
         var trackNumber: Int? = null
         var trackTitle: String? = null
         var trackPerformer: String? = null
         var trackStart: Long? = null
+        var trackIndex00: Long? = null
 
         fun endTrack() {
-            val number = trackNumber ?: return
-            val start = trackStart
-            if (start != null) tracks += CueTrack(number, trackTitle, trackPerformer ?: performer, start)
+            val number = trackNumber
+            if (number != null) {
+                val start = trackStart
+                if (start != null) {
+                    tracks += CueTrack(number, trackTitle, trackPerformer ?: performer, start)
+                } else {
+                    val index00 = trackIndex00
+                    if (index00 != null) fallbackTracks += CueTrack(number, trackTitle, trackPerformer ?: performer, index00)
+                }
+            }
             trackNumber = null
             trackTitle = null
             trackPerformer = null
             trackStart = null
+            trackIndex00 = null
         }
 
         fun endFile() {
             endTrack()
-            fileName?.let { files += CueFile(it, tracks) }
+            // 仅当整个 FILE 段没有任何轨具备 INDEX 01 时，才兜底使用 INDEX 00
+            val resolved = if (tracks.isNotEmpty()) tracks else fallbackTracks
+            fileName?.let { files += CueFile(it, resolved) }
             fileName = null
+            inTrack = false
             tracks = mutableListOf()
+            fallbackTracks = mutableListOf()
         }
 
-        for (raw in text.lineSequence()) {
-            val match = LINE.find(raw) ?: continue
+        val normalized = text.removePrefix("\uFEFF")
+        for (raw in normalized.lineSequence()) {
+            val match = LINE.find(raw.removePrefix("\uFEFF")) ?: continue
             val command = match.groupValues[1].uppercase()
             val args = match.groupValues[2]
             when (command) {
@@ -70,17 +87,37 @@ object CueParser {
                 }
                 "TRACK" -> {
                     endTrack()
-                    trackNumber = args.substringBefore(' ').toIntOrNull()
+                    inTrack = true
+                    val parts = args.trim().split(WHITESPACE)
+                    val number = parts.firstOrNull()?.toIntOrNull()
+                    val mode = parts.getOrNull(1)
+                    // 跳过混合模式 CD 的非 AUDIO 数据轨（如 MODE1/2352），且保留 inTrack=true 防止污染专辑 TITLE/PERFORMER
+                    trackNumber = if (number != null && (mode == null || mode.equals("AUDIO", ignoreCase = true))) number else null
                 }
-                "TITLE" -> if (trackNumber != null) trackTitle = unquote(args) else title = unquote(args)
-                "PERFORMER" -> if (trackNumber != null) trackPerformer = unquote(args) else performer = unquote(args)
-                "INDEX" -> {
-                    val parts = args.split(Regex("\\s+"))
-                    if (parts.size == 2 && parts[0].toIntOrNull() == 1) trackStart = parseTime(parts[1])
+                "TITLE" -> if (inTrack) {
+                    if (trackNumber != null) trackTitle = unquote(args)
+                } else {
+                    title = unquote(args)
+                }
+                "PERFORMER" -> if (inTrack) {
+                    if (trackNumber != null) trackPerformer = unquote(args)
+                } else {
+                    performer = unquote(args)
+                }
+                "INDEX" -> if (trackNumber != null) {
+                    val parts = args.trim().split(WHITESPACE)
+                    if (parts.size >= 2) {
+                        when (parts[0].toIntOrNull()) {
+                            1 -> trackStart = parseTime(parts[1])
+                            0 -> if (trackIndex00 == null) trackIndex00 = parseTime(parts[1])
+                        }
+                    }
                 }
                 "REM" -> {
-                    val key = args.substringBefore(' ').uppercase()
-                    val value = unquote(args.substringAfter(' ', ""))
+                    val trimmed = args.trim()
+                    val splitIdx = trimmed.indexOfFirst { it.isWhitespace() }
+                    val key = (if (splitIdx >= 0) trimmed.substring(0, splitIdx) else trimmed).uppercase()
+                    val value = unquote(if (splitIdx >= 0) trimmed.substring(splitIdx + 1) else "")
                     when (key) {
                         "DATE" -> year = Regex("""\d{4}""").find(value)?.value?.toIntOrNull()
                         "GENRE" -> genre = value.ifEmpty { null }
@@ -105,7 +142,8 @@ object CueParser {
         return if (trimmed.startsWith('"')) {
             trimmed.substring(1).substringBefore('"')
         } else {
-            trimmed.substringBeforeLast(' ').ifEmpty { trimmed }
+            val splitIdx = trimmed.lastIndexOfAny(charArrayOf(' ', '\t'))
+            if (splitIdx > 0) trimmed.substring(0, splitIdx).trimEnd() else trimmed
         }
     }
 

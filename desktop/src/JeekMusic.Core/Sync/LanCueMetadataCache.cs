@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
+using JeekMusic.Core.Text;
 
 namespace JeekMusic.Core.Sync;
 
@@ -18,13 +19,17 @@ public static class LanCueMetadataCache
         var version=FileMetadata.Token(before);
         if(before["size"]!.GetValue<long>()>2_000_000)throw new IOException("CUE too large");
         if(File.Exists(cache) && new FileInfo(cache).Length<=12_100_000) {
-            try { var row=JsonNode.Parse(await File.ReadAllTextAsync(cache,ct));if(row is JsonObject record && record["version"]?.GetValue<string>()==version && record["text"] is JsonValue value)return value.GetValue<string>(); }
+            try { var row=JsonNode.Parse(await File.ReadAllTextAsync(cache,ct));if(row is JsonObject record && record["version"]?.GetValue<string>()==version && record["text"] is JsonValue value && value.GetValue<string>() is { } cached && !cached.Contains('\0') && !cached.Contains('\uFFFD'))return cached; }
             catch(Exception e) when(e is System.Text.Json.JsonException or InvalidOperationException or FormatException) { /* Rebuild only this changed/corrupt private metadata record. */ }
         }
         var records=Directory.EnumerateFiles(directory,"*.json").Select(p=>new FileInfo(p)).ToArray();
         if(records.Length>=4096 && !File.Exists(cache) || records.Sum(f=>f.Length)>=64L*1024*1024)throw new IOException("CUE metadata cache budget exceeded");
-        using var input=LanFiles.OpenRead(root,relative);using var reader=new StreamReader(input,Encoding.UTF8,true);
-        var text=await reader.ReadToEndAsync(ct);Interlocked.Add(ref FileMetadata.SidecarParseBytes,input.Position);
+        using var input=LanFiles.OpenRead(root,relative);
+        using var buffer=new MemoryStream();
+        await input.CopyToAsync(buffer,ct);
+        if(buffer.Length>2_000_000)throw new IOException("CUE too large");
+        Interlocked.Add(ref FileMetadata.SidecarParseBytes,buffer.Length);
+        var text=CharsetDetector.DecodeStrictOrNull(buffer.ToArray()) ?? throw new IOException("CUE encoding cannot be safely resolved; convert to UTF-8");
         if(FileMetadata.Token(FileMetadata.Observe(root,relative))!=version)throw new IOException("CUE changed during parsing");
         var json=new JsonObject { ["version"]=version,["text"]=text }.ToJsonString();
         var temporary=cache+"."+Guid.NewGuid().ToString("N")+".new";await File.WriteAllTextAsync(temporary,json,ct);File.Move(temporary,cache,true);

@@ -1,5 +1,6 @@
 package com.tinyfish.jeekmusic.playback
 
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionParameters
 import com.tinyfish.jeekmusic.data.settings.LowPowerMode
@@ -59,9 +60,49 @@ class OffloadControllerTest {
         assertFalse(controller.enabled)
     }
 
+    @Test
+    fun clippedCueItemDisablesOffloadAndNormalItemRestoresIt() {
+        val fake = FakePlayer()
+        val logs = mutableListOf<String>()
+        val controller = OffloadController(
+            context = null,
+            player = fake.player,
+            logEvent = logs::add,
+            initialScreenOn = true,
+        )
+        controller.mode = LowPowerMode.ALWAYS
+        assertTrue(controller.enabled)
+
+        val cueItem = MediaItem.Builder()
+            .setMediaId("track:1")
+            .setClippingConfiguration(
+                MediaItem.ClippingConfiguration.Builder()
+                    .setStartPositionMs(34_426L)
+                    .setEndPositionMs(576_426L)
+                    .build(),
+            )
+            .build()
+        fake.currentItem = cueItem
+        fake.playing = true
+        controller.onMediaItemChanged(cueItem)
+        assertFalse(controller.enabled)
+        assertTrue(logs.any { "cue clipped" in it })
+
+        // 切回普通整首曲目后应恢复 offload
+        val normalItem = MediaItem.Builder().setMediaId("track:2").build()
+        fake.currentItem = normalItem
+        controller.onMediaItemChanged(normalItem)
+        assertTrue(controller.enabled)
+    }
+
     private class FakePlayer {
         var playing = false
+        var currentItem: MediaItem? = null
         var params: TrackSelectionParameters = TrackSelectionParameters.DEFAULT
+        private val listeners = mutableListOf<Player.Listener>()
+        fun dispatchMediaItemTransition(item: MediaItem?) {
+            listeners.forEach { it.onMediaItemTransition(item, Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) }
+        }
         val player: Player = Proxy.newProxyInstance(
             Player::class.java.classLoader,
             arrayOf(Player::class.java),
@@ -69,8 +110,10 @@ class OffloadControllerTest {
             when (method.name) {
                 "getTrackSelectionParameters" -> params
                 "setTrackSelectionParameters" -> { params = args!![0] as TrackSelectionParameters; null }
+                "getCurrentMediaItem" -> currentItem
                 "isPlaying" -> playing
-                "addListener", "removeListener" -> null
+                "addListener" -> { listeners += args!![0] as Player.Listener; null }
+                "removeListener" -> { listeners -= args!![0] as Player.Listener; null }
                 else -> error("Unexpected player call: ${method.name}")
             }
         } as Player

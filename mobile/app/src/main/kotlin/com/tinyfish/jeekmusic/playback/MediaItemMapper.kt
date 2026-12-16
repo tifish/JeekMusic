@@ -14,6 +14,7 @@ object MediaItemMapper {
 
     const val EXTRA_TRACK_KEY = "track_key"
     const val EXTRA_ALBUM_KEY = "album_key"
+    const val EXTRA_IS_CUE = "is_cue"
 
     /** 手动添加到队列的（"下一首播放""添加到队列"，需求 P-15）；队列重新生成时不动它们。 */
     const val EXTRA_MANUAL = "manual"
@@ -59,6 +60,7 @@ object MediaItemMapper {
             Bundle().apply {
                 putString(EXTRA_TRACK_KEY, track.trackKey)
                 putString(EXTRA_ALBUM_KEY, track.albumKey)
+                if (track.cueTrackNo != null) putBoolean(EXTRA_IS_CUE, true)
                 if (manual) putBoolean(EXTRA_MANUAL, true)
             },
         )

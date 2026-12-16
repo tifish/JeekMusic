@@ -63,6 +63,59 @@
       "lines": [ "REM DATE \"2004-08-03\"", "REM GENRE \"Classical\"" ],
       "encoding": null,
       "expected": { "year": 2004, "genre": "Classical", "files": [] }
+    },
+    {
+      "description": "前导 BOM、非 AUDIO 数据轨跳过且不污染顶层专辑名/艺术家、Tab 与多空格分隔",
+      "lines": [
+        "\uFEFFPERFORMER \"Salvatore Accardo\"",
+        "TITLE \"Diabolus in Musica\"",
+        "REM\tDATE\t1977",
+        "FILE\t\"Accardo - Diabolus in Musica.flac\"\tWAVE",
+        "  TRACK  01  MODE1/2352",
+        "    TITLE \"Data Track\"",
+        "    PERFORMER \"Data\"",
+        "    INDEX 01 00:00:00",
+        "  TRACK\t02\tAUDIO",
+        "    TITLE \"La Risata del Diavolo\"",
+        "    INDEX 00 00:00:00",
+        "    INDEX\t01\t00:00:32",
+        "  TRACK 03 AUDIO",
+        "    TITLE \"La campanella\"",
+        "    INDEX 00 00:00:32",
+        "    INDEX 01 00:34:32"
+      ],
+      "encoding": null,
+      "expected": {
+        "title": "Diabolus in Musica",
+        "performer": "Salvatore Accardo",
+        "year": 1977,
+        "isPerTrack": false,
+        "files": [ { "name": "Accardo - Diabolus in Musica.flac", "tracks": [
+          { "number": 2, "title": "La Risata del Diavolo", "performer": "Salvatore Accardo", "startMs": 426 },
+          { "number": 3, "title": "La campanella", "performer": "Salvatore Accardo", "startMs": 34426 }
+        ] } ]
+      }
+    },
+    {
+      "description": "整个 FILE 所有音轨均缺失 INDEX 01 时兜底回退到 INDEX 00",
+      "lines": [
+        "TITLE \"Fallback Album\"",
+        "FILE \"fallback.flac\" WAVE",
+        "  TRACK 01 AUDIO",
+        "    TITLE \"First\"",
+        "    INDEX 00 00:00:00",
+        "  TRACK 02 AUDIO",
+        "    TITLE \"Second\"",
+        "    INDEX 00 03:15:00"
+      ],
+      "encoding": null,
+      "expected": {
+        "title": "Fallback Album",
+        "files": [ { "name": "fallback.flac", "tracks": [
+          { "number": 1, "title": "First", "performer": null, "startMs": 0 },
+          { "number": 2, "title": "Second", "performer": null, "startMs": 195000 }
+        ] } ]
+      }
     }
   ],
   "parseTime": [

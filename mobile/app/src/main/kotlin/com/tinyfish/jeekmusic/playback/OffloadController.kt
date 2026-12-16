@@ -53,6 +53,9 @@ class OffloadController internal constructor(
 
     private var screenOn = initialScreenOn
 
+    /** 当前曲目是否为 CUE 裁剪播放：硬件 DSP offload 对 ClippingConfiguration 起止边界支持不可靠，CUE 曲目一律禁用 offload。 */
+    private var currentItemClipped = false
+
     /** 播放出错后暂时不用 offload，到下一首再恢复（[suspendUntilNextItem]）。 */
     private var suspendedUntilNextItem = false
 
@@ -98,8 +101,7 @@ class OffloadController internal constructor(
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            suspendedUntilNextItem = false
-            apply("next item", atBoundary = true)
+            onMediaItemChanged(mediaItem)
         }
 
         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
@@ -124,10 +126,10 @@ class OffloadController internal constructor(
         player.removeListener(playerListener)
     }
 
-    /** 按当前档位、屏幕和前后台状态，应该开启 offload 吗。 */
+    /** 按当前档位、曲目类型、屏幕和前后台状态，应该开启 offload 吗。 */
     private val wanted: Boolean
         get() = when {
-            suspendedUntilNextItem || disabledForSession -> false
+            currentItemClipped || suspendedUntilNextItem || disabledForSession -> false
             mode == LowPowerMode.ALWAYS -> true
             mode == LowPowerMode.OFF -> false
             else -> !screenOn || !appForeground
@@ -138,11 +140,17 @@ class OffloadController internal constructor(
         @OptIn(UnstableApi::class)
         get() = player.trackSelectionParameters.audioOffloadPreferences.audioOffloadMode == AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
 
+    internal fun onMediaItemChanged(mediaItem: MediaItem?) {
+        suspendedUntilNextItem = false
+        apply("next item", atBoundary = true, item = mediaItem)
+    }
+
     /**
      * 正在出声时不切换，等下一个时机（见类注释）；[atBoundary] 表示现在正好是换歌或拖动进度的时候，可以切。
      */
     @OptIn(UnstableApi::class)
-    private fun apply(reason: String, atBoundary: Boolean = false) {
+    private fun apply(reason: String, atBoundary: Boolean = false, item: MediaItem? = currentMediaItemSafe()) {
+        currentItemClipped = isClipped(item)
         val preferences = AudioOffloadPreferences.Builder()
             .setAudioOffloadMode(if (wanted) AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED else AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED)
             .setIsGaplessSupportRequired(true)
@@ -152,13 +160,22 @@ class OffloadController internal constructor(
             runCatching { Log.i(TAG, "offload ${if (wanted) "on" else "off"} deferred ($reason)") }
             return
         }
-        logEvent("offload ${if (wanted) "requested" else "not requested"} ($reason, mode $mode, screen ${if (screenOn) "on" else "off"}, ${if (appForeground) "foreground" else "background"})")
+        val extra = if (currentItemClipped) ", cue clipped" else ""
+        logEvent("offload ${if (wanted) "requested" else "not requested"} ($reason, mode $mode, screen ${if (screenOn) "on" else "off"}, ${if (appForeground) "foreground" else "background"}$extra)")
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .setAudioOffloadPreferences(preferences)
             .build()
     }
 
+    private fun currentMediaItemSafe(): MediaItem? = runCatching { player.currentMediaItem }.getOrNull()
+
     private companion object {
         const val TAG = "OffloadController"
+
+        fun isClipped(item: MediaItem?): Boolean {
+            if (item == null) return false
+            if (item.clippingConfiguration != MediaItem.ClippingConfiguration.UNSET) return true
+            return item.mediaMetadata.extras?.getBoolean(MediaItemMapper.EXTRA_IS_CUE) == true
+        }
     }
 }

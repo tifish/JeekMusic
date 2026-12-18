@@ -57,6 +57,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: libmpv-lgpl
+          retention-days: 7
           path: |
             build-libmpv/out/libmpv-2.dll
             build-libmpv/out/libmpv-lgpl-x86_64.zip

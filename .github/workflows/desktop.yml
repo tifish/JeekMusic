@@ -203,11 +203,13 @@ jobs:
           ls -la *.zip
 
       - uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         with:
           name: JeekMusic-desktop
           path: JeekMusic-desktop-win-x64.zip
           compression-level: 0
           if-no-files-found: error
+          retention-days: 1
           overwrite: true
 
   release:
@@ -217,6 +219,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      actions: write
     steps:
       - uses: actions/checkout@v7
         with:
@@ -285,3 +288,13 @@ jobs:
             --file "JeekMusic-desktop-win-x64.zip" \
             --file "desktop-latest.json" \
             --file "install.cmd"
+
+      - name: Delete workflow artifacts
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ids=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts" --jq '.artifacts[] | select(.name == "JeekMusic-desktop") | .id') || true
+          for id in $ids; do
+            gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$id" || true
+          done

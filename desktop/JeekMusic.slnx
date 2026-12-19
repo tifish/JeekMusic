@@ -1,7 +1,8 @@
 <Solution>
   <Folder Name="/src/">
-    <Project Path="../JeekTools.NET/Sync/JeekTools.Sync.csproj" />
-    <Project Path="../JeekTools.NET/Update/JeekTools.Update.csproj" />
+    <Project Path="../JeekTools.NET/src/JeekTools.Sync/JeekTools.Sync.csproj" />
+    <Project Path="../JeekTools.NET/src/JeekTools.Update/JeekTools.Update.csproj" />
+    <Project Path="../JeekTools.NET/src/JeekTools.Update.Companion/JeekTools.Update.Companion.csproj" />
     <Project Path="src/JeekMusic.Core/JeekMusic.Core.csproj" />
     <Project Path="src/JeekMusic.App/JeekMusic.App.csproj" />
   </Folder>

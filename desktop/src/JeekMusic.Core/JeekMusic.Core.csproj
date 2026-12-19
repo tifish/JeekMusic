@@ -5,7 +5,7 @@
     <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="..\..\..\JeekTools.NET\Sync\JeekTools.Sync.csproj" />
+    <ProjectReference Include="..\..\..\JeekTools.NET\src\JeekTools.Sync\JeekTools.Sync.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="JeekMusic.Core.Tests" />

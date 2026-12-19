@@ -70,7 +70,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\JeekMusic.Core\JeekMusic.Core.csproj" />
-    <ProjectReference Include="..\..\..\JeekTools.NET\Update\JeekTools.Update.csproj" />
+    <ProjectReference Include="..\..\..\JeekTools.NET\src\JeekTools.Update\JeekTools.Update.csproj" />
+    <ProjectReference Include="..\..\..\JeekTools.NET\src\JeekTools.Update.Companion\JeekTools.Update.Companion.csproj" />
   </ItemGroup>
 
   <ItemGroup>

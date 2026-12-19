@@ -96,7 +96,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ${{ env.NUGET_PACKAGES }}
-          key: desktop-nuget-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.nuget.outputs.sdk }}-${{ hashFiles('desktop/Directory.*.props', 'desktop/BuildSupport/*.targets', 'desktop/*.slnx', 'desktop/src/*/*.csproj', 'desktop/tests/*/*.csproj', 'JeekTools.NET/Sync/*.csproj', 'JeekTools.NET/Update/*.csproj', '**/packages.lock.json', '**/NuGet.Config', 'global.json') }}
+          key: desktop-nuget-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.nuget.outputs.sdk }}-${{ hashFiles('desktop/Directory.*.props', 'desktop/BuildSupport/*.targets', 'desktop/*.slnx', 'desktop/src/*/*.csproj', 'desktop/tests/*/*.csproj', 'JeekTools.NET/src/JeekTools.Sync/*.csproj', 'JeekTools.NET/src/JeekTools.Update/*.csproj', 'JeekTools.NET/src/JeekTools.Update.Companion/*.csproj', '**/packages.lock.json', '**/NuGet.Config', 'global.json') }}
 
       - &libmpv
         name: libmpv (LGPL)
@@ -235,7 +235,7 @@ jobs:
           VERSION=$(git rev-list --count HEAD)
           DISPLAY_VERSION=v$VERSION
           # 优先从线上固定 desktop-latest.json 读取上次发布的提交，不存在时回退到旧标签或最近 20 条
-          last=$(python3 JeekTools.NET/Update/scripts/write-update-manifest.py read-commit \
+          last=$(python3 JeekTools.NET/tools/release/scripts/write-update-manifest.py read-commit \
             --url "https://github.com/tifish/JeekMusic/releases/download/latest/desktop-latest.json" \
             --url "https://cnb.cool/tifish-dev/JeekMusic/-/releases/download/latest/desktop-latest.json" || true)
           if [ -z "$last" ] || ! git cat-file -e "${last}^{commit}" 2>/dev/null; then
@@ -244,7 +244,7 @@ jobs:
           if [ -n "$last" ] && [ "$last" != "${{ github.sha }}" ]; then range="$last..HEAD"; else range="-20"; fi
           printf 'Windows x64 免安装版（%s）。下载 ZIP 并解压到可写目录，运行 `JeekMusic.exe`。已有客户端可在“设置 → 关于”检查更新。\n\n' "$DISPLAY_VERSION" > release-notes.md
           git log --no-merges --pretty='- %s' $range -- desktop shared JeekTools.NET .github/workflows/desktop.yml >> release-notes.md
-          python3 JeekTools.NET/Update/scripts/write-update-manifest.py write \
+          python3 JeekTools.NET/tools/release/scripts/write-update-manifest.py write \
             --version "$VERSION" \
             --display-version "$DISPLAY_VERSION" \
             --tag latest \
@@ -278,7 +278,7 @@ jobs:
           CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
           CNB_REPO: tifish-dev/JeekMusic
         run: |
-          python3 JeekTools.NET/Update/scripts/sync-cnb-release.py \
+          python3 JeekTools.NET/tools/release/scripts/sync-cnb-release.py \
             --skip-if-no-token \
             --skip-metadata-if-exists \
             --tag latest \

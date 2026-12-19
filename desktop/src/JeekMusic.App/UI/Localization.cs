@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using Jeek.Avalonia.Localization;
 
 namespace JeekMusic;
 
@@ -12,10 +13,31 @@ public static class L
         using var json = JsonDocument.Parse(stream);
         return json.RootElement.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetString()!);
     });
-    public static bool IsEnglish { get; private set; }
-    public static void Initialize(string language) => IsEnglish = language == "en" ||
-        language == "auto" && !CultureInfo.CurrentUICulture.Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
-    public static string T(string text) => IsEnglish ? English.Value.GetValueOrDefault(text, text) : text;
-    public static string F(FormattableString text) => string.Format(CultureInfo.CurrentCulture, T(text.Format), text.GetArguments());
+
+    static L()
+    {
+        Localizer.SetLocalizer(new JsonLocalizer(new Dictionary<string, Func<Stream>>
+        {
+            ["zh"] = () => new MemoryStream("{}"u8.ToArray()),
+            ["en"] = () => typeof(L).Assembly.GetManifestResourceStream("JeekMusic.Strings.en.json")!
+        })
+        {
+            FallbackLanguage = "zh",
+            MissingKeyBehavior = MissingKeyBehavior.ReturnKey,
+            UnescapeNewLines = false,
+            Language = "zh"
+        });
+    }
+
+    internal static void EnsureInitialized() { }
+    public static bool IsEnglish => string.Equals(Localizer.Language, "en", StringComparison.OrdinalIgnoreCase);
+    public static void Initialize(string language)
+    {
+        var isEnglish = language == "en" ||
+            language == "auto" && !CultureInfo.CurrentUICulture.Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
+        Localizer.Language = isEnglish ? "en" : "zh";
+    }
+    public static string T(string text) => Localizer.Get(text);
+    public static string F(FormattableString text) => Localizer.Format(text);
     internal static IReadOnlyDictionary<string, string> EnglishResources => English.Value;
 }

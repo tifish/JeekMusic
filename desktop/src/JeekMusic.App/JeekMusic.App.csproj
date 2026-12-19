@@ -15,6 +15,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <IsAotCompatible>true</IsAotCompatible>
+    <JeekLocalizationGenerateKeys>false</JeekLocalizationGenerateKeys>
     <!-- 版本号 = Git 提交数（放 Major 段，开发版为 0），由 CI 通过 -p:JeekVersion=N.0.0 传入 -->
     <JeekVersion Condition="'$(JeekVersion)' == ''">0.0.0</JeekVersion>
     <Version>$(JeekVersion)</Version>
@@ -47,6 +48,7 @@
     <PackageReference Include="Avalonia.Desktop" />
     <PackageReference Include="Avalonia.Themes.Fluent" />
     <PackageReference Include="Avalonia.Controls.DataGrid" />
+    <PackageReference Include="Jeek.Avalonia.Localization" />
     <PackageReference Include="CommunityToolkit.Mvvm" />
     <PackageReference Include="Microsoft.Data.Sqlite.Core" />
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" />

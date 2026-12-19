@@ -2,9 +2,7 @@
 
 文件同步在两端都存在时按文件修改时间、大小、软件最后编辑时间决定方向；删除与未知状态仍使用最后一次双方确认的基线。用户数据沿用 format 2 / SyncMerge，个人学习事件沿用协议3。无需云账号、中继或自动发现。公网监听、预算、部署边界见[公网部署说明](lan-public-deployment.md)，不会自动开放公网或桥接MCP。
 
-多 PC、多手机的架构、迁移和分期验收见[实施计划](multi-device-sync-plan.md)。[个人数据同步组（P2）](personal-data-groups.md)与 [Windows 曲库副本（P3）](windows-replicas.md)已经接入：主 PC 汇聚成员 PC／手机的个人资料及显式绑定集合的文件。加入组后仅公布主 PC 已创建的集合，Android 旧映射须重新保存以确认关联；未加入组的链路继续使用下述旧格式行为。具体验收与未验证项在各阶段文档中记录。
-
-未加入组时，Android 的[多 PC 独立连接（P1）](multi-peer-connections.md)继续保留：新增电脑不覆盖原配对，文件映射和退避按设备隔离，旧个人数据只与指定主电脑交换。加入组后统一使用 P2 的资料组及 P3 的主 PC 文件汇聚。
+多设备拓扑与对等网状同步架构见[对等网状同步](mesh-sync.md)。
 
 ## 目录、映射和旧数据
 
@@ -30,7 +28,7 @@ Android从电脑根内选择全部或子目录，通过系统SAF选择本机目�
 
 基线同时保存 `localVersion`（Android 实际落地）和 `remoteVersion`（Windows 实际落地），不把 PC ns 原值假装成 SAF/FUSE 已成功保存的时间。Windows 表示精度 100ns，Android 使用 native stat 的 ns 表示；底层实际精度由提交后读回值体现。每一端只与自己的精确基线比较，无宽容时间窗口。舍入差异只在已确认的落地对之间建立映射，不会把附近时间的两次独立修改合并。双方新元数据精确相同自动确认收敛。
 
-日常 manifest、Android scan、file_probe 和 file_ack 均不哈希文件。变化文件按 PC 清单页和手机扫描批次立即处理，不等手机全目录扫描；删除仅在完整快照后处理，CUE 最后处理。PC 计划仍须先完成一次元数据清单（或命中目录监听缓存），不声称整个流程完全没有准备成本。见[性能验证](sync-streaming-performance.md)。CUE 路径依赖仍保留：仅新增/元数据变化的 CUE 需要读取至多 2MB 解析，解析输入按精确元数据缓存在私有目录（最多 4096 项/64MiB）；未变化第二轮和重启后的 CUE 使用持久缓存，只枚举依赖/旁文件元数据。缓存损坏需要重建时有独立 sidecarParseBytes 计数，不偷偷哈希音频。
+日常 manifest、Android scan、file_probe 和 file_ack 均不哈希文件。变化文件按 PC 清单页和手机扫描批次立即处理，不等手机全目录扫描；删除仅在完整快照后处理，CUE 最后处理。PC 计划仍须先完成一次元数据清单（或命中目录监听缓存），不声称整个流程完全没有准备成本。CUE 路径依赖仍保留：仅新增/元数据变化的 CUE 需要读取至多 2MB 解析，解析输入按精确元数据缓存在私有目录（最多 4096 项/64MiB）；未变化第二轮和重启后的 CUE 使用持久缓存，只枚举依赖/旁文件元数据。缓存损坏需要重建时有独立 sidecarParseBytes 计数，不偷偷哈希音频。
 
 | 上次确认后变化 | 行为 |
 |---|---|
@@ -54,7 +52,7 @@ Android从电脑根内选择全部或子目录，通过系统SAF选择本机目�
 
 前台每30秒通过短期认证请求读取 PC 根 revision（进程 epoch+watch序号+根修订），连接随请求关闭；不会占满公网槽等长连接。即便没有事件，每15分钟补元数据对账；watch失败/溢出/重挂载/重启漏事件由此补偿。网络/忙碌错误按30秒至15分钟指数退避，保持原有设备/全局限流。已有冲突以映射/路径/基线/双方元数据形成稳定标识，不反复弹窗或传输；相关版本变化或用户明确选择后重新决策。
 
-Android 后台使用正式 WorkManager：15分钟周期（系统可推迟）、指数退避至少15分钟；实际传输由同一网络策略检查 Wi-Fi/可用网络，不用要求互联网验证的 CONNECTED 约束阻挡仅局域网 Wi-Fi。离开前台时，先结束没有系统执行保障的前台任务并等待清理完成，再交给普通 Worker；已由 Worker 持有的任务继续运行。交接显示“等待 Android 接管后台同步”，不算用户取消或失败退避；快速回到前台则重新提示自动调度。每次后台工作最多8分钟，保留已有分块/事务恢复能力；没有借用播放服务、申请电池豁免、长期 dataSync FGS 或精确闹钟。大任务可在前台继续。强制停止、Doze、系统配额、离线期间不承诺实时持续。准备步骤、重试边界和验证见[同步准备与后台交接](sync-preparation-and-background.md)。依据：[FileObserver](https://developer.android.com/reference/android/os/FileObserver)、[PeriodicWorkRequest](https://developer.android.com/reference/androidx/work/PeriodicWorkRequest)、[Android 15 FGS 时限](https://developer.android.com/develop/background-work/services/fgs/timeout)。
+Android 后台使用正式 WorkManager：15分钟周期（系统可推迟）、指数退避至少15分钟；实际传输由同一网络策略检查 Wi-Fi/可用网络，不用要求互联网验证的 CONNECTED 约束阻挡仅局域网 Wi-Fi。离开前台时，先结束没有系统执行保障的前台任务并等待清理完成，再交给普通 Worker；已由 Worker 持有的任务继续运行。交接显示“等待 Android 接管后台同步”，不算用户取消或失败退避；快速回到前台则重新提示自动调度。每次后台工作最多8分钟，保留已有分块/事务恢复能力；没有借用播放服务、申请电池豁免、长期 dataSync FGS 或精确闹钟。大任务可在前台继续。强制停止、Doze、系统配额、离线期间不承诺实时持续。依据：[FileObserver](https://developer.android.com/reference/android/os/FileObserver)、[PeriodicWorkRequest](https://developer.android.com/reference/androidx/work/PeriodicWorkRequest)、[Android 15 FGS 时限](https://developer.android.com/develop/background-work/services/fgs/timeout)。
 
 “取消”中断当前工作，并持久抑制自动文件同步，直到点击“立即同步”或重新启用映射；watch/前台/重启不会立即把取消复活。暂停只作用于该文件映射，保留文件与基线，不关闭播放、学习或配对；立即同步仍跳过暂停映射。忘记映射同样保留文件。旧映射不会参与 watcher/后台自动同步，也不迁移旧目录。
 
@@ -92,17 +90,17 @@ PC 清单缓存最多 16 项/估算 64MiB，目录事件立即失效，15 分钟
 
 提交前持久登记受影响路径；不再逐文件阻塞等待曲库刷新，而是在映射完成后合并、去重并按最多 200 路径批量更新 MediaStore 与 LibraryScanner。所有批次成功后才清除对应持久记录，中断可重试。CUE绑定按当前元数据核验，刷新新旧音轨并集。正在播放/预加载的文件避让，不清队列。用户数据继续合并播放列表、偏移、手工标签、规则、导航与支持的分析结果，不同步设备SAF、路径、布局、私钥或播放器位置。
 
-个人学习四维独立，模型同步不代表启用，也不在手机执行Windows产物。任务归属与权限见[个人学习](personal-tag-learning.md)；结构化错误及本次解码裁尾修复见[学习失败报告](learning-failure-reporting.md)。
+个人学习四维独立，模型同步不代表启用，也不在手机执行Windows产物。任务归属与权限见[个人学习](personal-tag-learning.md)。
 
 ## 验证与限制
 
-PC 的完整清单可按文件事件增量刷新，并直接复用日常曲库扫描的精确文件信息；目录/CUE/监听异常等回退边界及 MCP 计数见[PC 本地索引复用](sync-pc-file-index.md)。
+PC 的完整清单可按文件事件增量刷新，并直接复用日常曲库扫描的精确文件信息。
 
-手机端的日常扫描与同步现在共享精确文件观察，并复用监听维护的完整本地索引；无变化轮次不再重新遍历目录或逐文件 stat。旁文件、删除及监听间断的回退规则见[手机本地索引复用](sync-local-file-index.md)。
+手机端的日常扫描与同步共享精确文件观察，并复用持久化本地索引避免无变化轮次重复遍历目录或逐文件 stat；事件驱动策略见[已知变化驱动同步](sync-event-driven.md)。
 
 `desktop/tools/test-lan-security.py`在新私有数据、合成文件和回环临时端口运行真实TLS慢握手/帧/限流/撤销/恢复。`test-lan-files.py --exe <candidate> --android emulator-...`运行真实服务文件合同与Android生产调解器的变化矩阵，不读取生产凭证或真实曲库。Core/Android复用元数据合同`shared/testcases/file-reconciliation-v2.json`，保留v1历史兼容矩阵，另有Windows句柄事务测试与Android原生句柄instrumentation。
 
-最新结果以[公网验收记录](lan-public-acceptance.md)与交付记录为准。旧候选文档描述历史行为，不能代替当前双向合同。隔离负载不等于完整审计；真实公网、分布式耗尽、所有OEM/SD卡和系统崩溃组合未据此宣称验证。TLS是自定义TCP协议，不是HTTP，部署须TCP透传，不终止TLS或导出私钥。
+隔离负载不等于完整审计；真实公网、分布式耗尽、所有OEM/SD卡和系统崩溃组合未据此宣称验证。TLS是自定义TCP协议，不是HTTP，部署须TCP透传，不终止TLS或导出私钥。
 
 文件hash工作另有每凭证每小时2TiB、全局4TiB读取预算，进程重启清零；上传日预约持久保存。Android公共共享存储的FUSE可能不实现advisory flock，遇ENOSYS/EOPNOTSUPP/EINVAL时仍执行句柄身份与完整hash复核、RENAME_NOREPLACE及保留原文件；真实锁占用仍延期。flock本身不是其他应用必须遵守的写锁，不能据此声称能阻止恶意本机应用的所有竞争。句柄/路径保护不可用时拒绝提交。公共FUSE目录不支持NOREPLACE时使用下述明确的条件复制合同，绝不对公共目标使用覆盖rename。依据：[Android共享存储权限](https://developer.android.com/training/data-storage/manage-all-files)、[Linux renameat2](https://man7.org/linux/man-pages/man2/rename.2.html)、[Windows句柄重命名](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_rename_info)。
 

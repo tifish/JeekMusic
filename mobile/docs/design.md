@@ -796,7 +796,7 @@ artworkUri  = content://com.tinyfish.jeekmusic.artwork/<track_key 的哈希>
 
 **写入音乐文件并保持修改时间（`AudioFileEditor`，需求 C-5）**：封面和歌词写入文件共用。
 
-- SAF 文档 URI 的 `rw` 描述符仅用于验证写授权及源文件身份，不原地修改。`AtomicAudioFile` 在本地同目录建立副本，`SafeTagWriter` 按容器规范只编辑目标，重新解析并校验非目标原始数据、音频/尾部和目标全文；保留原文件的修改时间、模式及所有者，检查源 SHA/身份和播放状态后以同目录 `rename` 原子提交。异常、校验失败、源变化、权限或提交失败都不截断原文件，使用已有外部文件回退。只支持可验证的本地 ExternalStorageProvider 路径；不会退化为 SAF truncate/copy 覆盖。格式矩阵和真实 Android 验证见 [tag-writing-validation.md](tag-writing-validation.md)
+- SAF 文档 URI 的 `rw` 描述符仅用于验证写授权及源文件身份，不原地修改。`AtomicAudioFile` 在本地同目录建立副本，`SafeTagWriter` 按容器规范只编辑目标，重新解析并校验非目标原始数据、音频/尾部和目标全文；保留原文件的修改时间、模式及所有者，检查源 SHA/身份和播放状态后以同目录 `rename` 原子提交。异常、校验失败、源变化、权限或提交失败都不截断原文件，使用已有外部文件回退。只支持可验证的本地 ExternalStorageProvider 路径；不会退化为 SAF truncate/copy 覆盖。跨端写入契约见 [tag-writing-policy.md](../../docs/tag-writing-policy.md)。
 - 实测（Android 16 模拟器）：只有 SAF 写授权时，无论对描述符还是对路径设置修改时间都被拒绝；有"所有文件访问权限"（`MANAGE_EXTERNAL_STORAGE`）时对描述符设置成功。所以没有这个权限时不写入，返回失败让调用方改存隐藏目录；设置页用 `Environment.isExternalStorageManager()` 判断，从系统设置返回时（`LifecycleResumeEffect`）重新检查
 - 修改时间不变、大小变了：立即把曲库里同一文件（CUE 整轨的各首）的 `size` 改成新的，`track_features.signature` 从"时间:旧大小"改成"时间:新大小"。MediaStore 随后重新扫描这个文件，得到的修改时间和大小与曲库一致，扫描器不会再处理它，智能标签也不需要重新分析
 - **不改写播放器正在用的文件**（需求 P-14，`PlayingFiles`）：vivo 手机上两次"提前二三十秒换歌"都发生在这首歌播放中被写入封面 / 歌词之后（文件的 ctime 落在播放区间内；模拟器上原地改文件、App 写封面都复现不了）。`PlaybackService` 在换歌、时间线、播放状态、随机 / 循环变化时，把 READY / BUFFERING 状态下当前这首和下一首（无缝播放会提前加载）的 file_key 交给 `PlayingFiles`；`edit()` 遇到这些文件不写、返回失败并记为推迟，调用方照常改存隐藏目录（立即显示），同时清掉"下载的都已写入"标记。播放器不再用这些文件时，服务用 `EmbedDownloadedScheduler.scheduleFor(ids)` 安排只处理这几首的 `EmbedDownloadedWorker`（输入 `tracks`，不改标记）；服务在那之前被关掉时，下次启动的整库任务补上。手动保存时提示"这首歌放完后再写入音乐文件"
@@ -809,7 +809,7 @@ artworkUri  = content://com.tinyfish.jeekmusic.artwork/<track_key 的哈希>
 - 播放：界面通过自定义命令 `PLAY_SOURCE` 传来源（`QueueSource.encode()`）、列表名称、歌曲 id、起点和随机模式（null 保持当前）；`PLAY_NEXT`、`ADD_TO_QUEUE` 传歌曲 id。服务从数据库补全歌曲后由 `QueueController` 处理
 - 来源：`QueueSourceRepository.tracks(source)` 返回和列表页一样的 Flow（按当前筛选、排序；列表页也用它，保证一致）。服务一直收集它，列表变了（比较歌曲 id）就重新生成：当前歌曲和它后面连着的手动添加的不动，用 `replaceMediaItems` 替换前后两段，不打断播放
 - 随机：ExoPlayer 的随机顺序换成不打乱的 `ShuffleOrder.UnshuffledShuffleOrder`，"随机"只是个标记；队列本身排成随机顺序。打开随机时当前歌曲之外全部重新打乱；重新生成时已经播过的（当前歌曲前面的）还在列表里的留在前面，后面的保持原顺序，去掉不在列表里的，新的插到随机位置；关闭随机或不随机时按列表顺序，当前歌曲放在它在列表里的位置（不在列表里时放在它后面第一首还在列表里的歌前面）。切换随机发生在播放器回调里，重排要 post 到回调结束后再做，否则媒体会话拿着旧的当前位置收到变短的队列会崩溃
-- 显式导航：主界面的真实切换通过同 App 会话命令 `FOLLOW_SOURCE` 告知服务，不让隐藏 Pager 页或启动恢复发意图。`QueueController` 移除旧后续、保留当前及手动待播，再异步收集新来源；代次检查拒绝过期读取。`SourceHandoff` 按条目索引保留重复项，当前缺席时从新源开头接续，离开旧当前曲即移除其临时锚点。`NextAlwaysPlayer` 等待待决来源后再导航；空源不重播旧曲，清理锚点造成的索引变化在会话播放许可检查前完成。来源持久化增加待决状态和临时锚点，兼容旧数据。详见 `queue-visible-source-validation.md`。
+- 显式导航：主界面的真实切换通过同 App 会话命令 `FOLLOW_SOURCE` 告知服务，不让隐藏 Pager 页或启动恢复发意图。`QueueController` 移除旧后续、保留当前及手动待播，再异步收集新来源；代次检查拒绝过期读取。`SourceHandoff` 按条目索引保留重复项，当前缺席时从新源开头接续，离开旧当前曲即移除其临时锚点。`NextAlwaysPlayer` 等待待决来源后再导航；空源不重播旧曲，清理锚点造成的索引变化在会话播放许可检查前完成。来源持久化增加待决状态和临时锚点，兼容旧数据。
 - 来源名称通过会话 extras（`EXTRA_SOURCE_TITLE`）给界面，队列界面据此显示"来自「…」"
 
 - 持久化内容：`List<track_key>`、当前索引、播放进度、循环模式、随机开关、手动添加的位置、来源和来源名称（队列已经是播放顺序，随机时也直接恢复）
@@ -1090,7 +1090,7 @@ SAF 树授权不属于运行时权限，通过 `takePersistableUriPermission` �
 - 缓存：`UpdateDownload` 对自动和手动使用同一个互斥传输，写入 `cacheDir/updates/update.apk.part`；完整校验大小、摘要、实际包名/版本/签名后原子替换 `update.apk`。自动准备不创建安装会话；按钮点击后复用正在准备或已验证的同一包，缓存每次使用前重新校验，进程重启后仍可离线使用。缓存若被系统清理或校验失败，则重新下载。用户主动点击更新且没有完整缓存时，仍可通过当前网络下载并安装。
 - 提示：可用更新对话框内显示 WiFi 下载进度或“已下载并校验，点击更新即可安装”；下载时仍能点击“以后再说”继续使用 App。可用版本及是否关闭提示持久保存在原安装记录中；冷启动恢复有效可用提示，已关闭的提示不在本轮反复弹出。关于与更新的诊断增加 download.wifiConnected/automaticEnabled/versionCode/ready/progress，不含路径、下载地址或凭证。
 - 安装：`UpdateInstaller` 先核对 PackageManager 实际已安装版本；已达到目标的旧请求/失败状态收敛为完成，不重复下载、安装或降级，迟到旧请求也不能覆盖更新的未完成目标。仍需升级时，校验 APK 大小、摘要（发布元数据提供时）、实际包名、精确目标/递增版本和当前签名，再检查 `canRequestPackageInstalls`。未授权时从前台引导系统设置，返回后复用已验证 APK 创建全新会话，不留下等确认的旧会话。`InstallResultReceiver` 非导出，通过绑定会话的随机回调身份处理结果；系统要求确认时由前台 UI 打开，取消/失败可重试。私有会话记录支持进程死亡和包替换恢复，成功必须核对实际已安装版本。events 兼容追加每次错误码及当时目标/已安装版本，重试不覆盖历史原因。
-- 免确认：会话请求 `USER_ACTION_NOT_REQUIRED`，声明 `UPDATE_PACKAGES_WITHOUT_USER_ACTION`。自更新本身是一种资格，无需先成为安装来源；未知来源授权、APK target 门槛、安装所有权/设备策略、系统静默更新限流和厂商策略仍可能要求确认。不能保证第一次确认后永不弹窗。设置“关于与更新 → 更新诊断”可复制脱敏会话证据，验证方法和实测范围见 [Android 自更新](../../docs/android-update.md)。
+- 免确认：会话请求 `USER_ACTION_NOT_REQUIRED`，声明 `UPDATE_PACKAGES_WITHOUT_USER_ACTION`。自更新本身是一种资格，无需先成为安装来源；未知来源授权、APK target 门槛、安装所有权/设备策略、系统静默更新限流和厂商策略仍可能要求确认。不能保证第一次确认后永不弹窗。设置“关于与更新 → 更新诊断”可复制脱敏会话证据。
 - F-Droid 不允许应用自更新；以后上架 F-Droid 时需要单独的构建变体关闭这个功能
 
 ## 14. 风险
@@ -1112,6 +1112,6 @@ SAF 树授权不属于运行时权限，通过 `takePersistableUriPermission` �
 | 文件移动或重命名后 track_key 失联 | 播放列表、手动标签失效 | 以后可以加按"标题 + 时长 + 大小"模糊重新关联 |
 
 
-### 智能分类 v5（2026-10-30）
+### 智能分类（当前实现）
 
-后续实现以 [跨端 v5 契约和实际验收记录](../../docs/analysis-v5.md) 为准：按片段保存窗口证据、分维聚合、有界追加、16kHz 升/降采样、CUE 边界裁剪、模块重试、渐进迁移和独立分组评估。上述旧阈值实验/成绩保留为历史，不代表 v5 新成绩。ClassicalTitles 原规则和强制优先级未变。Room 7 的审核历史仅本地保存，原跨端手工覆盖的同步优先级不变。
+当前四维智能标签（运动 / 人声 / 古典 / 安静）采用 CLAP2-XXS QInt8 零样本分类（Analyzer 7 / Rules 11），旧版本缓存自动清理并按需重算。`ClassicalTitles` 规则与强制优先级不变；Room 审核历史仅本地保存，跨端手工覆盖的同步优先级不变。

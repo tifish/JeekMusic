@@ -36,7 +36,7 @@
 
 大曲库使用子目录分批（每批不超过 500 GiB/10 万文件）；目录与清单均按 200 条分页，依次拉取直至完整。计划任务返回 `{pending:true,job}`；`plan_status` 查询，`plan_cancel` 可取消。任务独立于网络连接，断线后用相同设备凭证查询；手机取消会关闭传输，并通过独立、有界队列发送 plan_cancel；若网络或过载导致取消报文不可达，计划最迟在 30 分钟截止时结束。本地 MCP 可用 cancel_task/jobId 单独取消计划，不需要撤销设备。撤销设备、移除曲库根立即取消关联任务；目录新增不打断现有连接。终止期间已完成的网络发送不可收回，已提交的数据不会回滚。
 
-设备连接配额回归：`python desktop/tools/test-lan-session-budget.py --exe <新版JeekMusic.exe> --report desktop/artifacts/lan-session-budget.json` 启动独立回环服务及临时合成曲库，实际验证同设备四条 TLS 会话、第五条拒绝与槽位回收。安装 debug 和 androidTest APK 后，可加 `--android emulator-5584`，让真实 Android 协议客户端的 `file_revision` 在连接占满时收到 busy，释放一个槽位后等待 30 秒重试成功。该测试不连接日常服务，不修改真实曲库或手机已有配对。2026-11-14 上述跨端验证通过；桌面 LAN 回归 103 项、Android LanProtocolTest 6 项通过。
+设备连接配额回归：`python desktop/tools/test-lan-session-budget.py --exe <新版JeekMusic.exe> --report desktop/artifacts/lan-session-budget.json` 启动独立回环服务及临时合成曲库，实际验证同设备四条 TLS 会话、第五条拒绝与槽位回收。安装 debug 和 androidTest APK 后，可加 `--android emulator-5584`，让真实 Android 协议客户端的 `file_revision` 在连接占满时收到 busy，释放一个槽位后等待 30 秒重试成功。该测试不连接日常服务，不修改真实曲库或手机已有配对。
 
 ## 权限与升级迁移
 
@@ -89,21 +89,4 @@ Windows 现有发布流程提供 NativeAOT ZIP，**原来并无 Authenticode 签
 
 参考已核验的官方说明：[SslStream 异步握手与取消](https://learn.microsoft.com/en-us/dotnet/api/system.net.security.sslstream.authenticateasserverasync)、[Android 签名与升级](https://developer.android.com/studio/publish/app-signing)。同步目录/磁盘元数据的底层阻塞仍依赖 Windows 文件系统驱动，取消是协作式的；独立计划许可使其不会占用普通读写许可，但不能承诺中断所有驱动或网络盘故障。未执行真实公共模型下载中的撤销/完整训练负载，仅用受控 worker token 验证归属取消，不能冒充真实模型任务验收。
 
-软件预算不能替代部署层访问控制、系统补丁、监控、备份或独立审计。
-
-
-凭证策略更新：已配对token长期有效（credentialPolicy=until_revoked），不执行旧expiresAt，不自动轮换或周期重配；旧token哈希不重置。credentialDays仅保留旧调用兼容且忽略。仍保留手动撤销/重配和降权立即终止会话/归属任务。邀请码仍为5分钟一次性；握手/空闲/6小时会话、计划/暂存资源期限不变。回归验证历史过期字段仍可认证。
-
-## 双向文件合同1
-
-新增fileProtocol=1，在传输4鉴权后协商，缺能力明确升级，不降级文件写。旧设备新增writeFiles/deleteFiles均为false；旧四个权限输入继续兼容，新两项可选且默认false。管理员须明确授予文件写/删除，writeSync不授文件系统写。文件基线、直目录映射、冲突规则与安全恢复见[同步合同](lan-sync.md)。
-
-单文件8GiB，暂存16GiB，备份32GiB；scope10万基线，全局100万，128scope/每credential8scope，事务25万，SQLite最大1GiB。目标盘保留至少256MiB且约5%（最高5GiB）空间。每UTC日预约上传每设备64GiB/全局256GiB，失败预约不退款；分块最大256KiB，所有帧仍预鉴权/分级准入。文件全局工作1项；认证后的请求最多短等250ms入场，等待受认证连接上限与请求取消/截止约束；重工作15分钟deadline，可查询/取消，prepared资源保留用于恢复，不因暂存TTL丢弃已移走的原文件。
-
-备份保留在原目录旁，未确认不清除。桌面设置或本地MCP lan_file_backups可分页查看；停止服务后按receipt核验恢复/清除单个备份，不递归搬删目录、不改变同步基线。Android设置有同一生产句柄服务的备份管理。达到备份/元数据预算时延期；管理员检查后明确清除，不擅自丢弃恢复副本。
-
-文件hash工作另有每凭证每小时2TiB、全局4TiB读取预算，进程重启清零；上传日预约持久保存。Android公共共享存储的FUSE可能不实现advisory flock，遇ENOSYS/EOPNOTSUPP/EINVAL时仍执行句柄身份与完整hash复核、RENAME_NOREPLACE及保留原文件；真实锁占用仍延期。flock本身不是其他应用必须遵守的写锁，不能据此声称能阻止恶意本机应用的所有竞争。句柄/路径保护不可用时拒绝提交。公共FUSE目录不支持NOREPLACE时使用下述明确的条件复制合同，绝不对公共目标使用覆盖rename。依据：[Android共享存储权限](https://developer.android.com/training/data-storage/manage-all-files)、[Linux renameat2](https://man7.org/linux/man-pages/man2/rename.2.html)、[Windows句柄重命名](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_rename_info)。
-
-Android公共共享目录实测不支持flock/NOREPLACE，不能用应用私有目录测试结果冒充指定SAF目录可用。其commitMode=conditional_copy明确采用：原文件移到本应用排他创建、私有日志固定目录身份的`.jeek-sync-<operation>.recovery/original`恢复槽；公共目标只能O_EXCL创建，按私有日志记录的inode复制/续传，重启仅续写与源完全相同的已有前缀，不截断公共文件。目标被其他文件抢占或已有前缀被修改时保留双方，进入延期/冲突。普通rename仅面向该内部新建恢复槽，绝不用于覆盖公共目标。这些内部目录只存恢复版本，不是音乐文件命名空间，所选目录仍直接保存音乐相对路径。
-
-条件复制期间本应用扫描器依持久事务排除未完成路径；其他不协作的应用可能看到部分目标文件，因此不宣称公共FUSE上具备整文件原子可见性。拥有本机广泛文件权限的恶意应用可破坏共享存储内部恢复槽，属于额外本机信任风险；网络协议拒绝这些点号内部路径，不能由远端选择或写入。使用完整hash/身份复核、原版本保留和条件创建限制正常并发竞争，不能据此声称抵抗已失陷本机的所有竞争。
+软件预算不能替代部署层访问控制、系统补丁、监控、备份或独立审计。双向文件同步合同、容量预算与恢复机制见[设备音乐同步](lan-sync.md)。

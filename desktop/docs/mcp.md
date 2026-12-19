@@ -43,35 +43,12 @@
 - 按需文件指纹与原地重命名协议扩展（`file_fingerprint`、`file_rename`，原地重命名同步迁移 `FileEditTimes`），以及映射级同步方向（`send_receive` / `send_only` / `receive_only`）。
 - `lan_sync_status` 兼容增加只读 `stSync` 字段（`stfolderCompatible`、`stignoreCompatible`、`persistentWatchRevision`、`fileRenameSupported`、`lanDiscovery`）、`idleEvictions` 与 `recentEvents`（保留最近 20 条脱敏拒绝/错误/驱逐/恢复事件并同步节流写入 `[lan]` 日志；成功鉴权连接另按每设备/来源 60 秒节流输出 `[lan] connected` 脱敏日志），`budgets` 的 TLS 握手与鉴权超时为 15 秒（`handshakeSeconds=15`、`authenticationSeconds=15`）；`lan_sync_control` 增加 `action="probe_lan_discovery"` 触发一次局域网 UDP 探测并返回结果。开发版与正式 NativeAOT 使用同一工具与 Schema。
 
-## 曲库集合与 Windows 文件副本（P3，部分已由上方对等网状同步更新）
+## 文件副本与映射控制
 
-> 注：本节与下方 P2/P0/P1 小节记录各阶段演进背景；当前已升级为上方「对等网状同步」模型，`sync_groups` 与 `sync_collections(action="create")` 已移除，当前完整工具集为 **59 个**。
-
-- `sync_collections`：当前接口见上方「对等网状同步」（支持 `list` / `roots` / `bind` / `unbind`）。
 - `sync_control`：必填 action/mappingId；start/resume 启用指定映射，sync 执行一轮，pause/cancel 中断该映射并保留检查点。不会默认控制全部连接。
 - `sync_status`：可选 mappingId；最多 16 个保留映射，返回作用域、阶段、游标、退避、未确认事务与冲突数，不输出凭证或原生目录身份。
 - `sync_conflicts`：必填 action/mappingId；list 可选 offset，最多 100 行；choose 必填 id/replicaId/version，version=null 表示该副本已删除。捕获的双方版本再次校验后才执行。
 - `sync_backups`：必填 action/mappingId；list 可选 offset；restore/purge 必填 receipt，禁止 offset。写操作要求暂停；恢复拒绝再次编辑的现文件，清理要求事务已确认。
-
-## 个人数据同步组（P2）
-
-P2 新增 `sync_peers`、`sync_groups`，与设置页共用正式业务服务；计入上述 P3 工具后完整工具集为 50 个。LAN 能力增加 `syncGroupProtocol=1`、`userDataFormat=3`，TLS v4／文件协议 3 保持独立。
-
-`sync_peers`：list 无其他参数；pair 必填 invitation；forget 必填 peerId，拒绝活动组上游。最多 32 个脱敏连接，邀请属于敏感输入。
-
-`sync_groups`：status/create/sync/pause/resume/recover/compact 仅接受 action；join 必填 peerId；remove/allow_recovery 必填 actorId。无关字段拒绝。状态包括 generation、durable cursor、pendingUploads、成员确认、clockAheadMs 和安全错误。加入保留旧编辑时间并停用 format 2／目录交换。compact 等待所有有效成员确认，不删除墓碑。恢复需主 PC 先 allow_recovery，只重提未确认修改并保留原 HLC。
-
-个人数据无需文件映射即可同步。P2 当时未注册集合／文件控制工具；这些能力现已由上方 P3 接入。详情及验证脚本见[个人数据组说明](../../docs/personal-data-groups.md)。以下 P0／P1 小节保留各阶段历史边界。
-
-## 多设备同步准备（P0）
-
-P0 阶段只增加了[多设备共享合同基础](../../docs/sync-group-contract.md)和跨 Windows／Android 回归测试，当时没有接入客户端服务或发布新的 LAN capabilities，也没有注册组和集合占位工具。当前 P2/P3 已交付的接口见上文；实现仍按[实施计划](../../docs/multi-device-sync-plan.md#7-界面与-windows-mcp)同步维护运行时描述、严格 Schema、文档及真实客户端验证。
-
-## 手机多 PC 连接（P1）
-
-`lan_sync_status.peerScheduleProtocol=1`，LAN capabilities 同名字段为 1。手机的认证调度上报可增加 peerId（手机本地连接 ID，不是凭证）、pairedComputerCount（整数 1–32）、metadataPeer（布尔）。字段仍在 `fileSync.schedules[].schedule` 中按原 scope 查询，reportedAt 表示上报时间；不提供对其他 PC 的授权或控制。一个手机可保留多台 PC 的独立映射、取消与退避，当前查看的电脑不改变传输路由。该轮次 last* 文件计数仍是手机轮次聚合，不能据此视为每台 PC 的独立传输统计。
-
-既有 `lan_sync_status` 无参数，工具集和输入 Schema 保持兼容；只读诊断及描述更新共用于日常／正式版。手机连接旧 PC 时不发送未协商的额外字段。详情及真实客户端证据见[多 PC 独立连接](../../docs/multi-peer-connections.md)。本阶段没有发布 syncGroupProtocol、userDataFormat=3 或组管理占位工具。
 
 ## 外网扫码地址
 
@@ -192,7 +169,7 @@ Windows 客户端内置 MCP 服务，Debug、Release 和 Native AOT 发布包使
 
 ## 主列表标签列与纠正诊断
 
-四维独立可选列与单元格/右键快捷纠正见[使用说明](../../docs/smart-tag-columns.md)。单元格只针对点击歌曲的单维度，右键直接显示四行并排操作按钮，支持捕获的批量目标；两者与完整面板共用现有 `set_smart_tags` 对应服务，不新增重复工具。具体值即使等于自动也写手工覆盖，恢复自动仍写带时戳的 null 同步记录，审核不作独立真值。提交后立即刷新快照与筛选。
+四维独立可选列支持单元格和右键快捷纠正：单元格只针对点击歌曲的单维度，右键直接显示四行并排操作按钮，支持捕获的批量目标；两者与完整面板共用现有 `set_smart_tags` 对应服务，不新增重复工具。具体值即使等于自动也写手工覆盖，恢复自动仍写带时戳的 null 同步记录，审核不作独立真值。提交后立即刷新快照与筛选。
 
 只读 `get_diagnostics.mainLayout.smartTagColumns` 返回 `columns[]` 的 `tag`（Mood/Voice/Genre/Calmness）、`dimension`（MOOD/VOICE/GENRE/CALMNESS）、`visible`、实际 DIP `width` 和 `order`；`missingValue="—"`、`sourceDisplay="cell-tooltip-and-menu"`、`manualCheckPolicy="manual-overrides-only"`、`cellAction="single-track-dimension-menu"`、`cellKeyboard="Enter/Space"`、`batchAction="inline-four-row-panel"` 说明 UI 语义。`quickCorrection` 包含 `state`（idle/saving/saved/failed）、`dimension`、`targetCount`、`busy`，只报最近快捷操作，不含歌曲名称。主窗尚未创建或关闭时沿用 `mainLayout.created=false`；读取不创建窗口、改布局或读取剪贴板。来源详情继续使用 `get_track.tagSources` / `explain_analysis.sources`；不新增参数，原严格对象 Schema 保持一致。
 
@@ -597,44 +574,16 @@ python desktop/tools/test-sample-rates.py --exe bin/JeekMusic.exe --audio --excl
 所有工具 Schema 禁止额外参数，action 为枚举；share/unshare 要求 folderId，invite 要求 host 且服务已经开启，revoke 要求 deviceId。沿用正常业务服务，不存在开发专用传输入口。完整产品契约、限制及隔离验证见 [局域网同步](../../docs/lan-sync.md)。
 
 
-智能分类 v5 的采样/重试契约、渐进迁移、生产等价校准提取及防泄漏评估见 [analysis-v5](../../docs/analysis-v5.md)。`explain_analysis` 和本地审核导出复用 `SmartTagService`，标题强制古典和手工优先保持不变；该工具及新增可选 reason 在开发版与正式版完全共用。
-
-### 独立安静维度（规则 v6）
+### 独立安静维度（CALMNESS）
 
 `CALMNESS` 是第四维，`CALM` / `NON_CALM` 显示为安静 / 非安静。`set_smart_tags` 的可选 `calmness` 接受这两个值或 `AUTO`。旧参数、原三维、整批校验及回滚不变。`get_track` 与列表的 `tags.calmness` / `tagSources.calmness` 无结果时为 null；`explain_analysis` 的 automatic/final/sources 使用大写 `CALMNESS`。
 
-`explain_analysis.calmness` 给出有效窗数、全局支持比例、最弱片段支持比例、强动感窗比例、全部阈值和无结果原因。Rules v7 的 `supportDefinition=strict_or_relative_per_window` 表示逐窗对严格分支与相对优势分支取并集；`strictSupport` / `relativeSupport` 可重叠，不能相加。新增 `segments[]` 含 startMs/endMs/windows 和三个支持率，阈值新增 relativeCalmFloor/relativeEnergyCeiling/relativeEnergyToCalmCeiling；已有字段保留，support 表示当前版本的实际决策支持。`acousticFeatures` 暴露已有 BPM、起音率、谱质心和响度代理等诊断（`usedForCalmness=false`），v5 的范围为最长解码片段，非标准整曲响度。所有数值均非校准概率。输入 Schema 不变，无新必填参数；开发和正式版使用同一实现。规则见 [v7 改进与验证](../../docs/calmness-v7.md)，维度和同步兼容见 [v6 契约](../../docs/calmness-v6.md)。
-
 `search_tracks` 新增可选 `tags` 字符串数组（最多四个，每维最多一个）：如 `{"tags":["CALM","NON_SPORT","INSTRUMENTAL"]}`。复用 UI 的 AND 筛选，返回筛选后 total，分页前筛选；省略或空数组不筛标签。不更改用户筛选偏好；同维重复或互斥标签报错。未分析/失败歌曲不匹配安静或非安静。原调用仍可用。
 
-审核导出提供第四维的 `?` 待人工标注；分组评估支持四维，旧三维输入的安静维度计为 unknown，绝不从旧 QUIET 或非运动推导人工标签。两种构建共享同一 Schema 和业务实现。
+## 按需分析与诊断（diagnose_analysis / analyze_tracks）
 
-
-## 按需运动诊断（diagnose_analysis）
-
-第 28 个工具 `diagnose_analysis` 复用正式 `AnalysisDiagnostics` 服务，在开发版和 NativeAOT 完整提供相同能力。`start` 必须指定单个 `trackId`，可选 `budgetSeconds` 为 15–180（默认 60）；无全库范围。单任务防重入、立即返回，生产模型最多 5 个独立片段/50 秒选段，另有按需最多 3 个独立 30 秒节奏上下文；模块重试最多三次。`status` 只接受 action，返回状态、完整性、耗时、类表及生产证据。`result` 只接受 action 与必需的 `segmentIndex`（0–4），返回该片段包络、起音强弱/间隔、自相关所有候选和实际同窗 521 类响应。`cancel` 只接受 action，协作取消，丢弃部分结果；总预算到达报 `budget_exhausted`。取消不写失败缓存，可显式重试；MCP 断开后任务仍受预算约束，可由另一连接控制。
-
-不播放、不写音频临时文件、不上传、不写缓存/标签、不改筛选或用户分析设置；离线/过期录音拒绝。结果仅保留内存中一首，下一次开始或退出时清除。原 `explain_analysis` 保持纯缓存只读；新诊断不会把旧缓存伪装为新增特征。起音间隔不等于音乐拍间隔，自相关峰/生产 BPM 峰比不是概率。使用、字段来源、半倍拍限制与六录音实验见 [运动诊断 v1](../../docs/workout-diagnostics-v1.md)。
-
-## 运动分析 v6 / Rules 8
-
-`analyze_tracks`（第 28 个工具）调用生产分析及原子缓存/自动标签提交，普通版与 NativeAOT 同套实现：
-
-```json
-{"action":"start","trackIds":[1206,1127],"budgetSeconds":60,"force":false}
-{"action":"status"}
-{"action":"cancel"}
-```
-
-`start` 必须给出 1–20 个不同且当前在线、签名有效的 trackIds；budgetSeconds 为整个批次的 15–180 秒（默认 60）。force 默认 false：跳过已完成的当前版本，复用完整且签名匹配的 v5 模型证据，仅补充必要的新节奏上下文。force=true 才重新执行原模型推理。status/cancel 只接受 action。
-
-状态为 idle/running/cancelling/completed/cancelled/budget_exhausted，processed 计已结束的条目，逐条 results 区分 already_current/committed/partial/failed；完成批次仍需检查每项结果。取消或预算耗尽保留已完成的原子提交，当前未提交条目不写失败缓存。MCP 断开后任务继续受预算约束，另一连接可取消。启动与提交都验证当前录音，数据库异常回滚特征与自动标签。最多选取 50 秒模型音频和 90 秒节奏上下文，三次重试上界为 420 秒解码选段，均受任务预算与协作取消控制。
-
-不写音频、metadata、手工覆盖、审核反馈、队列或偏好，不上传。新节奏失败不伪造 NON_SPORT；已足够的旧 SPORT 仍可用，其余 MOOD 无结果。完整性 complete 仍表示原模型/声学阶段完整，节奏阶段另看 rhythmState。旧版 V5 到 V6 的迁移规则已停用，现行行为见下文 V7 说明。
-
-`explain_analysis.workout` 新增节奏版本、状态、复用标志、持续强窗与独立支持片段数；`diagnose_analysis` 增加 productionPulse 及其实际源区间，仍不写缓存或标签。当前Rules9固定宽松阈值；旧三档输入不再改变行为。手工优先、标题强制古典、独立 CALMNESS/旧 QUIET 兼容保留。算法、研究来源、限制与验证见 [运动 v8](../../docs/workout-music-v8.md)。
-
-后续[重音/音乐标签受控评估](../../docs/workout-accent-evaluation.md)已记录和光慢主拍正例及未通过的候选。该研究未新增生产特征或模型：MCP仍为Analyzer6/Rules8及相同28工具，没有研究特征导入接口，`analyze_tracks`不会执行musicnn或改写人工反馈。
+- `diagnose_analysis`：复用正式 `AnalysisDiagnostics` 服务。`start` 必填单个 `trackId`，可选 `budgetSeconds`（15–180，默认 60）；`status` / `cancel` 仅接受 `action`；`result` 另需 `segmentIndex`。不播放、不写音频临时文件、不上传、不写缓存/标签、不改筛选或用户分析设置；离线/过期录音拒绝，结果仅保留内存中一首。
+- `analyze_tracks`：调用生产分析及原子缓存/自动标签提交。`start` 必填 1–20 个不同且在线、签名有效的 `trackIds`，可选 `budgetSeconds`（15–180，默认 60）和 `force`（默认 `false`，跳过已完成当前版本）；`status` / `cancel` 仅接受 `action`。状态为 `idle` / `running` / `cancelling` / `completed` / `cancelled` / `budget_exhausted`，不写音频、metadata、手工覆盖、审核反馈、队列或偏好。
 
 
 ## 个人标签学习（同步协议3；开发版与 NativeAOT 同为38工具）
@@ -663,11 +612,11 @@ LAN preference_delta 使用版本3、最多100事件/页和独立上传/下载�
 
 `preference_batch(action="match")` 每次最多核验六个本机文件、60秒，只按完整内容 SHA-256 建立跨路径绑定，保留缺文件引用与继续核验游标。
 
-## 固定宽松运动识别（Rules9）
+## 智能标签分析（CLAP2-XXS v7 / Rules 11）
 
-Windows / Android 均移除灵敏度选项。生产路径、追加采样、节奏补采及解释统一采用 NORMAL：模型阈值3.25、旧声学规则阈值.60。旧设置LOOSE/STRICT及旧同步输入不会改变有效行为。既有MCP没有可写灵敏度参数，Schema继续拒绝额外`sensitivity`参数，不能藉诊断工具切回较严档。
+Windows / Android 均移除灵敏度选项。旧设置 LOOSE/STRICT 及旧同步输入不会改变有效行为。既有 MCP 没有可写灵敏度参数，Schema 继续拒绝额外 `sensitivity` 参数。
 
-`explain_analysis` 返回`sensitivity=NORMAL`、`workoutPolicy=fixed_normal`、`rulesVersion=11`、`currentAnalyzerVersion=7`。v7 分析结果使用共享 `clap2-xxs-audio-qint8.onnx`（32kHz、3×10s 主体首轮 + 不确定时主体延展最多 3×10s 形成 3×20s，总预算最多 60 秒，不再执行 30 秒 HPSS 脉冲），`thresholds` 返回四维校准阈值（`VOICE=-0.042`、`MOOD=0.025`、`GENRE=0.025`、`CALMNESS=0.030`），`workout.method` / `calmness.method` 为 `clap2_zero_shot`。只使用与当前文件匹配的 V7 分析结果。启动时自动清理旧版缓存，缺失时按设备现有分析设置重新分析，`pendingReanalysis` 标明待分析状态。`legacyResult` 字段保留供兼容诊断。`diagnose_analysis`、`analyze_tracks` 同步使用 V7。手工覆盖、其他三维、ClassicalTitles及已验证启用的个人结果优先语义不变。详见[固定普通规则](../../docs/workout-fixed-normal.md)。
+`explain_analysis` 返回 `sensitivity=NORMAL`、`workoutPolicy=fixed_normal`、`rulesVersion=11`、`currentAnalyzerVersion=7`。v7 分析结果使用共享 `clap2-xxs-audio-qint8.onnx`（32kHz、3×10s 主体首轮 + 不确定时主体延展最多 3×10s 形成 3×20s，总预算最多 60 秒，不再执行 30 秒 HPSS 脉冲），`thresholds` 返回四维校准阈值（`VOICE=-0.042`、`MOOD=0.025`、`GENRE=0.025`、`CALMNESS=0.030`），`workout.method` / `calmness.method` 为 `clap2_zero_shot`。只使用与当前文件匹配的 V7 分析结果。启动时自动清理旧版缓存，缺失时按设备现有分析设置重新分析，`pendingReanalysis` 标明待分析状态。`legacyResult` 字段保留供兼容诊断。`diagnose_analysis`、`analyze_tracks` 同步使用 V7。手工覆盖、其他三维、ClassicalTitles 及已验证启用的个人结果优先语义不变。
 
 学习同步页总携带`resetBoundary`和`generation`；无正文页也传播清除。旧协议1/2要求升级。并发清除的边界取并集；未观察到全部清除的写入被清除优先规则舍弃。普通并发答案保留修订冲突。完整一次性重置、普通业务保全及重新使用语义见[学习数据协议](../../docs/personal-tag-learning.md)。
 
@@ -746,11 +695,11 @@ Android直接SAF映射需手机本人选目录；旧映射不可执行，旧文�
 
 `lan_sync_status.fileSync` 的 `metadataObservations/hashBytes/transferBytes/sidecarParseBytes` 为当前进程累积计数；取同步前后差值，无变化对账 hashBytes=0、transferBytes=0。metadataObservations 是文件元数据观察数，不含 SQLite/目录元数据。原版本比较的 hashBytes 保留兼容字段且始终为0，hashPurpose=none；普通扫描、完整传输、条件提交、删除及恢复不依赖内容摘要。自动标签传输只对已经决定传输的文件核对媒体字节，另计 `audioReuse.hashBytes`，不混入扫描计数。证书、凭证或路径字符串的加密/散列不受影响。CUE 缓存未命中/变化解析单独计 sidecarParseBytes。开发与正式AOT共用服务和Schema；工具数量由实际 tools/list 读取，不硬编码。
 
-`lan_sync_status.manifestCache` 返回 PC 元数据清单的 `hits/misses/invalidated/entries/estimatedBytes`、`maximumEntries=16`、`maximumBytes=67108864`、`fallbackMs=900000`。`source=library_scan_and_path_watcher`：健康连续监听下，普通歌曲/旁文件事件只刷新相应路径，曲库扫描共享已经读到的精确大小/mtime；2 秒后到达的曲库扫描通知不再次清空清单。新增进程计数 `incrementalHits`（成功刷新或重新绑定已有清单）、`refreshedPaths`（应用的事件/曲库观察路径数）、`libraryMetadataReused`（无需再次读大小/mtime 的共享路径数）、`fullScans`，以及 `sharedEstimatedBytes/maximumSharedBytes=67108864`。`misses/fullScans` 记录获准开始的完整扫描；错误/被限流请求不计为扫描。目录/链接/仅大小写改名、未知布局、CUE 及其依赖目录变化、监听失效或 15 分钟到期仍完整枚举；增量更新不延长原补查期限。移除授权、停服务或根变化不能复用旧清单。完整根缓存可筛选子目录并保留 CUE 依赖。`budgets.cachedPlansConsumeScanBudget=false`：缓存与增量刷新不占每设备每分钟 4 次的完整扫描预算，其他连接、请求、容量和提交限制不变。TLS plan 可选返回 `cacheHit/scanMs/incremental/refreshedPaths/libraryMetadataReused`；增量刷新使用实际耗时，不一律记为 0。MCP 工具输入 Schema 不变，正式/开发版本一致。详见[PC 本地索引复用](../../docs/sync-pc-file-index.md)。
+`lan_sync_status.manifestCache` 返回 PC 元数据清单的 `hits/misses/invalidated/entries/estimatedBytes`、`maximumEntries=16`、`maximumBytes=67108864`、`fallbackMs=900000`。`source=library_scan_and_path_watcher`：健康连续监听下，普通歌曲/旁文件事件只刷新相应路径，曲库扫描共享已经读到的精确大小/mtime；2 秒后到达的曲库扫描通知不再次清空清单。新增进程计数 `incrementalHits`（成功刷新或重新绑定已有清单）、`refreshedPaths`（应用的事件/曲库观察路径数）、`libraryMetadataReused`（无需再次读大小/mtime 的共享路径数）、`fullScans`，以及 `sharedEstimatedBytes/maximumSharedBytes=67108864`。`misses/fullScans` 记录获准开始的完整扫描；错误/被限流请求不计为扫描。目录/链接/仅大小写改名、未知布局、CUE 及其依赖目录变化、监听失效或 15 分钟到期仍完整枚举；增量更新不延长原补查期限。移除授权、停服务或根变化不能复用旧清单。完整根缓存可筛选子目录并保留 CUE 依赖。`budgets.cachedPlansConsumeScanBudget=false`：缓存与增量刷新不占每设备每分钟 4 次的完整扫描预算，其他连接、请求、容量和提交限制不变。TLS plan 可选返回 `cacheHit/scanMs/incremental/refreshedPaths/libraryMetadataReused`；增量刷新使用实际耗时，不一律记为 0。MCP 工具输入 Schema 不变，正式/开发版本一致。
 
 协商 `capabilities.syncPerformanceDiagnostics=true` 后，手机 `file_schedule` 可选新增布尔 `lastManifestCacheHit`、非负整数 `lastPreparationMs/lastProtocolRequests`，以及整数 `lastFirstTransferMs`（最小 -1）。`lastPreparationMs` 是各已完成映射从启动到首个可比较候选的耗时之和，无候选时为准备总耗时；`lastFirstTransferMs` 是本轮启动到首个收发数据块的毫秒数，-1 表示没有传输；`lastProtocolRequests` 为已完成映射的文件请求尝试数，含任务轮询/重试；缓存命中对应最后一个已完成映射。异常中断前未完成映射的计数可能未计入，不当作完整一轮性能。旧手机可省略，连接旧 PC 时不发送这些字段。MCP 工具描述同步更新，输入 Schema 保持无参数，数字仍为原始整数，无音频路径或凭据。
 
-手机按 PC 元数据页、手机扫描批次处理变化，不等待手机全目录扫描；删除等完整快照，CUE 等音频依赖。曲库刷新在映射完成后按最多 200 路径批量执行，`state=library_refresh`，持久刷新记录全部成功后才清除；取消/失败会重做未确认批次。实际测试与准备边界见[性能验证](../../docs/sync-streaming-performance.md)。
+手机按 PC 元数据页、手机扫描批次处理变化，不等待手机全目录扫描；删除等完整快照，CUE 等音频依赖。曲库刷新在映射完成后按最多 200 路径批量执行，`state=library_refresh`，持久刷新记录全部成功后才清除；取消/失败会重做未确认批次。
 
 `fileWatch` 报告复用曲库 watcher 的 epoch/events/lastTrigger、2秒合并、30秒轮询和900秒兜底合同。`fileSync.schedules[]` 是通过现有配对认证收到的手机调度报告，带 scope/reportedAt（可陈旧）：trigger、dirty、running、paused、cancelled、foreground、backoffUntil、lastSuccess、nextReconcile（Unix ms，意图时间，受Android系统约束）、watchDirectories/watchFailed、lastMetadataObservations/lastHashBytes/lastTransferBytes。报告不代表Windows主动连接或唤醒手机；没有新的远程MCP桥。映射暂停和取消语义、时间精度映射、旧基线迁移及局限见[同步合同](../../docs/lan-sync.md)。
 
@@ -762,13 +711,13 @@ Windows `lan_sync_status` 工具描述同步说明以上手机策略；输入 Sc
 
 `file_probe/file_verify` 的 `editedAtMs` 是可选非负 Int64 Unix 毫秒值；上传 `file_begin` 可带同名可选整数，负数/错误类型拒绝。下载与上传保存来源端的时间，不用本机接收时间替代。常规 manifest/手机扫描不增加逐文件时间记录查询，未变化轮次不读取音频内容。
 
-`lan_sync_status.fileSync.fileComparisonPolicy` 显示当前支持的策略；`fileSync.lastFileEditTime` 与 `get_diagnostics.tagWriting.lastFileEditTime` 返回 `policy/history=false/unit=unix_milliseconds/problem`。本机歌词/封面成功写入后只覆盖该文件的最后一个时间，绑定当时 size/mtime；不保留编辑操作历史。问题码 `last_edit_time_unavailable` 表示记录存取失败，没有原始路径/内容/凭据。MCP 工具描述同步更新，工具参数 Schema 不变，开发与正式版使用同一业务实现。具体行为及验证见[最后编辑时间规则](../../docs/sync-last-edit-time.md)。
+`lan_sync_status.fileSync.fileComparisonPolicy` 显示当前支持的策略；`fileSync.lastFileEditTime` 与 `get_diagnostics.tagWriting.lastFileEditTime` 返回 `policy/history=false/unit=unix_milliseconds/problem`。本机歌词/封面成功写入后只覆盖该文件的最后一个时间，绑定当时 size/mtime；不保留编辑操作历史。问题码 `last_edit_time_unavailable` 表示记录存取失败，没有原始路径/内容/凭据。MCP 工具描述同步更新，工具参数 Schema 不变，开发与正式版使用同一业务实现。
 
-`lan_sync_status.fileSync.expiredUploadPolicy=fresh_admission_restart` 表示过期或已中止的上传在重新 `file_begin` 时按新上传准入；`restartedUploads` 是当前进程成功重新准入的次数。相同操作号必须匹配原路径、源版本和提交前提，重新检查基线、权限、并发、空间及每日上传预算，成功后从偏移 0 开始，可选返回 `restarted=true`。重用原事务行不再次占用事务行数配额；仍存活的可信断点继续续传。prepared/committed/acknowledged 事务保持原恢复或幂等路径，不重置；无法确认归属的私有部分文件保留并拒绝覆盖。对 expired/aborted/conflict 的 `file_chunk` 明确返回 `upload_restart_required`，不再返回可能误当作成功的偏移 0。旧手机调用兼容，无新增 MCP 参数，工具输入 Schema 不变，开发版与正式版共用实现。原因及验收见[过期上传恢复](../../docs/sync-expired-upload-recovery.md)。
+`lan_sync_status.fileSync.expiredUploadPolicy=fresh_admission_restart` 表示过期或已中止的上传在重新 `file_begin` 时按新上传准入；`restartedUploads` 是当前进程成功重新准入的次数。相同操作号必须匹配原路径、源版本和提交前提，重新检查基线、权限、并发、空间及每日上传预算，成功后从偏移 0 开始，可选返回 `restarted=true`。重用原事务行不再次占用事务行数配额；仍存活的可信断点继续续传。prepared/committed/acknowledged 事务保持原恢复或幂等路径，不重置；无法确认归属的私有部分文件保留并拒绝覆盖。对 expired/aborted/conflict 的 `file_chunk` 明确返回 `upload_restart_required`，不再返回可能误当作成功的偏移 0。旧手机调用兼容，无新增 MCP 参数，工具输入 Schema 不变，开发版与正式版共用实现。
 
 `lan_sync_status.fileSync.metadataDelta` 新增 protocol=1、policy=confirmed_snapshot_delta、history=false 和进程内 rounds/fullRounds/rowsSent。最新手机完成首次状态建立后只获取变化的文件信息与基线，包括删除及最后软件编辑时间变化，无变化返回 0 个路径；未确认/丢失的缓存才重新获取全量。手机复用本地文件索引，不传输未变化文件的信息。协商 `capabilities.fileDeltaProtocol=1` 后，手机调度可报告非负整数 lastMetadataRows 与布尔 lastIncremental，含义及 reportedAt 边界见[增量文件信息](../../docs/sync-incremental-metadata.md)。工具描述同步更新，MCP 输入 Schema 不变。
 
-`capabilities.localFileIndex=1` 允许手机调度报告非负整数 `lastLocalIndexHits/lastLocalIndexMisses`（已完成映射的本地索引命中/完整枚举数）、`lastLocalIndexRefreshedFiles`（按事件重新观察的路径数）及 `lastLibraryMetadataReusedFiles`（复用日常曲库扫描精确描述符信息的路径数）。这些值属于最后完成轮次，可能陈旧，以 `reportedAt` 为准，不返回路径。完整索引由目录监听维护，包含歌曲、歌词、封面和 CUE；MediaStore 歌曲列表不作为缺失或删除依据。监听连续可靠时，无变化轮次不重列目录或逐文件 stat；目录结构变化、监听中断/失败、进程重启和 15 分钟补查重新枚举。传输及条件提交仍实时检查目标版本。旧 PC 自动去掉新增报告字段，MCP 输入 Schema 不变，正式与开发实现一致。见[手机本地索引复用](../../docs/sync-local-file-index.md)。
+`capabilities.localFileIndex=1` 允许手机调度报告非负整数 `lastLocalIndexHits/lastLocalIndexMisses`（已完成映射的本地索引命中/完整枚举数）、`lastLocalIndexRefreshedFiles`（按事件重新观察的路径数）及 `lastLibraryMetadataReusedFiles`（复用日常曲库扫描精确描述符信息的路径数）。这些值属于最后完成轮次，可能陈旧，以 `reportedAt` 为准，不返回路径。完整索引持久保存，包含歌曲、歌词、封面和 CUE，由系统媒体变化与软件内编辑驱动更新（不再递归监听目录或每 15 分钟全量补查）；无变化轮次不重列目录或逐文件 stat，仅首次建索引、映射变更、索引缺失或手动刷新时重新枚举。传输及条件提交仍实时检查目标版本。旧 PC 自动去掉新增报告字段，MCP 输入 Schema 不变，正式与开发实现一致。详见[已知变化驱动同步](../../docs/sync-event-driven.md)。
 
 `capabilities.fileAudioReuse=1` 表示支持自动标签传输。`fileSync.audioReuse` 返回 protocol=1、policy=changed_files_only_exact_media_sha256、formats、unsupported=full_file、scanReadsAudio=false，以及 PC 进程内 hashBytes/reusedBytes/copies。媒体 SHA256 只在变化文件的传输优化中计算；确认字节一致后传送其余容器/元数据字节，并复用接收端现有媒体范围重建完整源文件。格式未知/不明确、小文件、媒体不一致或旧客户端均沿完整传输。PC reusedBytes/copies 是本机上传暂存复用计数；手机认证调度 lastAudioReusedBytes/lastAudioReusedFiles 汇总该轮双向复用，依然可能陈旧，以 reportedAt 为准。参数 Schema 不变，正式与开发共用实现。协议、恢复边界和验证见[自动标签传输](../../docs/sync-audio-reuse.md)。
 

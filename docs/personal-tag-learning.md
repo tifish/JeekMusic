@@ -92,19 +92,7 @@ MOOD 保留原方案的训练/开发/回归/独立测试门槛，包括 Rules8 �
 - `PreferenceStoreTests / PreferenceHeadTests`：真实 SQLite 修订、分页重试、回滚、撤回冲突、删除防复活、封存隔离、身份污染、单维失效及优先级。
 - Android `PreferenceLedgerTest`：设备上的真实 SQLite，在测试专属缓存目录验证四维重试、并发、封存和删除；不打开真实学习数据库。
 - `test-personal-preference-client.py`：仅允许 artifacts 下的合成数据目录和明确分配的模拟器，生产 MCP/TLS/worker 的声明合成夹具链路；实际CLAP提取与合成标签有效性分开报告。
-- 真实 UI 使用 Windows UIAutomation/PrintWindow 和 Android ADB/UIAutomator 交互截图。脚本/Headless 不是替代品。最终实测小计和截图见专项验收记录；未执行或被阻断的项不写为通过。
-
-## 历史实测记录（2026-10-31，协议2；不是新版验收）
-
-验收只在独立合成档案和测试音频上产生测试答案；未修改用户的真实标签。生成的24个180秒音频经过官方 CLAP 真实提取，获得共享512维向量及五种扰动表示；每次六首约29秒。四维真实服务分别执行固定 PCA/岭头，全部返回 `synthetic_validation_complete`，不能据此声称分类有效或产生可启用模型。NativeAOT 也实际运行四维 worker，并测试准备取消、继续和缓存复用。
-
-Windows UIAutomation/PrintWindow 实际操作并查看截图：六首盲标、人声/古典/安静问题和独立答案、未答维度、材料不足、取消删除确认；Android ADB/UIAutomator 实际操作同步档案的明确选择、六首续接、四维切换、不确定/版本不对/撤回、同维并发冲突展示及复核、查询桌面训练状态、取消和确认删除。确认删除后档案从两端消失。测试不执行主队列试听。
-
-主要截图保存在本机 ignored 的 `desktop/artifacts/personal-preference-acceptance/`：`windows-voice-uncertain.png`、`native-genre-latest.png`、`native-calmness-uncertain.png`、`native-insufficient.png`、`native-delete-confirm.png`、`android-voice-synced.png`、`android-voice-wrong-version.png`、`android-voice-withdrawn.png`、`android-calmness-conflict.png`、`android-delete-confirm.png`。生产数据/音频/向量/凭证不随提交发布。
-
-完整桌面 App 测试650通过、2个音频设备环境检查跳过；Core106通过；Python数值8通过；Android JVM/build/lint/R8通过，设备真实SQLite instrumentation两项通过。包含验证答案修订和单维失效；补充定向95项通过，候选写入采用同卷临时文件原子替换。开发版和NativeAOT的36个MCP工具描述/Schema逐项相同，NativeAOT保留既有DataGrid IL2104/IL3053警告。
-
-分配的5584模拟器 Debug 配对配置 SHA-256 始终为 `4da6d51e5f63d5f7ff381fd5c8fd72905a24ebf8008c32fa02e42a3ddc4d61f5`，保留原一个映射，目标仍只有原四个 `.jeekmusic` 元数据文件，没有传输音乐或资源。实体手机、ARM/OEM、TalkBack真实朗读及个人头部署等价未验证；不能把模拟器或合成训练当作这些项目已通过。
+- 真实 UI 使用 Windows UIAutomation/PrintWindow 和 Android ADB/UIAutomator 交互截图。脚本/Headless 不是替代品；未执行或被阻断的项不写为通过。
 
 ## MCP 单一数据集接口（协议3）
 
@@ -112,7 +100,7 @@ Windows UIAutomation/PrintWindow 实际操作并查看截图：六首盲标、�
 
 保留 `preference_profile` 作为已弃用的兼容工具：`create` + `purpose=personal` 是幂等返回唯一数据集，忽略名称，绝不创建另一份；`select` 只接受当前内部标识，旧标识明确报升级错误；`delete` 等价清除后立即可重用。`synthetic_validation` 已从参数 Schema 移除，运行时明确拒绝。旧客户端必须升级同步协议，兼容工具不代表兼容旧同步事件。工具目录为38项，Debug 和 NativeAOT 共用同一描述、Schema 与业务服务。
 
-新版验收记录见 [single-dataset-acceptance.md](single-dataset-acceptance.md)。所有破坏性边界测试使用隔离夹具。
+所有破坏性边界测试使用隔离夹具。
 
 ## 主界面自由反馈与管理
 

@@ -1,8 +1,8 @@
 # JeekMusic 桌面端技术设计文档
 
-> 状态：草案 v0.1 · 2026-10-20 · 需求见 `requirements.md`，技术验证见 `tech-spike.md`
+> 状态：草案 v0.1 · 2026-10-20 · 需求见 `requirements.md`
 
-> 2026-10-21：D1–D6 的主要实现已接入。本文保留原设计与验证计划；实际已验证范围、性能数据和未验收项以 [validation.md](validation.md) 为准。
+> 2026-10-21：D1–D6 的主要实现已接入。本文保留初始架构与模块设计参考。
 
 和移动端相同的规则（标签解析、艺术家拆分、CUE、歌词、排序、智能标签分类、队列）只写桌面端的做法和区别，规则本身见移动端设计文档（`mobile/docs/design.md`，下文简称"移动端设计"）。
 
@@ -11,9 +11,9 @@
 | 层 | 选型 | 说明 |
 |---|---|---|
 | 语言 / 运行时 | C# 14、.NET 10，**Native AOT** | 启动快、不需要安装运行时；代码里不能依赖运行时反射（序列化、绑定、COM 都用源生成器） |
-| 界面 | **Avalonia 12** + Fluent 主题 + Avalonia.Controls.DataGrid | 验证见 `tech-spike.md` 第一部分 |
+| 界面 | **Avalonia 12** + Fluent 主题 + Avalonia.Controls.DataGrid | 原型验证通过 |
 | MVVM | CommunityToolkit.Mvvm（源生成器） | `[ObservableProperty]`、`[RelayCommand]`；绑定全部用编译绑定（`x:DataType`） |
-| 播放 | **libmpv**（P/Invoke，验证工程里的 `Mpv.cs` 发展而来） | 验证见 `tech-spike.md` 第二部分；正式发布用自己编的只含音频的 LGPL 版（§15.3） |
+| 播放 | **libmpv**（P/Invoke，源自早期原型 `Mpv.cs`） | 正式发布用自己编的只含音频的 LGPL 版（§15.3） |
 | 系统集成 | CsWinRT 投影（SMTC）；`[GeneratedComInterface]`（任务栏 `ITaskbarList3`）；`LibraryImport`（Win32） | 都兼容 AOT |
 | 数据库 | SQLite：Microsoft.Data.Sqlite + SQLitePCLRaw（e_sqlite3） | 手写 SQL 和映射，不用 EF Core（启动开销大、AOT 支持有限） |
 | 标签读取 | **ATL.NET**（MIT），备选 TagLib#（LGPL） | 要支持 APE、WMA、TAK、WavPack；D1 用和移动端相同的测试素材验证（§5.3） |
@@ -193,7 +193,7 @@ queue_item、lyrics_cache                          -- 同移动端
 - 首选 ATL.NET：MIT 许可，纯托管代码，支持 APE、WMA、TAK、WavPack、DSF；只读不写（写封面、歌词时也用它，见 §9）
 - **D1 验证**（和移动端 M0 一样）：用 `mobile/tools/pick_library_sample.py` 挑出的真实曲库子集和 `push-testdata.sh` 生成的合成素材，对比 ATL 和移动端 TagLib 读出的结果（标题、艺术家多值、专辑艺术家、音轨号、内嵌歌词、内嵌封面、CUESHEET、时长、采样率、位深），并测 5 万首的解析耗时。不满足就换 TagLib#
 - GBK 乱码：ID3v2.3 里按 ISO-8859-1 存的 GBK 字节，读出来的字符串每个字符就是一个字节（Latin-1 解码是无损的），`CharsetFixer`（移植）还原成字节再按 GBK 解码。.NET 里要先 `Encoding.RegisterProvider(CodePagesEncodingProvider.Instance)` 才有 GBK / Big5 / Shift-JIS
-- ATL 按 ID3 帧编码字节读取 Latin-1；全局 `DefaultTextEncoding` 保持 UTF-8，因为它也决定保存编码。封面 / 歌词嵌入在暂存副本保存后恢复原有 ID3v1 的 128 字节，避免 ATL 把 Unicode 元数据同步为问号。成功写入记录到 `app.log`（文件、封面 / 歌词操作及 ID3v1 保留状态）。复现证据和验证边界见 [写入编码调查](tag-write-encoding-investigation.md)。
+- ATL 按 ID3 帧编码字节读取 Latin-1；全局 `DefaultTextEncoding` 保持 UTF-8，因为它也决定保存编码。封面 / 歌词嵌入在暂存副本保存后恢复原有 ID3v1 的 128 字节，避免 ATL 把 Unicode 元数据同步为问号。成功写入记录到 `app.log`（文件、封面 / 歌词操作及 ID3v1 保留状态）。
 - 多值艺术家：ATL 把多值字段用分隔符连接成一个字符串（可以配置分隔符），设成 `\u0000`，和移动端的 `artist_raw` 一致
 
 ### 5.4 文件操作
@@ -299,7 +299,7 @@ MainWindow（深浅模式与六种主题色独立选择，标题栏扩展到客�
 ### 7.1 MpvEngine
 
 - 一个 libmpv 实例，**首帧之后**才创建（加载 libmpv 和初始化约几十毫秒，不放在启动的关键路径上）
-- 选项：验证工程的 `Mpv.BaseOptions()`（`config=no`、`video=no`、`volume=100`、`replaygain=no` 等，见 `tech-spike.md`），加上 `ao=wasapi`、`gapless-audio=weak`、`prefetch-playlist=yes`、`idle=yes`
+- 选项：`Mpv.BaseOptions()`（`config=no`、`video=no`、`volume=100`、`replaygain=no` 等），加上 `ao=wasapi`、`gapless-audio=weak`、`prefetch-playlist=yes`、`idle=yes`
 - 观察的属性：`pause`、`idle-active`、`duration`、`playlist-pos`、`audio-params/*`、`audio-out-params/*`、`current-ao`、`audio-device-list`。**不观察 `time-pos`**：它每秒变几十次，界面需要进度时每 250ms 读一次，窗口不可见时不读（验证时观察它让 CPU 到了 12%）
 
 ### 7.2 队列和 mpv 的播放列表
@@ -392,7 +392,7 @@ MainWindow（深浅模式与六种主题色独立选择，标题栏扩展到客�
 
 - **方案 A**：每个分析线程一个单独的 mpv 实例，`ao=pcm`、`ao-pcm-file=\\.\pipe\jeekmusic-pcm-<n>`（我们创建命名管道的服务端，mpv 把样本写进来）、`audio-format=float`，`loadfile ... start=,end=` 只解码需要的片段。不写临时文件（5 万首的临时文件会有几百 GB 的写入）
 - **方案 B**（方案 A 不行时）：自己编 libmpv 时把 FFmpeg 编成单独的 DLL（§15.3），分析直接调 libavformat / libavcodec
-- **D5 验证（2026-10-21）**：已采用方案 A。管道输出原始采样率和声道的 float WAV，由 C# 使用与移动端一致的等功率下混和 box 抽取；44.1kHz 双声道逐样本测试通过。详细模型对比见 [validation.md](validation.md)
+- **D5 验证（2026-10-21）**：已采用方案 A。管道输出原始采样率和声道的 float WAV，由 C# 使用与移动端一致的等功率下混和 box 抽取；44.1kHz 双声道逐样本测试通过。
 
 ### 10.2 模型（AudioTagger）
 
@@ -440,7 +440,7 @@ MainWindow（深浅模式与六种主题色独立选择，标题栏扩展到客�
 
 - 歌曲引用：相对于音乐文件夹的路径，`/` 分隔（两端一致；Windows 上读写时转换），CUE 虚拟歌曲加 `#NN`。同移动端设计 §3.1
 - 时间：UTC 毫秒
-- `tag_overrides` 的输出仅含历史 MOOD/VOICE/GENRE；新 CALMNESS 及未来维度使用可选 `extended_tag_overrides`，避免旧 Android 对未知维度执行 `enum.valueOf`。两端读入时统一按项时间戳合并（null 仍为恢复自动），缺扩展字段不删除新维；旧端忽略扩展，完整新维同步须升级两端。内部 journal 仍使用统一映射，兼容细节见 [安静规则 v6](../../docs/calmness-v6.md)。
+- `tag_overrides` 的输出仅含历史 MOOD/VOICE/GENRE；新 CALMNESS 及未来维度使用可选 `extended_tag_overrides`，避免旧 Android 对未知维度执行 `enum.valueOf`。两端读入时统一按项时间戳合并（null 仍为恢复自动），缺扩展字段不删除新维；旧端忽略扩展，完整新维同步须升级两端。内部 journal 仍使用统一映射。
 
 ### 11.2 合并
 
@@ -510,7 +510,7 @@ Main
 - 桌面歌词只在换行时重绘（§8.4）
 - mpv 只观察不常变的属性（§7.1）
 - 后台任务（扫描、分析）都是最低优先级；分析受电源和全屏的约束（§10.3）
-- 验证工程测得：空闲 0.1%，播放时最小化约 1.7%、窗口显示约 2.9%（`tech-spike.md`）。正式工程以此为上限，每个里程碑复测
+- 早期原型测得：空闲 0.1%，播放时最小化约 1.7%、窗口显示约 2.9%。正式工程以此为上限，每个里程碑复测
 
 ## 14. 设置
 
@@ -550,7 +550,7 @@ Main
 | 性能 | 冷启动、5 万首的滚动帧时间、扫描耗时、空闲和播放时的 CPU；每个里程碑测一次 |
 | 测试素材 | 合成素材（移动端 `tools/push-testdata.sh` 的生成部分）、真实曲库子集（`pick_library_sample.py`）、`spike-audio/make-testdata.py` 的无缝 / CUE / 格式素材 |
 
-**在作者的电脑上测试不能打扰正在用电脑的人**：能不开窗口就不开（Headless）；必须开窗口时用 `--background`（不激活、不进任务栏、放到所有窗口后面）并以 `CreateNoWindow` 启动；截图用 `PrintWindow`；不要反复启动窗口（`tech-spike.md` 的"用法"一节）。
+**在作者的电脑上测试不能打扰正在用电脑的人**：能不开窗口就不开（Headless）；必须开窗口时用 `--background`（不激活、不进任务栏、放到所有窗口后面）并以 `CreateNoWindow` 启动；截图用 `PrintWindow`；不要反复启动窗口。
 
 ## 17. 风险
 

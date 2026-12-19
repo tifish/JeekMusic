@@ -184,10 +184,7 @@ native test a device pass. See the fixture manifest and platform validation repo
 
 ### Platform capability differences
 
-Android's validated set is MP3, FLAC, Vorbis/Opus and bounded MP4. Its final
-[format/device matrix](../mobile/docs/tag-writing-validation.md) and
-[targeted review results](../mobile/docs/tag-writing-review-validation.md) accompany
-the mobile revisions `7c439e2` and `d01368e` (integrated without unrelated history).
+Android's validated set is MP3, FLAC, Vorbis/Opus and bounded MP4.
 API35/x86_64 results do not certify ARM64/OEM/removable-storage behavior. Existing
 v2.3 retains its version/UTF-16 targets there too. Android MP4 keeps other top-level
 positions fixed (growth uses available padding or a final moov); desktop instead

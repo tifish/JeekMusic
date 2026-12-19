@@ -29,7 +29,7 @@ internal class LanLocalFiles(private val absoluteRoot: String,private val mappin
     private val markerName=".jeek-sync-directory-id"
     private val maxBytes=8L*1024*1024*1024
     private var atomicRenameSupported: Boolean?=null
-    private val supported=setOf("mp3","flac","m4a","mp4","aac","ogg","oga","opus","wav","mka","amr","cue","lrc","jpg","jpeg","png","webp")
+    private val supported=setOf("mp3","flac","m4a","mp4","aac","ogg","oga","opus","wav","aif","aiff","ape","wma","tak","wv","mpc","mka","amr","cue","lrc","jpg","jpeg","png","webp")
     init {
         try {
             val expected=mapping.optString("directoryIdentity")

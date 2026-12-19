@@ -39,7 +39,7 @@ class TrackFactory(private val config: ScanConfig) {
             year = tags?.year,
             genre = tags?.genre,
             durationMs = audio.durationMs.takeIf { it > 0 } ?: tags?.durationMs ?: 0,
-            mimeType = audio.mimeType,
+            mimeType = resolveMimeType(audio, tags),
             bitrate = tags?.bitrate ?: audio.bitrate?.div(1000),
             sampleRate = tags?.sampleRate,
             dateModified = audio.dateModified,
@@ -87,7 +87,7 @@ class TrackFactory(private val config: ScanConfig) {
                     year = cue.sheet.year ?: tags?.year,
                     genre = cue.sheet.genre ?: tags?.genre,
                     durationMs = ((end ?: fileDuration) - track.startMs).coerceAtLeast(0),
-                    mimeType = audio.mimeType,
+                    mimeType = resolveMimeType(audio, tags),
                     bitrate = tags?.bitrate ?: audio.bitrate?.div(1000),
                     sampleRate = tags?.sampleRate,
                     dateModified = audio.dateModified,
@@ -119,6 +119,11 @@ class TrackFactory(private val config: ScanConfig) {
             track.copy(title = derived.title, artistDisplay = derived.artistDisplay, artistInferred = derived.inferred),
             derived.artists,
         )
+    }
+
+    private fun resolveMimeType(audio: MediaStoreAudio, tags: TrackTags?): String? {
+        if (tags?.codec.equals("alac", ignoreCase = true)) return "audio/alac"
+        return audio.mimeType ?: SupportedFormats.mimeTypeFor(audio.fileName)
     }
 
     private data class Derived(val title: String, val artistDisplay: String, val artists: List<String>, val inferred: Boolean)

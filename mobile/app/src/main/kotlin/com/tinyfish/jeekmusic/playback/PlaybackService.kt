@@ -66,6 +66,7 @@ class PlaybackService : MediaLibraryService() {
     @Inject lateinit var playingFiles: PlayingFiles
     @Inject lateinit var embedDownloaded: EmbedDownloadedScheduler
     @Inject lateinit var playbackLog: PlaybackLog
+    @Inject lateinit var uriResolver: com.tinyfish.jeekmusic.data.scanner.AudioUriResolver
 
     private val scope = CoroutineScope(
         SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, error ->
@@ -124,6 +125,7 @@ class PlaybackService : MediaLibraryService() {
             publishExtras()
         }
         queue = QueueController(player, scope, sources::tracks, sources::title,
+            mediaItemOf = { track, manual -> MediaItemMapper.toMediaItem(track, manual, uriResolver.resolveSync(track)) },
             onEndedWhileLoading = { sessionPlayer.seekToNextMediaItem() }) { context ->
             publishExtras()
             scope.launch { persistence.saveContext(context) }
@@ -159,7 +161,10 @@ class PlaybackService : MediaLibraryService() {
         })
         // 当前歌曲的封面换了（播放时获取、批量获取、手动选择都会）：通知栏、锁屏按地址缓存图片，换个带版本号的地址才会重新加载
         scope.launch { ArtworkVersions.versions.collect { refreshArtwork(player) } }
-        scope.launch { restoreQueue(player) }
+        scope.launch {
+            uriResolver.warmUp()
+            restoreQueue(player)
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
@@ -226,7 +231,9 @@ class PlaybackService : MediaLibraryService() {
         queueTouched = false
     }
 
-    private fun RestoredQueue.mediaItems(): List<MediaItem> = tracks.mapIndexed { i, track -> MediaItemMapper.toMediaItem(track, manual = i in manual) }
+    private suspend fun RestoredQueue.mediaItems(): List<MediaItem> = tracks.mapIndexed { i, track ->
+        MediaItemMapper.toMediaItem(track, manual = i in manual, uri = uriResolver.resolve(track))
+    }
 
     /** 按 elapsedRealtime 预约系统唤醒，避免熄屏 / offload 休眠期间睡眠定时延迟或漏触发。 */
     private fun sleepWakeupScheduler(): WakeupScheduler {
@@ -500,8 +507,9 @@ class PlaybackService : MediaLibraryService() {
             mediaItems: List<MediaItem>,
         ): ListenableFuture<List<MediaItem>> = scope.future {
             queueTouched = true
+            uriResolver.warmUp()
             val ids = mediaItems.mapNotNull { MediaItemMapper.trackId(it.mediaId) }
-            library.tracksByIds(ids).map(MediaItemMapper::toMediaItem)
+            library.tracksByIds(ids).map { track -> MediaItemMapper.toMediaItem(track, uri = uriResolver.resolve(track)) }
         }
 
         /** 系统媒体控件的"恢复播放"（需求 P-7）。 */
@@ -510,6 +518,7 @@ class PlaybackService : MediaLibraryService() {
             controller: MediaSession.ControllerInfo,
             isForPlayback: Boolean,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = scope.future {
+            uriResolver.warmUp()
             val restored = persistence.restore() ?: throw UnsupportedOperationException("nothing to resume")
             queue.restoreShuffle(restored.shuffle)
             queue.restoreContext(restored.context)

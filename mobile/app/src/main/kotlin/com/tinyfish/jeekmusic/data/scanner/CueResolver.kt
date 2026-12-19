@@ -25,8 +25,8 @@ class CueResolver internal constructor(
         fileName.substringAfterLast('.', "").lowercase() in CUE_AUDIO
 
     /**
-     * 只检查 FLAC / WAV，且有效时长至少 5 分钟（有内嵌 cuesheet 时不限时长）。
-     * MediaStore 偶发对无 SEEKTABLE / 前置大封面的整轨 FLAC 返回 durationMs <= 0：
+     * 检查所有支持的整轨音频格式（见 [SupportedFormats.CUE_AUDIO_EXTENSIONS]），且有效时长至少 5 分钟（有内嵌 cuesheet 时不限时长）。
+     * MediaStore 偶发对无 SEEKTABLE / 前置大封面的整轨 FLAC 或非 MediaStore 发现的格式返回 durationMs <= 0：
      * - 预筛选阶段（[fallbackDurationMs] == null）允许 durationMs <= 0 进入重检；
      * - 读取标签后优先回退到 [fallbackDurationMs]，若仍缺失但文件体积达到整轨阈值则放行检查外部 .cue。
      */
@@ -161,7 +161,7 @@ class CueResolver internal constructor(
 
     companion object {
         private const val TAG = "CueResolver"
-        private val CUE_AUDIO = setOf("flac", "wav")
+        private val CUE_AUDIO = SupportedFormats.CUE_AUDIO_EXTENSIONS
         private const val MIN_DURATION_MS = 5 * 60_000L
         private const val MIN_UNKNOWN_DURATION_BYTES = 20L * 1024 * 1024
     }

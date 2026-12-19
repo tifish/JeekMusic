@@ -14,6 +14,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences
 import androidx.media3.common.util.UnstableApi
+import com.tinyfish.jeekmusic.data.scanner.SupportedFormats
 import com.tinyfish.jeekmusic.data.settings.LowPowerMode
 
 /**
@@ -31,6 +32,7 @@ class OffloadController internal constructor(
     private val player: Player,
     private val logEvent: (String) -> Unit,
     initialScreenOn: Boolean,
+    private val isFfmpeg: (MediaItem?) -> Boolean = Companion::isFfmpegItem,
 ) {
     constructor(context: Context, player: Player, log: PlaybackLog) : this(
         context = context,
@@ -55,6 +57,9 @@ class OffloadController internal constructor(
 
     /** 当前曲目是否为 CUE 裁剪播放：硬件 DSP offload 对 ClippingConfiguration 起止边界支持不可靠，CUE 曲目一律禁用 offload。 */
     private var currentItemClipped = false
+
+    /** 当前曲目是否走 FFmpeg 软解输出原始 PCM：跳过压缩音频 DSP offload，避免无意义的重建抖动。 */
+    private var currentItemFfmpeg = false
 
     /** 播放出错后暂时不用 offload，到下一首再恢复（[suspendUntilNextItem]）。 */
     private var suspendedUntilNextItem = false
@@ -129,7 +134,7 @@ class OffloadController internal constructor(
     /** 按当前档位、曲目类型、屏幕和前后台状态，应该开启 offload 吗。 */
     private val wanted: Boolean
         get() = when {
-            currentItemClipped || suspendedUntilNextItem || disabledForSession -> false
+            currentItemClipped || currentItemFfmpeg || suspendedUntilNextItem || disabledForSession -> false
             mode == LowPowerMode.ALWAYS -> true
             mode == LowPowerMode.OFF -> false
             else -> !screenOn || !appForeground
@@ -151,6 +156,7 @@ class OffloadController internal constructor(
     @OptIn(UnstableApi::class)
     private fun apply(reason: String, atBoundary: Boolean = false, item: MediaItem? = currentMediaItemSafe()) {
         currentItemClipped = isClipped(item)
+        currentItemFfmpeg = isFfmpeg(item)
         val preferences = AudioOffloadPreferences.Builder()
             .setAudioOffloadMode(if (wanted) AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED else AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED)
             .setIsGaplessSupportRequired(true)
@@ -160,7 +166,10 @@ class OffloadController internal constructor(
             runCatching { Log.i(TAG, "offload ${if (wanted) "on" else "off"} deferred ($reason)") }
             return
         }
-        val extra = if (currentItemClipped) ", cue clipped" else ""
+        val extra = buildString {
+            if (currentItemClipped) append(", cue clipped")
+            if (currentItemFfmpeg) append(", ffmpeg")
+        }
         logEvent("offload ${if (wanted) "requested" else "not requested"} ($reason, mode $mode, screen ${if (screenOn) "on" else "off"}, ${if (appForeground) "foreground" else "background"}$extra)")
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .setAudioOffloadPreferences(preferences)
@@ -176,6 +185,14 @@ class OffloadController internal constructor(
             if (item == null) return false
             if (item.clippingConfiguration != MediaItem.ClippingConfiguration.UNSET) return true
             return item.mediaMetadata.extras?.getBoolean(MediaItemMapper.EXTRA_IS_CUE) == true
+        }
+
+        fun isFfmpegItem(item: MediaItem?): Boolean {
+            if (item == null) return false
+            val fileName = JeekMediaSourceFactory.fileNameOf(item)
+            val mimeType = item.localConfiguration?.mimeType
+                ?: item.mediaMetadata.extras?.getString(MediaItemMapper.EXTRA_MIME_TYPE)
+            return SupportedFormats.requiresFfmpeg(fileName, mimeType)
         }
     }
 }

@@ -14,9 +14,9 @@ public static partial class LanFiles
     public sealed record Budget(int Files = 100_000, long Bytes = 500L * 1024 * 1024 * 1024, int Visited = 250_000, long Memory = 64L * 1024 * 1024);
     public sealed record Entry(string Path, long Size, long ModifiedNs, string Hash, IReadOnlyList<string>? Dependencies = null);
     static readonly HashSet<string> Extensions = new(StringComparer.OrdinalIgnoreCase)
-    { ".mp3", ".flac", ".m4a", ".mp4", ".aac", ".ogg", ".oga", ".opus", ".wav", ".mka", ".amr", ".cue", ".lrc", ".jpg", ".jpeg", ".png", ".webp" };
+    { ".mp3", ".flac", ".m4a", ".mp4", ".aac", ".ogg", ".oga", ".opus", ".wav", ".aif", ".aiff", ".ape", ".wma", ".tak", ".wv", ".mpc", ".mka", ".amr", ".cue", ".lrc", ".jpg", ".jpeg", ".png", ".webp" };
     static readonly HashSet<string> AudioExtensions = new(StringComparer.OrdinalIgnoreCase)
-    { ".mp3", ".flac", ".m4a", ".mp4", ".aac", ".ogg", ".oga", ".opus", ".wav", ".mka", ".amr" };
+    { ".mp3", ".flac", ".m4a", ".mp4", ".aac", ".ogg", ".oga", ".opus", ".wav", ".aif", ".aiff", ".ape", ".wma", ".tak", ".wv", ".mpc", ".mka", ".amr" };
     static readonly HashSet<string> ImageExtensions = new(StringComparer.OrdinalIgnoreCase) { ".jpg", ".jpeg", ".png", ".webp" };
     static readonly HashSet<string> CoverStems = new(StringComparer.OrdinalIgnoreCase) { "cover", "folder", "front", "albumart", "album" };
 

@@ -95,6 +95,39 @@ class OffloadControllerTest {
         assertTrue(controller.enabled)
     }
 
+    @Test
+    fun ffmpegFormatItemDisablesOffloadAndNativeFormatRestoresIt() {
+        val fake = FakePlayer()
+        val logs = mutableListOf<String>()
+        val ffmpegIds = setOf("track:10", "track:11")
+        val controller = OffloadController(
+            context = null,
+            player = fake.player,
+            logEvent = logs::add,
+            initialScreenOn = true,
+            isFfmpeg = { item -> item?.mediaId in ffmpegIds },
+        )
+        controller.mode = LowPowerMode.ALWAYS
+        assertTrue(controller.enabled)
+
+        val apeItem = MediaItem.Builder().setMediaId("track:10").build()
+        fake.currentItem = apeItem
+        fake.playing = true
+        controller.onMediaItemChanged(apeItem)
+        assertFalse(controller.enabled)
+        assertTrue(logs.any { "ffmpeg" in it })
+
+        val alacItem = MediaItem.Builder().setMediaId("track:11").build()
+        fake.currentItem = alacItem
+        controller.onMediaItemChanged(alacItem)
+        assertFalse(controller.enabled)
+
+        val flacItem = MediaItem.Builder().setMediaId("track:12").build()
+        fake.currentItem = flacItem
+        controller.onMediaItemChanged(flacItem)
+        assertTrue(controller.enabled)
+    }
+
     private class FakePlayer {
         var playing = false
         var currentItem: MediaItem? = null

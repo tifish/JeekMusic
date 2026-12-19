@@ -150,10 +150,13 @@ public class PortTests
         // 内嵌 cuesheet 不限时长
         Assert.NotNull(CueResolver.Resolve("album.flac", 60_000, cue, siblings, _ => null));
         // 不是整轨格式
-        Assert.Null(CueResolver.Resolve("album.mp3", 40 * 60_000, null, siblings, _ => cue));
-        // 桌面端可以把 APE 也算作整轨
-        var ape = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "flac", "wav", "ape" };
-        Assert.NotNull(CueResolver.Resolve("album.ape", 40 * 60_000, null, ["album.ape", "album.cue"], _ => cue, ape));
+        Assert.Null(CueResolver.Resolve("album.dsf", 40 * 60_000, null, siblings, _ => cue));
+        // 双端默认都支持无损与常见整轨格式（含 APE / WV / TAK / MP3 等）
+        Assert.NotNull(CueResolver.Resolve("album.ape", 40 * 60_000, null, ["album.ape", "album.cue"], _ => cue));
+        Assert.NotNull(CueResolver.Resolve("album.mp3", 40 * 60_000, null, ["album.mp3", "album.cue"], _ => cue));
+        // 也可由调用方显式收窄 imageExtensions
+        var narrow = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "flac", "wav" };
+        Assert.Null(CueResolver.Resolve("album.ape", 40 * 60_000, null, ["album.ape", "album.cue"], _ => cue, narrow));
         // 只有一首的不算整轨
         Assert.Null(CueResolver.Pick(CueParser.Parse("FILE \"a.flac\" WAVE\n TRACK 01 AUDIO\n  INDEX 01 00:00:00"), "a.flac", single: true));
     }

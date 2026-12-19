@@ -19,10 +19,12 @@ import com.tinyfish.jeekmusic.data.library.AudioFileEditor
 import com.tinyfish.jeekmusic.data.library.delete
 import com.tinyfish.jeekmusic.data.library.writeFile
 import com.tinyfish.jeekmusic.data.online.ChineseText
+import com.tinyfish.jeekmusic.data.scanner.AudioUriResolver
 import com.tinyfish.jeekmusic.data.scanner.MediaStoreSource
 import com.tinyfish.jeekmusic.data.settings.CoverSaveMode
 import com.tinyfish.jeekmusic.di.ApplicationScope
 import com.tinyfish.jeekmusic.playback.ArtworkVersions
+import com.tinyfish.jeekmusic.playback.NativeFfmpegAudio
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -93,6 +95,7 @@ class CoverStore private constructor(
         folderDao: FolderDao,
         tree: DocumentTree,
         editor: AudioFileEditor,
+        uriResolver: AudioUriResolver,
         @ApplicationScope appScope: CoroutineScope,
     ) : this(
         context = context,
@@ -105,7 +108,7 @@ class CoverStore private constructor(
         cacheRootProvider = { context.cacheDir },
         listDirectory = tree::listDetailed,
         readDocument = tree::readDetailed,
-        readEmbedded = { track -> readEmbeddedFromDevice(context, track) },
+        readEmbedded = { track -> readEmbeddedFromDevice(context, track, uriResolver) },
         scaleAndWrite = CoverStore::writeScaledBitmap,
         onArtworkVersionsBump = ArtworkVersions::bump,
     )
@@ -737,17 +740,27 @@ class CoverStore private constructor(
 
         private fun coversPath(folder: LibraryFolderEntity) = DocumentTree.appPath(folder, COVERS_DIR)
 
-        private fun readEmbeddedFromDevice(context: Context, track: TrackEntity): CoverLookup {
-            val uri = MediaStoreSource.contentUri(track.volumeName, track.mediaStoreId)
+        private fun readEmbeddedFromDevice(
+            context: Context,
+            track: TrackEntity,
+            uriResolver: AudioUriResolver? = null,
+        ): CoverLookup {
+            val uri = uriResolver?.resolveSync(track) ?: MediaStoreSource.contentUri(track.volumeName, track.mediaStoreId)
             return try {
-                val pfd = context.contentResolver.openFileDescriptor(uri, "r") ?: return CoverLookup.TransientFailure
+                val pfd = uriResolver?.openFileDescriptorSync(track)
+                    ?: context.contentResolver.openFileDescriptor(uri, "r")
+                    ?: return CoverLookup.TransientFailure
                 pfd.use { descriptor ->
                     // TagLib 的 FileStream 会关闭传入的 fd，所以每次都传 dup 出来的副本
-                    val front = TagLib.getFrontCover(descriptor.dup().detachFd())?.data?.takeIf { it.isNotEmpty() }
+                    val front = runCatching { TagLib.getFrontCover(descriptor.dup().detachFd())?.data?.takeIf { it.isNotEmpty() } }.getOrNull()
                     if (front != null) return CoverLookup.Found(front)
-                    val fallback = TagLib.getPictures(descriptor.dup().detachFd())
-                        .firstOrNull { it.data.isNotEmpty() }?.data
-                    if (fallback != null) CoverLookup.Found(fallback) else CoverLookup.Missing
+                    val fallback = runCatching {
+                        TagLib.getPictures(descriptor.dup().detachFd()).firstOrNull { it.data.isNotEmpty() }?.data
+                    }.getOrNull()
+                    if (fallback != null) return CoverLookup.Found(fallback)
+                    // TagLib 不支持的格式（如 .tak）或特殊内嵌封面，回退使用 FFmpeg 提取
+                    val ffmpegCover = NativeFfmpegAudio.extractCover(descriptor.dup().detachFd(), track.fileName)
+                    if (ffmpegCover != null) CoverLookup.Found(ffmpegCover) else CoverLookup.Missing
                 }
             } catch (e: Throwable) {
                 runCatching { Log.w(TAG, "Cannot read embedded cover for track=${track.id} uri=$uri", e) }

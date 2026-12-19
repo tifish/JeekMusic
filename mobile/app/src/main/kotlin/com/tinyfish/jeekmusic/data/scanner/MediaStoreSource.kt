@@ -121,10 +121,64 @@ class MediaStoreSource @Inject constructor(
     }
 }
 
-/** ExoPlayer 能原生播放的格式（需求 P-9）。其他格式扫描时跳过，只计数。 */
+/**
+ * 手机端支持的音频格式（与桌面端 Scanner.AudioExtensions 对齐）。
+ * 原生 Media3 处理常见格式；APE / WavPack / TAK / WMA / AIFF / Musepack / ALAC 由 libjeek_ffmpeg.so 解封装与软解。
+ */
 object SupportedFormats {
-    private val EXTENSIONS = setOf("mp3", "flac", "m4a", "mp4", "aac", "ogg", "oga", "opus", "wav", "mka", "amr")
+    val EXTENSIONS = setOf(
+        "mp3", "flac", "m4a", "mp4", "aac", "ogg", "oga", "opus", "wav",
+        "aif", "aiff", "ape", "wma", "tak", "wv", "mpc", "mka", "amr",
+    )
 
-    fun isSupported(fileName: String): Boolean =
-        fileName.substringAfterLast('.', "").lowercase() in EXTENSIONS
+    /** Media3 无内置解封装器/解码器，直接由 FFmpeg 软解的扩展名。 */
+    val FFMPEG_ONLY_EXTENSIONS = setOf("ape", "wv", "tak", "wma", "aif", "aiff", "mpc")
+
+    /** 双端对齐的 CUE 整轨音频扩展名集合（要求 ≥5 分钟或内嵌/显式绑定才拆轨）。 */
+    val CUE_AUDIO_EXTENSIONS = setOf(
+        "flac", "wav", "ape", "wv", "tak", "aif", "aiff", "wma", "mpc", "mp3", "m4a", "ogg", "oga", "opus",
+    )
+
+    fun extension(fileName: String): String =
+        fileName.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
+
+    fun isSupported(fileName: String): Boolean = extension(fileName) in EXTENSIONS
+
+    fun requiresFfmpeg(fileName: String?, mimeType: String? = null): Boolean {
+        if (fileName != null && extension(fileName) in FFMPEG_ONLY_EXTENSIONS) return true
+        if (mimeType != null) {
+            val lower = mimeType.lowercase(java.util.Locale.ROOT)
+            if (lower.contains("alac") ||
+                lower.contains("x-ape") ||
+                lower.contains("monkeys") ||
+                lower.contains("wavpack") ||
+                lower.contains("x-tak") ||
+                lower.contains("x-ms-wma") ||
+                lower.contains("aiff") ||
+                lower.contains("musepack")
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun mimeTypeFor(fileName: String): String? = when (extension(fileName)) {
+        "mp3" -> "audio/mpeg"
+        "flac" -> "audio/flac"
+        "m4a", "mp4" -> "audio/mp4"
+        "aac" -> "audio/aac"
+        "ogg", "oga" -> "audio/ogg"
+        "opus" -> "audio/opus"
+        "wav" -> "audio/wav"
+        "aif", "aiff" -> "audio/aiff"
+        "ape" -> "audio/x-ape"
+        "wv" -> "audio/x-wavpack"
+        "tak" -> "audio/x-tak"
+        "wma" -> "audio/x-ms-wma"
+        "mpc" -> "audio/x-musepack"
+        "mka" -> "audio/x-matroska"
+        "amr" -> "audio/amr"
+        else -> null
+    }
 }

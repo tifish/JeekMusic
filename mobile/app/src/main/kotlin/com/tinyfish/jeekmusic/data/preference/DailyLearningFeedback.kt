@@ -1,8 +1,8 @@
 package com.tinyfish.jeekmusic.data.preference
 
 import android.content.Context
-import android.provider.MediaStore
 import com.tinyfish.jeekmusic.data.db.JeekDatabase
+import com.tinyfish.jeekmusic.data.scanner.AudioUriResolver
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
@@ -20,7 +20,16 @@ import com.tinyfish.jeekmusic.data.preference.PreferenceStore.Companion.labels
 
 /** Durable new-review outbox. Old manual history and sync replay never create human answers. */
 @Singleton
-class DailyLearningFeedback @Inject constructor(@param:ApplicationContext private val context: Context,private val library: JeekDatabase) {
+class DailyLearningFeedback @Inject constructor(
+    @param:ApplicationContext private val context: Context,
+    private val library: JeekDatabase,
+    private val uriResolver: AudioUriResolver,
+) {
+    constructor(context: Context, library: JeekDatabase) : this(
+        context,
+        library,
+        AudioUriResolver(context, library.folderDao(), com.tinyfish.jeekmusic.data.library.DocumentTree(context)),
+    )
     val store by lazy { PreferenceStore(context) }
     val revision=kotlinx.coroutines.flow.MutableStateFlow(0)
     var resultsChanged: (suspend () -> Unit)?=null
@@ -62,7 +71,7 @@ class DailyLearningFeedback @Inject constructor(@param:ApplicationContext privat
                 else {
                     if(hashed>=6) break
                     hashed++
-                    val input=runCatching { context.contentResolver.openInputStream(MediaStore.Audio.Media.getContentUri(t.volumeName,t.mediaStoreId)) }.getOrNull()
+                    val input=runCatching { uriResolver.openInputStream(t) }.getOrNull()
                     if(input==null) { set("daily-problem:$key","recording_offline"); continue }
                     content=input.use { stream -> val digest=MessageDigest.getInstance("SHA-256"); val buffer=ByteArray(1024*1024); while(true) { currentCoroutineContext().ensureActive(); val n=stream.read(buffer); if(n<0) break; digest.update(buffer,0,n) }; digest.digest().joinToString("") { "%02x".format(it) } }
                     val fresh=library.trackDao().byTrackKeys(listOf(trackKey)).singleOrNull()

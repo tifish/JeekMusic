@@ -812,7 +812,9 @@ class LanSyncService @Inject constructor(
         ledger.put("obsoletePending",pending);ledger.remove("pending");saveLedger()
     }
     private fun audioDependencies(entry: JSONObject): Set<String> = entry.optJSONArray("dependencies")?.let { a ->
-        List(a.length()) { LanProtocol.relative(a.getString(it)) }.filter { it.substringAfterLast('.').lowercase() in setOf("wav", "flac") }.toSet()
+        List(a.length()) { LanProtocol.relative(a.getString(it)) }
+            .filter { com.tinyfish.jeekmusic.data.scanner.SupportedFormats.isSupported(it) }
+            .toSet()
     }.orEmpty()
     private fun queueRefresh(mapping: JSONObject,path: String,entry: JSONObject?=null,deleted: Boolean=false) {
         val paths=linkedSetOf(LanProtocol.relative(path));val audio=entry?.let(::audioDependencies).orEmpty()

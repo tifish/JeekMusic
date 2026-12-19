@@ -185,6 +185,125 @@ class DocumentTree @Inject constructor(
         return readFromDirectory(volumeRoot, path.relativePath.trimEnd('/'), maxBytes)
     }
 
+    /** 有文件系统权限时直接定位本地文件，用于非 MediaStore 音频打开回退。 */
+    internal fun resolveLocalFile(volumeName: String, relativePath: String, fileName: String): File? {
+        if (!hasAllFilesAccess()) return null
+        val volumeRoot = volumeDirectory(volumeName) ?: return null
+        return resolveCaseInsensitiveFile(volumeRoot, relativePath + fileName)?.takeIf { it.isFile }
+    }
+
+    /**
+     * 补充发现 MediaStore 未索引的受支持音频文件（典型如 .ape / .wv / .tak / .mpc，以及部分 ROM 上漏索引的 .wma / .aiff）。
+     * 有“所有文件访问权限”时直接遍历文件系统（极快，保留纳秒时间戳）；否则通过已授权 SAF 树递归查询。
+     */
+    internal fun scanMissingAudioFiles(
+        folder: LibraryFolderEntity,
+        knownFileKeysLower: Set<String>,
+        onlyFiles: Set<String>? = null,
+    ): List<com.tinyfish.jeekmusic.data.scanner.MediaStoreAudio> {
+        if (hasAllFilesAccess()) {
+            val volumeRoot = volumeDirectory(folder.volumeName)
+            if (volumeRoot != null) {
+                return scanAudioFilesFromDirectory(volumeRoot, folder, knownFileKeysLower, onlyFiles)
+            }
+        }
+        return scanAudioFilesViaSaf(folder, knownFileKeysLower, onlyFiles)
+    }
+
+    private fun scanAudioFilesViaSaf(
+        folder: LibraryFolderEntity,
+        knownFileKeysLower: Set<String>,
+        onlyFiles: Set<String>?,
+    ): List<com.tinyfish.jeekmusic.data.scanner.MediaStoreAudio> {
+        val treeUri = Uri.parse(folder.treeUri)
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+        )
+        if (onlyFiles != null) {
+            val prefix = "${folder.volumeName}:${folder.relativePath}"
+            val out = mutableListOf<com.tinyfish.jeekmusic.data.scanner.MediaStoreAudio>()
+            for (fileKey in onlyFiles) {
+                if (fileKey.lowercase(java.util.Locale.ROOT) in knownFileKeysLower) continue
+                if (!fileKey.startsWith(prefix, ignoreCase = true)) continue
+                val relFull = fileKey.substringAfter(':', "")
+                val name = relFull.substringAfterLast('/')
+                if (name.isEmpty() || name.startsWith('.') || !com.tinyfish.jeekmusic.data.scanner.SupportedFormats.isSupported(name)) continue
+                val dirRel = relFull.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
+                val docId = fileDocumentId(folder, dirRel, name)
+                val uri = documentUri(folder, docId)
+                runCatching {
+                    context.contentResolver.query(uri, projection, null, null, null)?.use { c ->
+                        if (c.moveToFirst()) {
+                            val mime = c.getString(2)
+                            if (mime != DocumentsContract.Document.MIME_TYPE_DIR) {
+                                val size = if (c.isNull(3)) 0L else c.getLong(3)
+                                val modifiedMs = if (c.isNull(4)) 0L else c.getLong(4)
+                                out += com.tinyfish.jeekmusic.data.scanner.MediaStoreAudio(
+                                    mediaStoreId = 0L,
+                                    volumeName = folder.volumeName,
+                                    relativePath = dirRel,
+                                    fileName = name,
+                                    dateModified = modifiedMs / 1000L,
+                                    size = size,
+                                    durationMs = 0L,
+                                    mimeType = com.tinyfish.jeekmusic.data.scanner.SupportedFormats.mimeTypeFor(name) ?: mime,
+                                    bitrate = null,
+                                    modifiedNanos = null,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            return out
+        }
+
+        val out = mutableListOf<com.tinyfish.jeekmusic.data.scanner.MediaStoreAudio>()
+        val stack = ArrayDeque<Pair<String, String>>()
+        stack.addLast(folder.treeDocumentId to folder.relativePath)
+        val visited = HashSet<String>()
+        while (stack.isNotEmpty()) {
+            val (dirDocId, relDir) = stack.removeLast()
+            if (!visited.add(dirDocId)) continue
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, dirDocId)
+            runCatching {
+                context.contentResolver.query(childrenUri, projection, null, null, null)?.use { c ->
+                    while (c.moveToNext()) {
+                        val docId = c.getString(0) ?: continue
+                        val name = c.getString(1) ?: continue
+                        if (name.startsWith('.')) continue
+                        val mime = c.getString(2)
+                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                            stack.addLast(docId to "$relDir$name/")
+                        } else if (com.tinyfish.jeekmusic.data.scanner.SupportedFormats.isSupported(name)) {
+                            val key = "${folder.volumeName}:$relDir$name"
+                            if (key.lowercase(java.util.Locale.ROOT) in knownFileKeysLower) continue
+                            val size = if (c.isNull(3)) 0L else c.getLong(3)
+                            val modifiedMs = if (c.isNull(4)) 0L else c.getLong(4)
+                            out += com.tinyfish.jeekmusic.data.scanner.MediaStoreAudio(
+                                mediaStoreId = 0L,
+                                volumeName = folder.volumeName,
+                                relativePath = relDir,
+                                fileName = name,
+                                dateModified = modifiedMs / 1000L,
+                                size = size,
+                                durationMs = 0L,
+                                mimeType = com.tinyfish.jeekmusic.data.scanner.SupportedFormats.mimeTypeFor(name) ?: mime,
+                                bitrate = null,
+                                modifiedNanos = null,
+                            )
+                        }
+                    }
+                }
+            }.onFailure { logWarn("SAF audio scan failed for ${folder.volumeName}:$relDir", it) }
+        }
+        return out
+    }
+
     private fun logWarn(message: String, error: Throwable? = null) {
         runCatching { if (error != null) Log.w(TAG, message, error) else Log.w(TAG, message) }
     }
@@ -214,6 +333,81 @@ class DocumentTree @Inject constructor(
                 folder.treeDocumentId.endsWith(":") -> folder.treeDocumentId + rest
                 else -> "${folder.treeDocumentId.trimEnd('/')}/$rest"
             }
+        }
+
+        /** 歌曲文件在 SAF 树中的 documentId。 */
+        fun fileDocumentId(folder: LibraryFolderEntity, relativePath: String, fileName: String): String =
+            childDocumentId(directoryDocumentId(folder, relativePath), fileName)
+
+        internal fun scanAudioFilesFromDirectory(
+            volumeRoot: File,
+            folder: LibraryFolderEntity,
+            knownFileKeysLower: Set<String>,
+            onlyFiles: Set<String>? = null,
+        ): List<com.tinyfish.jeekmusic.data.scanner.MediaStoreAudio> {
+            val out = mutableListOf<com.tinyfish.jeekmusic.data.scanner.MediaStoreAudio>()
+            if (onlyFiles != null) {
+                val prefix = "${folder.volumeName}:${folder.relativePath}"
+                for (fileKey in onlyFiles) {
+                    if (fileKey.lowercase(java.util.Locale.ROOT) in knownFileKeysLower) continue
+                    if (!fileKey.startsWith(prefix, ignoreCase = true)) continue
+                    val relFull = fileKey.substringAfter(':', "")
+                    val name = relFull.substringAfterLast('/')
+                    if (name.isEmpty() || name.startsWith('.') || !com.tinyfish.jeekmusic.data.scanner.SupportedFormats.isSupported(name)) continue
+                    val dirRel = relFull.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
+                    val file = resolveCaseInsensitiveFile(volumeRoot, relFull)?.takeIf { it.isFile } ?: continue
+                    out += fileToAudio(file, folder.volumeName, dirRel, file.name)
+                }
+                return out
+            }
+
+            val startDir = resolveCaseInsensitiveFile(volumeRoot, folder.relativePath) ?: return emptyList()
+            if (!startDir.isDirectory) return emptyList()
+            val stack = ArrayDeque<Pair<File, String>>()
+            stack.addLast(startDir to folder.relativePath)
+            val visited = HashSet<String>()
+            while (stack.isNotEmpty()) {
+                val (dir, relDir) = stack.removeLast()
+                val canonical = runCatching { dir.canonicalPath }.getOrNull() ?: continue
+                if (!visited.add(canonical)) continue
+                val children = dir.listFiles() ?: continue
+                for (child in children) {
+                    val name = child.name
+                    if (name.startsWith('.')) continue
+                    if (child.isDirectory) {
+                        stack.addLast(child to "$relDir$name/")
+                    } else if (child.isFile && com.tinyfish.jeekmusic.data.scanner.SupportedFormats.isSupported(name)) {
+                        val key = "${folder.volumeName}:$relDir$name"
+                        if (key.lowercase(java.util.Locale.ROOT) in knownFileKeysLower) continue
+                        out += fileToAudio(child, folder.volumeName, relDir, name)
+                    }
+                }
+            }
+            return out
+        }
+
+        private fun fileToAudio(
+            file: File,
+            volumeName: String,
+            relativePath: String,
+            fileName: String,
+        ): com.tinyfish.jeekmusic.data.scanner.MediaStoreAudio {
+            val stat = runCatching { android.system.Os.lstat(file.path) }.getOrNull()
+            val seconds = stat?.st_mtim?.tv_sec ?: (file.lastModified() / 1000L)
+            val nanos = stat?.st_mtim?.tv_nsec?.toInt()?.takeIf { it in 0..999_999_999 }
+            val size = stat?.st_size ?: file.length()
+            return com.tinyfish.jeekmusic.data.scanner.MediaStoreAudio(
+                mediaStoreId = 0L,
+                volumeName = volumeName,
+                relativePath = relativePath,
+                fileName = fileName,
+                dateModified = seconds,
+                size = size,
+                durationMs = 0L,
+                mimeType = com.tinyfish.jeekmusic.data.scanner.SupportedFormats.mimeTypeFor(fileName),
+                bitrate = null,
+                modifiedNanos = nanos,
+            )
         }
 
         internal fun readStreamLimited(input: java.io.InputStream, maxBytes: Int): ByteArray? {

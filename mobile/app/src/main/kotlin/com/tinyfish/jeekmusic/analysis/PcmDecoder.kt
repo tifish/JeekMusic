@@ -6,20 +6,113 @@ import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
+import android.os.ParcelFileDescriptor
+import com.tinyfish.jeekmusic.data.scanner.AudioUriResolver
+import com.tinyfish.jeekmusic.data.scanner.SupportedFormats
+import com.tinyfish.jeekmusic.playback.NativeFfmpegAudio
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.File
+import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import javax.inject.Inject
 
 /**
  * 解码用于分析的 PCM（docs/design.md §6.2）：用系统解码器解码几个片段，下混为单声道、抽取到 [rate]
- * （YAMNet 需要 16kHz）。只用于分析，与播放无关。
+ * （YAMNet / Whisper 需要 16kHz）。对于系统不支持解封装/解码的格式（APE / WavPack / TAK / WMA / AIFF / Musepack / ALAC）
+ * 或系统解码器失败时，自动回退使用 libjeek_ffmpeg.so 解码。只用于分析，与播放无关。
  */
 class PcmDecoder @Inject constructor(
     @param:ApplicationContext private val context: Context,
+    private val uriResolver: AudioUriResolver? = null,
 ) {
     // Fail closed: never substitute the physical file head for a CUE subtrack.
-    fun decode(uri: Uri, windowsMs: List<LongRange>, rate: Int = AudioTagger.SAMPLE_RATE,
-        checkCancelled: () -> Unit = {}): FloatArray? = decodeWindows(uri, windowsMs, rate, checkCancelled)
+    fun decode(
+        uri: Uri,
+        windowsMs: List<LongRange>,
+        rate: Int = AudioTagger.SAMPLE_RATE,
+        checkCancelled: () -> Unit = {},
+        fileNameHint: String? = null,
+    ): FloatArray? {
+        if (SupportedFormats.requiresFfmpeg(fileNameHint)) {
+            return decodeWindowsWithFfmpeg(uri, fileNameHint, windowsMs, rate, checkCancelled)
+        }
+        val nativeResult = try {
+            decodeWindows(uri, windowsMs, rate, checkCancelled)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+        return nativeResult ?: decodeWindowsWithFfmpeg(uri, fileNameHint, windowsMs, rate, checkCancelled)
+    }
+
+    private fun decodeWindowsWithFfmpeg(
+        uri: Uri,
+        fileNameHint: String?,
+        windowsMs: List<LongRange>,
+        rate: Int,
+        checkCancelled: () -> Unit,
+    ): FloatArray? {
+        if (!NativeFfmpegAudio.isAvailable() || windowsMs.isEmpty()) return null
+        val pfd = openReadFd(uri) ?: return null
+        val session = pfd.use { descriptor ->
+            NativeFfmpegAudio.open(descriptor.dup().detachFd(), fileNameHint)
+        } ?: return null
+        return session.use { decoder ->
+            val info = decoder.info() ?: return@use null
+            if (info.sampleRate <= 0 || info.channelCount <= 0) return@use null
+            val bytesPerSample = bytesPerSample(info.pcmEncoding)
+            val frameBytes = info.channelCount * bytesPerSample
+            val scratch = ByteArray(64 * 1024)
+            val ptsOut = LongArray(1)
+            val out = FloatList()
+            for (window in windowsMs) {
+                checkCancelled()
+                val startUs = window.first * 1000L
+                val endUs = (window.last + 1L) * 1000L
+                if (!decoder.seekUs(startUs)) return@use null
+                val mono = FloatList()
+                val deadline = android.os.SystemClock.elapsedRealtime() + 45_000L
+                var guard = 0
+                while (guard++ < 100_000) {
+                    checkCancelled()
+                    check(android.os.SystemClock.elapsedRealtime() < deadline) { "decode_timeout" }
+                    val n = decoder.readPcm(scratch, scratch.size, ptsOut)
+                    if (n <= 0) break
+                    val slicePtsUs = ptsOut[0]
+                    if (slicePtsUs >= endUs) break
+                    val totalFrames = n / frameBytes
+                    if (totalFrames <= 0) continue
+                    fun frameAt(timeUs: Long) =
+                        kotlin.math.ceil((timeUs - slicePtsUs) * info.sampleRate / 1_000_000.0).toInt().coerceIn(0, totalFrames)
+                    val first = frameAt(startUs)
+                    val last = frameAt(endUs)
+                    if (last > first) {
+                        val bb = ByteBuffer.wrap(scratch, first * frameBytes, (last - first) * frameBytes)
+                            .order(ByteOrder.nativeOrder())
+                        appendMonoRaw(bb, info.channelCount, info.pcmEncoding, mono)
+                    }
+                    val sliceEndUs = slicePtsUs + (totalFrames.toLong() * 1_000_000L) / info.sampleRate
+                    if (sliceEndUs >= endUs) break
+                }
+                val decoded = mono.toArray()
+                val count = minOf(decoded.size, ((endUs - startUs) * info.sampleRate / 1_000_000L).toInt())
+                if (count > 0) {
+                    downsample(decoded.copyOf(count), info.sampleRate, rate).forEach(out::add)
+                }
+            }
+            out.toArray().takeIf { it.isNotEmpty() }
+        }
+    }
+
+    private fun openReadFd(uri: Uri): ParcelFileDescriptor? {
+        uriResolver?.openFileDescriptor(uri)?.let { return it }
+        if (uri.scheme == "file") {
+            val path = uri.path ?: return null
+            return runCatching { ParcelFileDescriptor.open(File(path), ParcelFileDescriptor.MODE_READ_ONLY) }.getOrNull()
+        }
+        return runCatching { context.contentResolver.openFileDescriptor(uri, "r") }.getOrNull()
+    }
 
     private fun decodeWindows(uri: Uri, windowsMs: List<LongRange>, rate: Int, checkCancelled: () -> Unit): FloatArray? {
         val extractor = MediaExtractor()
@@ -130,9 +223,13 @@ class PcmDecoder @Inject constructor(
 
     private fun appendMono(buffer: java.nio.ByteBuffer, format: MediaFormat, out: FloatList) {
         val channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
-        // Arithmetic mean, finite and bounded, identical to desktop v5.
-        val scale = 1.0 / channels
         val encoding = if (format.containsKey(MediaFormat.KEY_PCM_ENCODING)) format.getInteger(MediaFormat.KEY_PCM_ENCODING) else AudioFormat.ENCODING_PCM_16BIT
+        appendMonoRaw(buffer, channels, encoding, out)
+    }
+
+    private fun appendMonoRaw(buffer: java.nio.ByteBuffer, channels: Int, encoding: Int, out: FloatList) {
+        // Arithmetic mean, finite and bounded, identical to desktop v5.
+        val scale = 1.0 / channels.coerceAtLeast(1)
         when (encoding) {
             AudioFormat.ENCODING_PCM_FLOAT -> {
                 val floats = buffer.asFloatBuffer()

@@ -138,6 +138,6 @@ class LocalFileIndex internal constructor(private val store: LocalIndexStore? = 
     companion object {
         private const val MAX_FILES=100_000
         internal const val MASK=FileObserver.CLOSE_WRITE or FileObserver.MOVED_FROM or FileObserver.MOVED_TO or FileObserver.CREATE or FileObserver.DELETE or FileObserver.ATTRIB or FileObserver.MODIFY
-        private val EXTENSIONS=setOf("mp3","flac","m4a","mp4","aac","ogg","oga","opus","wav","mka","amr","cue","lrc","jpg","jpeg","png","webp")
+        private val EXTENSIONS=setOf("mp3","flac","m4a","mp4","aac","ogg","oga","opus","wav","aif","aiff","ape","wma","tak","wv","mpc","mka","amr","cue","lrc","jpg","jpeg","png","webp")
     }
 }

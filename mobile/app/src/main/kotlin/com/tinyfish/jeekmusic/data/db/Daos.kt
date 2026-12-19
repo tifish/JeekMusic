@@ -41,6 +41,7 @@ data class TrackSignature(
     @ColumnInfo(name = "date_modified") val dateModified: Long,
     @ColumnInfo(name = "modified_nanos") val modifiedNanos: Int?,
     val size: Long,
+    @ColumnInfo(name = "media_store_id") val mediaStoreId: Long = 0L,
 )
 
 @Dao
@@ -87,10 +88,10 @@ interface FolderDao {
 
 @Dao
 interface TrackDao {
-    @Query("SELECT id, track_key, file_key, date_modified, modified_nanos, size FROM track")
+    @Query("SELECT id, track_key, file_key, date_modified, modified_nanos, size, media_store_id FROM track")
     suspend fun signatures(): List<TrackSignature>
 
-    @Query("SELECT id, track_key, file_key, date_modified, modified_nanos, size FROM track WHERE track_key IN (:keys)")
+    @Query("SELECT id, track_key, file_key, date_modified, modified_nanos, size, media_store_id FROM track WHERE track_key IN (:keys)")
     suspend fun signaturesByKeys(keys: List<String>): List<TrackSignature>
 
     @Query("SELECT relative_path, file_name, track_key FROM track WHERE cue_track_no IS NULL OR cue_track_no = 1")
@@ -98,6 +99,9 @@ interface TrackDao {
 
     @Query("UPDATE track SET modified_nanos = :nanos WHERE file_key = :key AND date_modified = :seconds AND size = :size")
     suspend fun updateModifiedPrecision(key: String, seconds: Long, size: Long, nanos: Int?)
+
+    @Query("UPDATE track SET media_store_id = :mediaStoreId WHERE file_key = :key")
+    suspend fun updateMediaStoreId(key: String, mediaStoreId: Long)
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(tracks: List<TrackEntity>): List<Long>

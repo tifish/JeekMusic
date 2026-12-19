@@ -7,7 +7,7 @@ namespace JeekMusic.Sync;
 
 internal static partial class LanFileContent
 {
-    static readonly HashSet<string> Audio=[".mp3",".flac",".m4a",".mp4",".aac",".ogg",".oga",".opus",".wav",".mka",".amr"];
+    static readonly HashSet<string> Audio=[".mp3",".flac",".m4a",".mp4",".aac",".ogg",".oga",".opus",".wav",".aif",".aiff",".ape",".wma",".tak",".wv",".mpc",".mka",".amr"];
     static readonly HashSet<string> Sidecars=[".cue",".lrc",".jpg",".jpeg",".png",".webp"];
     public static bool Supported(string path)=>Audio.Contains(Path.GetExtension(path).ToLowerInvariant()) || Sidecars.Contains(Path.GetExtension(path).ToLowerInvariant());
     public static async Task<IReadOnlyList<string>> Validate(string source,string relative,CancellationToken ct,string? root=null)
@@ -22,7 +22,14 @@ internal static partial class LanFileContent
             ".flac"=>Text("fLaC"),".mp3"=>Text("ID3") || head.Length>=2 && head[0]==255 && (head[1]&0xe0)==0xe0,
             ".aac"=>head.Length>=2 && head[0]==255 && (head[1]&0xf6)==0xf0,
             ".m4a" or ".mp4"=>Text("ftyp",4),".ogg" or ".oga" or ".opus"=>Text("OggS"),
-            ".wav"=>Text("RIFF") && Text("WAVE",8),".mka"=>Prefix(0x1a,0x45,0xdf,0xa3),".amr"=>Text("#!AMR"),
+            ".wav"=>Text("RIFF") && Text("WAVE",8),
+            ".aif" or ".aiff"=>Text("FORM") && (Text("AIFF",8) || Text("AIFC",8)),
+            ".ape"=>Text("MAC ") || Text("ID3"),
+            ".wv"=>Text("wvpk") || Text("ID3"),
+            ".tak"=>Text("tBaK") || Text("ID3"),
+            ".wma"=>Prefix(0x30,0x26,0xb2,0x75,0x8e,0x66,0xcf,0x11,0xa6,0xd9,0x00,0xaa,0x00,0x62,0xce,0x6c),
+            ".mpc"=>Text("MPCK") || Text("MP+") || Text("ID3"),
+            ".mka"=>Prefix(0x1a,0x45,0xdf,0xa3),".amr"=>Text("#!AMR"),
             ".jpg" or ".jpeg"=>Prefix(255,216,255),".png"=>Prefix(137,80,78,71,13,10,26,10),".webp"=>Text("RIFF") && Text("WEBP",8),
             ".cue" or ".lrc"=>true,_=>false
         };

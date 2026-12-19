@@ -52,6 +52,8 @@ class LibraryScanner @Inject constructor(
     private val trackDao: TrackDao,
     private val artistDao: ArtistDao,
     private val mediaStore: MediaStoreSource,
+    private val documentTree: DocumentTree,
+    private val uriResolver: AudioUriResolver,
     private val tagReader: TagReader,
     private val cueResolver: CueResolver,
     private val analysisScheduler: dagger.Lazy<AnalysisScheduler>,
@@ -148,15 +150,24 @@ class LibraryScanner @Inject constructor(
         val factory = TrackFactory(config)
         val committing = lan.pendingFileKeys()
 
-        // 1-3. 查询 MediaStore，过滤不支持的格式
+        // 1-3. 查询 MediaStore 并补充扫描 MediaStore 未索引的受支持格式（如 .ape / .wv / .tak / .mpc）
+        val folders = folderDao.all()
+        uriResolver.updateFolders(folders)
         val found = LinkedHashMap<String, Pair<MediaStoreAudio, LibraryFolderEntity>>()
         var unsupported = 0
-        for (folder in folderDao.all()) {
-            if (onlyFiles != null && onlyFiles.none { it.startsWith("${folder.volumeName}:${folder.relativePath}") }) continue
+        for (folder in folders) {
+            if (onlyFiles != null && onlyFiles.none { it.startsWith("${folder.volumeName}:${folder.relativePath}", ignoreCase = true) }) continue
+            val knownLower = HashSet<String>()
             for (audio in mediaStore.query(folder.volumeName, folder.relativePath)) {
+                knownLower += audio.fileKey.lowercase(java.util.Locale.ROOT)
                 if (audio.fileKey in committing) continue
                 if (onlyFiles != null && audio.fileKey !in onlyFiles) continue
                 if (SupportedFormats.isSupported(audio.fileName)) found[audio.fileKey] = audio to folder else unsupported++
+            }
+            for (audio in documentTree.scanMissingAudioFiles(folder, knownLower, onlyFiles)) {
+                if (audio.fileKey in committing) continue
+                if (onlyFiles != null && audio.fileKey !in onlyFiles) continue
+                if (audio.fileKey !in found) found[audio.fileKey] = audio to folder
             }
         }
 
@@ -167,10 +178,16 @@ class LibraryScanner @Inject constructor(
         val precisionUpdates = found.values.mapNotNull { (audio, _) ->
             audio.takeIf { existing[audio.fileKey]?.any { it.modifiedNanos != audio.modifiedNanos } == true }
         }
-        if (precisionUpdates.isNotEmpty()) {
+        val mediaIdUpdates = found.values.mapNotNull { (audio, _) ->
+            audio.takeIf { existing[audio.fileKey]?.any { it.mediaStoreId != audio.mediaStoreId } == true }
+        }
+        if (precisionUpdates.isNotEmpty() || mediaIdUpdates.isNotEmpty()) {
             db.withTransaction {
                 for (audio in precisionUpdates) {
                     trackDao.updateModifiedPrecision(audio.fileKey, audio.dateModified, audio.size, audio.modifiedNanos)
+                }
+                for (audio in mediaIdUpdates) {
+                    trackDao.updateMediaStoreId(audio.fileKey, audio.mediaStoreId)
                 }
             }
         }
@@ -195,7 +212,7 @@ class LibraryScanner @Inject constructor(
                 val built = coroutineScope {
                     chunk.map { (audio, folder) ->
                         async {
-                            val tags = tagReader.read(MediaStoreSource.contentUri(audio.volumeName, audio.mediaStoreId), config.legacyCharset)
+                            val tags = tagReader.read(uriResolver.resolve(audio, folder), config.legacyCharset, audio.fileName)
                             val old = existing[audio.fileKey].orEmpty()
                             val idsByKey = old.associate { it.trackKey to it.id }
                             val explicitCues = lan.cues(audio.fileKey)

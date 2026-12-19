@@ -66,12 +66,12 @@ internal class LanFileSynchronizer(private val context: Context,private val db: 
     private suspend fun resolveCueDependency(io: LanLocalFiles, reference: String): Pair<String, JSONObject> {
         val exact=io.observe(reference)
         if(meta(exact)!=null)return reference to exact
-        // CUE-5: .cue 里声明 .wav 等扩展名，但实际音频是同目录同名 .flac / .wav
+        // CUE-5: .cue 里声明 .wav 等扩展名，但实际音频是同目录同名受支持整轨音频（如 .flac/.ape/.wv/.tak 等）
         val dir=reference.substringBeforeLast('/',"")
         val name=reference.substringAfterLast('/')
         val stem=name.substringBeforeLast('.',name)
         if(stem.isNotEmpty()) {
-            val matches=listOf("flac","wav").mapNotNull { ext ->
+            val matches=com.tinyfish.jeekmusic.data.scanner.SupportedFormats.CUE_AUDIO_EXTENSIONS.mapNotNull { ext ->
                 val candidate=if(dir.isEmpty()) "$stem.$ext" else "$dir/$stem.$ext"
                 if(candidate.equals(reference,true)) null
                 else runCatching { LanProtocol.relative(candidate) }.getOrNull()?.let { rel ->

@@ -22,10 +22,11 @@ import com.tinyfish.jeekmusic.data.db.LyricsOffsetEntity
 import com.tinyfish.jeekmusic.data.db.TrackDao
 import com.tinyfish.jeekmusic.data.db.TrackEntity
 import com.tinyfish.jeekmusic.data.library.DocumentTree
+import com.tinyfish.jeekmusic.data.scanner.AudioUriResolver
 import com.tinyfish.jeekmusic.data.scanner.CharsetDetector
 import com.tinyfish.jeekmusic.data.scanner.CharsetFixer
-import com.tinyfish.jeekmusic.data.scanner.MediaStoreSource
 import com.tinyfish.jeekmusic.data.scanner.TagReader
+import com.tinyfish.jeekmusic.playback.NativeFfmpegAudio
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -54,7 +55,18 @@ class LyricsRepository @Inject constructor(
     private val online: dagger.Lazy<OnlineLyricsClient>,
     private val editor: AudioFileEditor,
     private val trackDao: TrackDao,
+    private val uriResolver: AudioUriResolver,
 ) {
+    constructor(
+        context: Context,
+        folderDao: FolderDao,
+        lyricsDao: LyricsDao,
+        tree: DocumentTree,
+        settings: SettingsRepository,
+        online: dagger.Lazy<OnlineLyricsClient>,
+        editor: AudioFileEditor,
+        trackDao: TrackDao,
+    ) : this(context, folderDao, lyricsDao, tree, settings, online, editor, trackDao, AudioUriResolver(context, folderDao, tree))
     private val _changes = MutableStateFlow(0)
 
     /** 每保存一次歌词加一：后台获取的歌词保存后，播放页据此重新读取（需求 LY-8）。 */
@@ -228,12 +240,18 @@ class LyricsRepository @Inject constructor(
         changed()
     }
 
-    private fun embedded(track: TrackEntity): Lyrics? = runCatching {
-        val uri = MediaStoreSource.contentUri(track.volumeName, track.mediaStoreId)
-        context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+    private suspend fun embedded(track: TrackEntity): Lyrics? = runCatching {
+        uriResolver.openFileDescriptor(track)?.use { pfd ->
             // TagLib 的 FileStream 会关闭传入的 fd，所以传 dup 出来的副本
-            val map = TagLib.getMetadata(pfd.dup().detachFd(), readPictures = false)?.propertyMap ?: return null
-            TagReader.lyricsKeys(map.keys).firstNotNullOfOrNull { key -> map[key]?.firstOrNull { it.isNotBlank() } }
+            val map = runCatching { TagLib.getMetadata(pfd.dup().detachFd(), readPictures = false)?.propertyMap }.getOrNull()
+            val fromTagLib = map?.let { m ->
+                TagReader.lyricsKeys(m.keys).firstNotNullOfOrNull { key -> m[key]?.firstOrNull { it.isNotBlank() } }
+            }
+            if (fromTagLib != null) return@use fromTagLib
+            // TagLib 不支持的容器（如 .tak）回退用 FFmpeg 读取内嵌歌词
+            val probed = NativeFfmpegAudio.probeMetadata(pfd.dup().detachFd(), track.fileName) ?: return@use null
+            TagReader.lyricsKeys(probed.tags.keys)
+                .firstNotNullOfOrNull { key -> probed.tags[key]?.firstOrNull { it.isNotBlank() } }
         }
     }.getOrNull()
         ?.let { CharsetFixer.fix(it) }

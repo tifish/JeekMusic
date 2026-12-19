@@ -6,7 +6,7 @@ import com.tinyfish.jeekmusic.data.db.JeekDatabase
 import com.tinyfish.jeekmusic.data.db.TrackEntity
 import com.tinyfish.jeekmusic.data.db.languageSignature
 import com.tinyfish.jeekmusic.data.filter.LanguageRepository
-import com.tinyfish.jeekmusic.data.scanner.MediaStoreSource
+import com.tinyfish.jeekmusic.data.scanner.AudioUriResolver
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,6 +31,7 @@ class LanguageAnalysisService @Inject constructor(
     private val repository: LanguageRepository,
     private val decoder: PcmDecoder,
     private val tagger: AudioTagger,
+    private val uriResolver: AudioUriResolver,
 ) {
     private class ModelDownloadRequired : Exception()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -68,10 +69,10 @@ class LanguageAnalysisService @Inject constructor(
                             val start = track.startMs ?: 0
                             val duration = minOf(track.durationMs, (track.endMs ?: (start + track.durationMs)) - start).coerceAtLeast(0)
                             val samples = mutableListOf<LanguageSample>()
-                            val uri = MediaStoreSource.contentUri(track.volumeName, track.mediaStoreId)
+                            val uri = uriResolver.resolve(track)
                             for (window in SingingLanguage.windows(start, duration)) {
                                 check()
-                                val pcm = decoder.decode(uri, listOf(window), rate = 16_000, checkCancelled = ::check) ?: error("Cannot decode language sample")
+                                val pcm = decoder.decode(uri, listOf(window), rate = 16_000, checkCancelled = ::check, fileNameHint = track.fileName) ?: error("Cannot decode language sample")
                                 check(pcm.size >= (window.last + 1 - window.first) * 16 - 1600) { "Truncated language sample" }
                                 val scores = tagger.analyze(pcm, 16_000, ::check)
                                 if (scores == null || scores.vocal < Clap2Model.VOCAL_THRESHOLD) samples += LanguageSample(scores?.vocal)
@@ -111,7 +112,7 @@ class LanguageAnalysisService @Inject constructor(
     private suspend fun validate(track: TrackEntity) {
         val current = db.trackDao().byId(track.id)
         check(current?.trackKey == track.trackKey && current.languageSignature() == track.languageSignature()) { "Recording changed; rescan first" }
-        context.contentResolver.openFileDescriptor(MediaStoreSource.contentUri(track.volumeName, track.mediaStoreId), "r").use { fd ->
+        uriResolver.openFileDescriptor(track).use { fd ->
             check(fd != null && (fd.statSize < 0 || fd.statSize == track.size)) { "Recording changed or unavailable" }
             val info = android.system.Os.fstat(fd.fileDescriptor)
             check(android.system.OsConstants.S_ISREG(info.st_mode) && info.st_mtim.tv_sec == track.dateModified &&

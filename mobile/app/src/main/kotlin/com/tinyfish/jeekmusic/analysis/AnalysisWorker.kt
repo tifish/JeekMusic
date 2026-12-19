@@ -20,7 +20,7 @@ import androidx.work.workDataOf
 import com.tinyfish.jeekmusic.data.db.TagDao
 import com.tinyfish.jeekmusic.data.db.TrackEntity
 import com.tinyfish.jeekmusic.data.db.TrackFeaturesEntity
-import com.tinyfish.jeekmusic.data.scanner.MediaStoreSource
+import com.tinyfish.jeekmusic.data.scanner.AudioUriResolver
 import com.tinyfish.jeekmusic.data.settings.AnalysisMode
 import com.tinyfish.jeekmusic.data.settings.SettingsRepository
 import dagger.hilt.EntryPoint
@@ -56,6 +56,7 @@ class AnalysisWorker(context: Context, params: WorkerParameters) : CoroutineWork
         fun tags(): TagRepository
         fun scheduler(): AnalysisScheduler
         fun settings(): SettingsRepository
+        fun uriResolver(): AudioUriResolver
     }
 
     override suspend fun doWork(): Result = withContext(analysisDispatcher) {
@@ -70,7 +71,7 @@ class AnalysisWorker(context: Context, params: WorkerParameters) : CoroutineWork
         try {
             for (track in batch) {
                 if (isStopped || SystemClock.elapsedRealtime() > deadline) break
-                val result = analyze(deps.decoder(), deps.tagger(), track)
+                val result = analyze(deps.decoder(), deps.tagger(), deps.uriResolver(), track)
                 deps.tagDao().saveFeatures(result)
                 done++
                 setProgress(workDataOf(KEY_DONE to done, KEY_TOTAL to batch.size))
@@ -90,10 +91,15 @@ class AnalysisWorker(context: Context, params: WorkerParameters) : CoroutineWork
         Result.success()
     }
 
-    private suspend fun analyze(decoder: PcmDecoder, tagger: AudioTagger, track: TrackEntity): TrackFeaturesEntity {
-        val uri = MediaStoreSource.contentUri(track.volumeName, track.mediaStoreId)
+    private suspend fun analyze(
+        decoder: PcmDecoder,
+        tagger: AudioTagger,
+        uriResolver: AudioUriResolver,
+        track: TrackEntity,
+    ): TrackFeaturesEntity {
+        val uri = uriResolver.resolve(track)
         return TrackAnalyzer.analyze(track,
-            { window, check -> decoder.decode(uri, listOf(window), rate = AudioTagger.SAMPLE_RATE, checkCancelled = check) },
+            { window, check -> decoder.decode(uri, listOf(window), rate = AudioTagger.SAMPLE_RATE, checkCancelled = check, fileNameHint = track.fileName) },
             { pcm, check -> tagger.analyzeWindows(pcm, check) })
     }
 

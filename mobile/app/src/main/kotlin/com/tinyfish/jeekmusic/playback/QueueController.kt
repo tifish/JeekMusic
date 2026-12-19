@@ -30,6 +30,7 @@ class QueueController(
     private val scope: CoroutineScope,
     private val tracksFor: (QueueSource) -> Flow<List<TrackEntity>>,
     private val sourceTitle: suspend (QueueSource, String) -> String = { _, title -> title },
+    private val mediaItemOf: (TrackEntity, Boolean) -> MediaItem = { track, manual -> MediaItemMapper.toMediaItem(track, manual) },
     private val onEndedWhileLoading: () -> Unit = {},
     private val onContextChanged: (QueueContext?) -> Unit,
 ) {
@@ -120,7 +121,7 @@ class QueueController(
         val order = if (random) listOf(tracks[start]) + (tracks.take(start) + tracks.drop(start + 1)).shuffled() else tracks
         val current = if (random) 0 else start
         val manual = manualAfterCurrent()
-        val items = order.map { MediaItemMapper.toMediaItem(it) }.toMutableList()
+        val items = order.map { mediaItemOf(it, false) }.toMutableList()
         items.addAll(current + 1, manual)
         setShuffle(random)
         player.setMediaItems(items, current, 0)
@@ -133,7 +134,7 @@ class QueueController(
     fun playNext(tracks: List<TrackEntity>) {
         if (tracks.isEmpty()) return
         if (player.mediaItemCount == 0) return playWithoutSource(tracks)
-        player.addMediaItems(player.currentMediaItemIndex + 1, tracks.map { MediaItemMapper.toMediaItem(it, manual = true) })
+        player.addMediaItems(player.currentMediaItemIndex + 1, tracks.map { mediaItemOf(it, true) })
     }
 
     /** "添加到队列"：加到手动添加的歌的最后，也就是来自列表的歌前面。 */
@@ -141,11 +142,11 @@ class QueueController(
         if (tracks.isEmpty()) return
         if (player.mediaItemCount == 0) return playWithoutSource(tracks)
         val index = player.currentMediaItemIndex + 1 + manualAfterCurrent().size
-        player.addMediaItems(index, tracks.map { MediaItemMapper.toMediaItem(it, manual = true) })
+        player.addMediaItems(index, tracks.map { mediaItemOf(it, true) })
     }
 
     private fun playWithoutSource(tracks: List<TrackEntity>) {
-        player.setMediaItems(tracks.map { MediaItemMapper.toMediaItem(it) }, 0, 0)
+        player.setMediaItems(tracks.map { mediaItemOf(it, false) }, 0, 0)
         player.prepare()
         player.play()
         setContext(null, initial = null)
@@ -177,7 +178,7 @@ class QueueController(
                     if (version != generation) return@collect
                     // 在后台线程构造 MediaItem，避免切入上千首大文件夹时在主线程批量构造队列阻塞首帧渲染。
                     val prebuilt = withContext(Dispatchers.Default) {
-                        tracks.map { MediaItemMapper.toMediaItem(it) }
+                        tracks.map { mediaItemOf(it, false) }
                     }
                     if (version != generation) return@collect
                     val ended = player.playWhenReady && player.playbackState == Player.STATE_ENDED
@@ -200,8 +201,8 @@ class QueueController(
         val current = player.currentMediaItem ?: return
         val plan = SourceHandoff.plan(tracks.map { it.id }, idOf(current), MediaItemMapper.isManual(current), player.shuffleModeEnabled)
         val manual = manualAfterCurrent()
-        val before = plan.before.map { prebuilt?.get(it) ?: MediaItemMapper.toMediaItem(tracks[it]) }
-        val after = plan.after.map { prebuilt?.get(it) ?: MediaItemMapper.toMediaItem(tracks[it]) }
+        val before = plan.before.map { prebuilt?.get(it) ?: mediaItemOf(tracks[it], false) }
+        val after = plan.after.map { prebuilt?.get(it) ?: mediaItemOf(tracks[it], false) }
         context = context?.copy(title = title, pending = false, anchorTrackId = if (plan.anchor) idOf(current) else null)
         player.replaceMediaItems(c + 1, player.mediaItemCount, manual + after)
         player.replaceMediaItems(0, c, before)
@@ -295,7 +296,7 @@ class QueueController(
 
         // 能复用的就用队列里现有的条目，其余从新列表的歌生成
         val existing = items.filterNot(MediaItemMapper::isManual).associateBy(::idOf)
-        fun item(id: Long): MediaItem? = existing[id] ?: byId?.get(id)?.let { MediaItemMapper.toMediaItem(it) }
+        fun item(id: Long): MediaItem? = existing[id] ?: byId?.get(id)?.let { mediaItemOf(it, false) }
         player.replaceMediaItems(c + 1, items.size, manual + after.mapNotNull(::item))
         player.replaceMediaItems(0, c, before.mapNotNull(::item))
     }

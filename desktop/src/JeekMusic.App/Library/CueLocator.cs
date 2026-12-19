@@ -4,12 +4,14 @@ using JeekMusic.Core.Text;
 namespace JeekMusic.Library;
 
 /// <summary>
-/// 为整轨文件找到对应的 CUE（需求 CUE-1、CUE-5、CUE-8；规则同移动端 data/scanner/CueResolver.kt）。
-/// 桌面端支持的整轨格式比移动端多：FLAC、WAV、APE、WavPack、TAK（libmpv 都能播）。
+/// 为整轨文件找到对应的 CUE（需求 CUE-1、CUE-5、CUE-8；规则与整轨扩展名列表同移动端 data/scanner/CueResolver.kt 对齐）。
 /// </summary>
 public static class CueLocator
 {
-    public static readonly HashSet<string> ImageExtensions = new(StringComparer.OrdinalIgnoreCase) { ".flac", ".wav", ".ape", ".wv", ".tak" };
+    public static readonly HashSet<string> ImageExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".flac", ".wav", ".ape", ".wv", ".tak", ".aif", ".aiff", ".wma", ".mpc", ".mp3", ".m4a", ".ogg", ".oga", ".opus",
+    };
     const long MinDurationMs = 5 * 60_000L;
 
     /// <param name="directoryFiles">同目录的文件名（扫描时按目录缓存）</param>

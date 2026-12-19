@@ -1,8 +1,8 @@
 package com.tinyfish.jeekmusic.data.preference
 
 import android.content.Context
-import android.provider.MediaStore
 import com.tinyfish.jeekmusic.data.db.JeekDatabase
+import com.tinyfish.jeekmusic.data.scanner.AudioUriResolver
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -31,7 +31,7 @@ import com.tinyfish.jeekmusic.data.preference.PreferenceStore.Companion.objects
 import com.tinyfish.jeekmusic.data.preference.PreferenceStore.Companion.strings
 
 @Singleton
-class PreferenceService @Inject constructor(@param:ApplicationContext private val context: Context, private val library: JeekDatabase, private val lan: com.tinyfish.jeekmusic.data.sync.LanSyncStore, private val userData: com.tinyfish.jeekmusic.data.sync.SyncService, private val feedback: DailyLearningFeedback, private val tags: com.tinyfish.jeekmusic.analysis.TagRepository, private val networkPolicy: com.tinyfish.jeekmusic.data.sync.SyncNetworkPolicy) {
+class PreferenceService @Inject constructor(@param:ApplicationContext private val context: Context, private val library: JeekDatabase, private val lan: com.tinyfish.jeekmusic.data.sync.LanSyncStore, private val userData: com.tinyfish.jeekmusic.data.sync.SyncService, private val feedback: DailyLearningFeedback, private val tags: com.tinyfish.jeekmusic.analysis.TagRepository, private val networkPolicy: com.tinyfish.jeekmusic.data.sync.SyncNetworkPolicy, private val uriResolver: AudioUriResolver) {
     // Lazy: adding the module does not touch storage or change settings-task startup behaviour.
     val store get()=feedback.store
     private var foregroundJob: kotlinx.coroutines.Job?=null
@@ -274,7 +274,7 @@ class PreferenceService @Inject constructor(@param:ApplicationContext private va
                     if(checked>=6) break
                     checked++
                     val digest=MessageDigest.getInstance("SHA-256")
-                    val input=runCatching { context.contentResolver.openInputStream(MediaStore.Audio.Media.getContentUri(t.volumeName,t.mediaStoreId)) }.getOrNull()
+                    val input=runCatching { uriResolver.openInputStream(t) }.getOrNull()
                     if(input==null) { offset++; continue }
                     input.use { stream -> val buffer=ByteArray(1024*1024); while(true) { currentCoroutineContext().ensureActive(); val n=stream.read(buffer); if(n<0) break; digest.update(buffer,0,n) } }
                     digest.digest().joinToString("") { "%02x".format(it) }
@@ -360,8 +360,7 @@ class PreferenceService @Inject constructor(@param:ApplicationContext private va
             var checked=0; var matched=0
             for(t in candidates.drop(offset).take(6)) {
                 kotlinx.coroutines.currentCoroutineContext().ensureActive(); checked++
-                val uri=MediaStore.Audio.Media.getContentUri(t.volumeName,t.mediaStoreId)
-                val signature=context.contentResolver.openInputStream(uri)?.use { input ->
+                val signature=uriResolver.openInputStream(t)?.use { input ->
                     val digest=MessageDigest.getInstance("SHA-256"); val buffer=ByteArray(1024*1024)
                     while(true) { kotlinx.coroutines.currentCoroutineContext().ensureActive(); val n=input.read(buffer); if(n<0) break; digest.update(buffer,0,n) }
                     digest.digest().joinToString("") { "%02x".format(it) }
@@ -382,8 +381,7 @@ class PreferenceService @Inject constructor(@param:ApplicationContext private va
         require(attempted.size<(if(activeDimension=="MOOD") 48 else 36)) { "Training attempt budget reached" }
         val ids=mutableListOf<String>()
         for(t in library.trackDao().all().filter { it.cueTrackNo==null && it.durationMs>=150000 && !it.album.isNullOrBlank() && it.artistDisplay.isNotBlank() }.sortedBy { hash("personal-workout-v1:"+it.trackKey) }) {
-            val uri=MediaStore.Audio.Media.getContentUri(t.volumeName,t.mediaStoreId)
-            val content=runCatching { context.contentResolver.openInputStream(uri)?.use { input ->
+            val content=runCatching { uriResolver.openInputStream(t)?.use { input ->
                 val digest=MessageDigest.getInstance("SHA-256"); val buffer=ByteArray(1024*1024)
                 while(true) { val n=input.read(buffer); if(n<0) break; digest.update(buffer,0,n) }; digest.digest().joinToString("") { "%02x".format(it) }
             } }.getOrNull() ?: continue

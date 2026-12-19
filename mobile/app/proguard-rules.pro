@@ -11,4 +11,5 @@
 
 -keep class com.tinyfish.jeekmusic.data.sync.LanAtomicFiles { *; }
 -keep class com.tinyfish.jeekmusic.analysis.NativeWhisper { *; }
+-keep class com.tinyfish.jeekmusic.playback.NativeFfmpegAudio { *; }
 -keep class ai.onnxruntime.** { *; }

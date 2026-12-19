@@ -111,5 +111,33 @@ public sealed class LanFilesTests : IDisposable
         var files = await LanFiles.Manifest(_root, [""]); Assert.Single(files);
         Directory.Delete(link);
     }
+    [Fact]
+    public async Task ManifestIncludesDesktopAlignedLosslessAndCompressedAudioFormats()
+    {
+        var names = new[] { "a.ape", "b.wv", "c.tak", "d.wma", "e.aif", "f.aiff", "g.mpc", "ignore.txt" };
+        foreach (var n in names) Put("Formats/" + n, "data");
+        var files = await LanFiles.Manifest(_root, ["Formats"]);
+        Assert.Equal(
+            ["Formats/a.ape", "Formats/b.wv", "Formats/c.tak", "Formats/d.wma", "Formats/e.aif", "Formats/f.aiff", "Formats/g.mpc"],
+            files.Select(f => f.Path));
+    }
+    [Theory]
+    [InlineData("album.ape")]
+    [InlineData("album.wv")]
+    [InlineData("album.tak")]
+    [InlineData("album.wma")]
+    [InlineData("album.aiff")]
+    [InlineData("album.mpc")]
+    [InlineData("album.mp3")]
+    [InlineData("album.m4a")]
+    [InlineData("album.opus")]
+    public void ResolveCueDependencySupportsCue5FallbackForExtendedFormats(string actualName)
+    {
+        Put("Album/" + actualName, "audio");
+        var resolved = LanFiles.ResolveCueDependency(_root, "Album/album.wav");
+        Assert.Equal("Album/" + actualName, resolved);
+        Assert.True(CueResolver.IsImage(actualName));
+        Assert.True(CueResolver.IsCandidate(actualName, 10 * 60_000L));
+    }
     public void Dispose() => Directory.Delete(_root, true);
 }

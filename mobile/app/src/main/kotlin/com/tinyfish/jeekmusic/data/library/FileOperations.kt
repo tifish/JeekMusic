@@ -54,8 +54,24 @@ class FileOperations @Inject constructor(
     suspend fun trashRequest(tracks: List<TrackEntity>): IntentSender? = withContext(Dispatchers.IO) {
         val files = fresh(tracks).filter { it.cueTrackNo == null }.distinctBy { it.fileKey }
         if (files.isEmpty()) return@withContext null
-        val audio = files.map { MediaStoreSource.contentUri(it.volumeName, it.mediaStoreId) }
-        val sidecars = if (Environment.isExternalStorageManager()) sidecarUris(files) else emptyList()
+        val mediaStoreFiles = files.filter { it.mediaStoreId > 0L }
+        val nonMediaStoreFiles = files.filter { it.mediaStoreId <= 0L }
+        if (nonMediaStoreFiles.isNotEmpty()) {
+            var deletedAny = false
+            for (track in nonMediaStoreFiles) {
+                val folder = folderDao.byId(track.folderId) ?: continue
+                if (tree.delete(folder, DocumentTree.fileDocumentId(folder, track.relativePath, track.fileName))) {
+                    deletedAny = true
+                }
+            }
+            if (deletedAny && mediaStoreFiles.isEmpty()) {
+                scanner.requestScan()
+                return@withContext null
+            }
+        }
+        if (mediaStoreFiles.isEmpty()) return@withContext null
+        val audio = mediaStoreFiles.map { MediaStoreSource.contentUri(it.volumeName, it.mediaStoreId) }
+        val sidecars = if (Environment.isExternalStorageManager()) sidecarUris(mediaStoreFiles) else emptyList()
         runCatching { MediaStore.createTrashRequest(context.contentResolver, audio + sidecars, true).intentSender }
             // MediaStore 不接受某些非媒体文件时只放音乐文件
             .recoverCatching { MediaStore.createTrashRequest(context.contentResolver, audio, true).intentSender }

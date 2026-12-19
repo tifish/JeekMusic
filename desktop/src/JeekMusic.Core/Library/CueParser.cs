@@ -217,8 +217,11 @@ public sealed record ResolvedCue(CueSheet Sheet, CueFile File);
 /// </summary>
 public static class CueResolver
 {
-    /// <summary>移动端只认 FLAC / WAV 整轨（需求 CUE-1）。桌面端还可以加上 APE、WavPack、TAK 等（需求 O-5）。</summary>
-    public static readonly IReadOnlySet<string> DefaultImageExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "flac", "wav" };
+    /// <summary>双端对齐的整轨音频扩展名集合（无损与常见整轨容器，均要求至少 5 分钟或内嵌/显式绑定才拆轨）。</summary>
+    public static readonly IReadOnlySet<string> DefaultImageExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        "flac", "wav", "ape", "wv", "tak", "aif", "aiff", "wma", "mpc", "mp3", "m4a", "ogg", "oga", "opus",
+    };
 
     /// <summary>外部 .cue 只给时长至少 5 分钟的整轨文件找（有内嵌 cuesheet 时不限时长），大部分单曲目录不需要额外的文件访问。</summary>
     public const long MinDurationMs = 5 * 60_000L;

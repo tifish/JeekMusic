@@ -106,7 +106,7 @@ fun MiniPlayer(viewModel: PlayerViewModel, onExpand: () -> Unit) {
                     Modifier
                         .fillMaxWidth()
                         .clickable(onClick = onExpand)
-                        .padding(start = 12.dp, end = 8.dp, bottom = 10.dp),
+                        .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Artwork(nowPlaying.artworkUri, 48.dp, cornerRadius = 14.dp)
@@ -128,7 +128,12 @@ fun MiniPlayer(viewModel: PlayerViewModel, onExpand: () -> Unit) {
                             color = if (dragFraction != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    IconButton(onClick = viewModel::previous, modifier = Modifier.size(44.dp)) {
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
+                ) {
+                    IconButton(onClick = viewModel::previous, modifier = Modifier.size(48.dp).testTag("mini_previous")) {
                         Icon(
                             painterResource(R.drawable.ic_skip_previous),
                             contentDescription = stringResource(R.string.action_previous),
@@ -137,7 +142,7 @@ fun MiniPlayer(viewModel: PlayerViewModel, onExpand: () -> Unit) {
                     }
                     FilledTonalIconButton(
                         onClick = viewModel::togglePlayPause,
-                        modifier = Modifier.size(44.dp).testTag("mini_play_pause"),
+                        modifier = Modifier.size(48.dp).testTag("mini_play_pause"),
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
                             containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
                             contentColor = MaterialTheme.colorScheme.primary,
@@ -149,7 +154,7 @@ fun MiniPlayer(viewModel: PlayerViewModel, onExpand: () -> Unit) {
                             modifier = Modifier.size(22.dp),
                         )
                     }
-                    IconButton(onClick = viewModel::next, modifier = Modifier.size(44.dp)) {
+                    IconButton(onClick = viewModel::next, modifier = Modifier.size(48.dp).testTag("mini_next")) {
                         Icon(
                             painterResource(R.drawable.ic_skip_next),
                             contentDescription = stringResource(R.string.action_next),

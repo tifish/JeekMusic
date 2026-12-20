@@ -187,6 +187,7 @@ class OffloadController internal constructor(
             return item.mediaMetadata.extras?.getBoolean(MediaItemMapper.EXTRA_IS_CUE) == true
         }
 
+        @OptIn(UnstableApi::class)
         fun isFfmpegItem(item: MediaItem?): Boolean {
             if (item == null) return false
             val fileName = JeekMediaSourceFactory.fileNameOf(item)

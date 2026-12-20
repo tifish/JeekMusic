@@ -53,6 +53,7 @@ public sealed partial class LanSyncService : IDisposable
     readonly Dictionary<string, (string Device, string Root, DateTime Expires, IReadOnlyList<LanFiles.Entry> Files, Dictionary<string, LanFiles.Entry> ByPath, IReadOnlyList<string> Selection)> _plans = new();
     readonly string _configPath = Path.Combine(AppPaths.DataDir, "lan-sync.json");
     readonly string _inbox = Path.Combine(AppPaths.DataDir, "lan-inbox");
+    string CertPath => Path.Combine(Path.GetDirectoryName(_configPath) ?? AppPaths.DataDir, "lan-tls.pfx.dpapi");
     X509Certificate2? _certificate;
     JsonObject _config;
     TcpListener? _listener;
@@ -76,15 +77,15 @@ public sealed partial class LanSyncService : IDisposable
     int _rootAuthorizationRevision;
     public int Port => (_listener?.LocalEndpoint as IPEndPoint)?.Port ?? 0;
     internal string BindAddress { get { lock (_gate) return _config["bindAddress"]?.GetValue<string>() ?? "0.0.0.0"; } }
-    public string Fingerprint => Convert.ToHexStringLower(SHA256.HashData(Certificate().RawData));
+    public string Fingerprint => SelfSignedTlsCertificate.GetSha256Fingerprint(Certificate());
     internal string TryExistingFingerprint()
     {
         lock (_gate)
         {
-            if (_certificate is not null) return Convert.ToHexStringLower(SHA256.HashData(_certificate.RawData));
+            if (_certificate is not null) return SelfSignedTlsCertificate.GetSha256Fingerprint(_certificate);
             var thumbprint = _config["certificate"]?.GetValue<string>();
-            if (string.IsNullOrEmpty(thumbprint)) return "";
-            try { return Convert.ToHexStringLower(SHA256.HashData(Certificate().RawData)); }
+            if (!File.Exists(CertPath) && string.IsNullOrEmpty(thumbprint)) return "";
+            try { return SelfSignedTlsCertificate.GetSha256Fingerprint(Certificate()); }
             catch (CryptographicException) { return ""; }
         }
     }
@@ -173,25 +174,41 @@ public sealed partial class LanSyncService : IDisposable
     {
         lock (_gate)
         {
-        if (_certificate is not null) return _certificate;
-        // Windows key storage protects the non-exportable private key in the current user's key store.
-        using var store = new X509Store(StoreName.My, StoreLocation.CurrentUser);
-        store.Open(OpenFlags.ReadWrite);
-        var thumbprint = _config["certificate"]?.GetValue<string>();
-        _certificate = thumbprint is null ? null! : store.Certificates.Find(X509FindType.FindByThumbprint, thumbprint, false).OfType<X509Certificate2>().FirstOrDefault(c => c.HasPrivateKey)!;
-        if (_certificate is null)
-        {
-            using var rsa = RSA.Create(3072);
-            var request = new CertificateRequest("CN=JeekMusic LAN", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-            request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
-            request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment, true));
-            using var created = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(5));
-            _certificate = X509CertificateLoader.LoadPkcs12(created.Export(X509ContentType.Pfx), null, X509KeyStorageFlags.PersistKeySet | X509KeyStorageFlags.UserKeySet);
-            store.Add(_certificate);
-            _config["certificate"] = _certificate.Thumbprint;
-            Save();
-        }
-        return _certificate;
+            if (_certificate is not null) return _certificate;
+            var certPath = CertPath;
+            if (!File.Exists(certPath) && OperatingSystem.IsWindows())
+            {
+                var legacyThumbprint = _config["certificate"]?.GetValue<string>();
+                if (!string.IsNullOrEmpty(legacyThumbprint))
+                {
+                    using var store = new X509Store(StoreName.My, StoreLocation.CurrentUser);
+                    store.Open(OpenFlags.ReadOnly);
+                    var legacy = store.Certificates
+                        .Find(X509FindType.FindByThumbprint, legacyThumbprint, false)
+                        .OfType<X509Certificate2>()
+                        .FirstOrDefault(c => c.HasPrivateKey);
+                    if (legacy is not null)
+                    {
+                        // Preserve existing paired peers' fingerprint: migrate exportable legacy store
+                        // certificates to the DPAPI file, or keep using a non-exportable store key directly.
+                        try
+                        {
+                            SelfSignedTlsCertificate.ProtectAndSave(certPath, legacy);
+                            _certificate = SelfSignedTlsCertificate.LoadOrCreate(certPath);
+                            legacy.Dispose();
+                            return _certificate;
+                        }
+                        catch (CryptographicException)
+                        {
+                            _certificate = legacy;
+                            return _certificate;
+                        }
+                    }
+                }
+            }
+
+            _certificate = SelfSignedTlsCertificate.LoadOrCreate(certPath);
+            return _certificate;
         }
     }
 

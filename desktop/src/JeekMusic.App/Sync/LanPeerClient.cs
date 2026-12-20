@@ -2,8 +2,6 @@ using System.Buffers.Binary;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
-using System.Security.Cryptography;
-using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json.Nodes;
 using JeekMusic.Core.Sync;
@@ -90,13 +88,7 @@ internal sealed class LanPeerClient(JsonObject connection, MeshClientAuth? meshA
                 attemptTcp = new TcpClient { NoDelay = true };
                 await attemptTcp.ConnectAsync(host, port, deadline.Token);
                 attemptSsl = new SslStream(attemptTcp.GetStream(), false, (_, certificate, _, _) =>
-                {
-                    if (certificate is null) return false;
-                    using var cert = X509CertificateLoader.LoadCertificate(certificate.GetRawCertData());
-                    return Convert.ToHexStringLower(SHA256.HashData(cert.RawData)) == pin
-                        && cert.NotBefore.ToUniversalTime() <= DateTime.UtcNow
-                        && cert.NotAfter.ToUniversalTime() >= DateTime.UtcNow;
-                });
+                    TlsPinning.MatchesFingerprint(certificate, pin));
                 await attemptSsl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
                 {
                     TargetHost = host,

@@ -4,7 +4,7 @@
 
 简洁克制的 **Windows / Android 双端本地音乐播放器**：围绕你选择的音乐文件夹组织曲库，专注无损直出、避免不必要的 **SRC（采样率转换）** 与音效干扰，不做任何统计或追踪；内置本地 AI 智能标签、多设备点对点同步与 Windows MCP 接口。
 
-**下载**：[Windows 一键安装脚本 (install.cmd)](https://cnb.cool/tifish-dev/JeekMusic/-/releases/download/latest/install.cmd) | [Windows 桌面版 (zip)](https://cnb.cool/tifish-dev/JeekMusic/-/releases/download/latest/JeekMusic-desktop-win-x64.zip) | [Android 版 (apk)](https://cnb.cool/tifish-dev/JeekMusic/-/releases/download/latest/JeekMusic-android.apk)
+**下载**：[Windows 一键安装 (install.cmd)](https://cnb.cool/tifish-dev/JeekMusic/-/releases/download/latest/install.cmd) | [Windows 便携版 (zip)](https://cnb.cool/tifish-dev/JeekMusic/-/releases/download/latest/JeekMusic-desktop-win-x64.zip) | [Android 版 (apk)](https://cnb.cool/tifish-dev/JeekMusic/-/releases/download/latest/JeekMusic-android.apk)
 
 ## 核心特色
 

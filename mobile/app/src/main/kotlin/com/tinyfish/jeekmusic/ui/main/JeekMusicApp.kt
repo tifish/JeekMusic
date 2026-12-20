@@ -274,18 +274,6 @@ private fun MainScreen(viewModel: MainViewModel) {
                     },
                 ) { buttonSize, collapsed ->
                     val buttonModifier = Modifier.size(buttonSize)
-                    val shuffle by playerViewModel.shuffle.collectAsStateWithLifecycle()
-                    TopBarAction(
-                        active = shuffle,
-                        onClick = playerViewModel::toggleShuffleAndAnnounce,
-                        modifier = Modifier.testTag("top_shuffle"),
-                        buttonSize = buttonSize,
-                    ) {
-                        Icon(
-                            painterResource(R.drawable.ic_shuffle),
-                            contentDescription = stringResource(if (shuffle) R.string.mode_shuffle else R.string.mode_sequential),
-                        )
-                    }
                     if (collapsed) {
                         TopBarMoreMenu(viewModel, buttonModifier)
                     } else {
@@ -444,19 +432,18 @@ private fun TopBarAction(
     active: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    buttonSize: Dp = 48.dp,
     content: @Composable RowScope.() -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     CompositionLocalProvider(LocalContentColor provides if (active) colors.primary else colors.onSurfaceVariant) {
         Row(
-            modifier.height(buttonSize)
+            modifier.height(48.dp)
                 .semantics { selected = active }
                 .clip(CircleShape)
                 .clickable(role = Role.Button, onClick = onClick)
                 .padding(4.dp)
                 .background(if (active) colors.activeSurface else Color.Transparent, CircleShape)
-                .padding(horizontal = (buttonSize - 32.dp) / 2),
+                .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
             content = content,
@@ -488,7 +475,7 @@ private fun MainTopBar(
             // 筛选标签可截断，先预留图标宽度，避免长标签把其他按钮挤成大小不一的圆点。
             val filterIcon = TopBarButtonSizes.first().roundToPx()
             val (buttonSize, collapsed, timerWidth) = listOf(false, true).firstNotNullOfOrNull { collapsed ->
-                val count = if (collapsed) 2 else 3
+                val count = if (collapsed) 1 else 2
                 listOf(timerFull, timerIcon).firstNotNullOfOrNull { timerWidth ->
                     TopBarButtonSizes.firstOrNull { filterIcon + timerWidth + count * it.roundToPx() <= width }
                         ?.let { Triple(it, collapsed, timerWidth) }
@@ -501,12 +488,12 @@ private fun MainTopBar(
                     LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant,
                 ) { buttons(buttonSize, collapsed) }
             }.map { it.measure(Constraints()) }
-            val right = buttonPlaceables.take(1) + timerPlaceable + buttonPlaceables.drop(1)
+            val right = listOf(timerPlaceable) + buttonPlaceables
             val rightWidth = right.sumOf { it.width }
             val filterPlaceables = filterMeasurables.map {
                 it.measure(Constraints(maxWidth = (width - rightWidth).coerceAtLeast(0), maxHeight = height))
             }
-            // Keep filter text and transport controls reachable even at large font scales.
+            // 大字号下优先保留筛选文字和操作按钮。
             val brandSpace = width - rightWidth - filterPlaceables.sumOf { it.width }
             val brand = subcompose(TopBarSlot.Brand) {
                 Box(Modifier.padding(start = 8.dp, end = 6.dp)) { WaveMark() }

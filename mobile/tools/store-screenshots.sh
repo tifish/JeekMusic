@@ -34,7 +34,7 @@ shoot() { # shoot <locale> <dir> <标签:文件夹> <标签:艺术家> <标签:�
   ui_tap_text "$folders"; sleep 1
   for i in 1 2 3 4 5 6 7 8; do ui_has_text "Lady Gaga" && break; adb shell input swipe 500 1800 500 700 300; sleep 1; done
   ui_tap_text "Lady Gaga"; sleep 1
-  ui_tap_id mini_player; sleep 1
+  ui_tap_id mini_artwork; sleep 1
   adb shell input tap 540 1846   # 进度条上的某个位置，让歌词滚到中间
   sleep 4
   ui_shot "$out/3.png"

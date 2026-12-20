@@ -8,13 +8,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material3.FilledTonalIconButton
@@ -38,20 +37,23 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tinyfish.jeekmusic.R
 import com.tinyfish.jeekmusic.ui.components.Artwork
+import com.tinyfish.jeekmusic.ui.components.ToggleIconButton
 import com.tinyfish.jeekmusic.ui.components.formatDuration
 import com.tinyfish.jeekmusic.ui.theme.MusicBackground
 import com.tinyfish.jeekmusic.ui.theme.musicBackground
 
 /**
- * 底部悬浮迷你播放条（需求 T-7）：封面、标题、艺术家、上一首 / 播放暂停 / 下一首，点击展开播放页。
+ * 底部单行播放条（需求 T-7）：点击左侧封面展开播放页，右侧切换播放模式。
  * 调整进度（需求 T-7）：顶部的进度条有圆点标出当前位置，进度条所在的 24dp 高的区域内按下即跳到手指位置、
- * 拖动时圆点跟着手指；在播放条其他地方左右拖动则按距离相对调整。拖动时副标题显示目标时间，松手后才跳转。
+ * 拖动时圆点跟着手指；在播放条其他地方左右拖动则按距离相对调整。拖动时中央显示目标时间，松手后才跳转。
  */
 @Composable
 fun MiniPlayer(viewModel: PlayerViewModel, onExpand: () -> Unit) {
@@ -80,7 +82,7 @@ fun MiniPlayer(viewModel: PlayerViewModel, onExpand: () -> Unit) {
             shadowElevation = 1.dp,
             modifier = Modifier.fillMaxWidth().testTag("mini_player"),
         ) {
-            // 整个播放条都能左右拖动，按拖动距离相对调整进度（拖满一个屏宽 = 整首歌）；点击仍然打开播放页
+            // 整个播放条都能左右拖动，按拖动距离相对调整进度（拖满一个屏宽 = 整首歌）
             Column(
                 Modifier.musicBackground(MusicBackground.MiniPlayer).pointerInput(duration) {
                     if (duration <= 0) return@pointerInput
@@ -102,64 +104,75 @@ fun MiniPlayer(viewModel: PlayerViewModel, onExpand: () -> Unit) {
                     onRelease = { seek.release()?.let { viewModel.seekTo((it * duration).toLong()) } },
                     onCancel = { seek.cancel() },
                 )
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clickable(onClick = onExpand)
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                Box(
+                    Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Artwork(nowPlaying.artworkUri, 48.dp, cornerRadius = 14.dp)
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                        Text(
-                            nowPlaying.title,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            dragFraction?.let { "${formatDuration((it * duration).toLong())} / ${formatDuration(duration)}" }
-                                ?: nowPlaying.artist ?: stringResource(R.string.unknown_artist),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            style = if (dragFraction != null) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodySmall,
-                            color = if (dragFraction != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                Row(
-                    Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
-                ) {
-                    IconButton(onClick = viewModel::previous, modifier = Modifier.size(48.dp).testTag("mini_previous")) {
-                        Icon(
-                            painterResource(R.drawable.ic_skip_previous),
-                            contentDescription = stringResource(R.string.action_previous),
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                    FilledTonalIconButton(
-                        onClick = viewModel::togglePlayPause,
-                        modifier = Modifier.size(48.dp).testTag("mini_play_pause"),
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                            contentColor = MaterialTheme.colorScheme.primary,
-                        ),
+                    val playingLabel = stringResource(R.string.now_playing_mark)
+                    Box(
+                        Modifier.align(Alignment.CenterStart)
+                            .size(ControlSize)
+                            .testTag("mini_artwork")
+                            .clickable(role = Role.Button, onClick = onExpand)
+                            .semantics { contentDescription = "$playingLabel, ${nowPlaying.title}" },
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            painterResource(if (state.isPlaying) R.drawable.ic_pause else R.drawable.ic_play),
-                            contentDescription = stringResource(if (state.isPlaying) R.string.action_pause else R.string.action_play),
-                            modifier = Modifier.size(22.dp),
-                        )
+                        Artwork(nowPlaying.artworkUri, 36.dp)
                     }
-                    IconButton(onClick = viewModel::next, modifier = Modifier.size(48.dp).testTag("mini_next")) {
-                        Icon(
-                            painterResource(R.drawable.ic_skip_next),
-                            contentDescription = stringResource(R.string.action_next),
-                            modifier = Modifier.size(22.dp),
+                    ToggleIconButton(
+                        checked = state.shuffle,
+                        onClick = viewModel::toggleShuffleAndAnnounce,
+                        icon = R.drawable.ic_shuffle,
+                        contentDescription = stringResource(if (state.shuffle) R.string.mode_shuffle else R.string.mode_sequential),
+                        modifier = Modifier.align(Alignment.CenterEnd)
+                            .size(ControlSize)
+                            .testTag("mini_shuffle")
+                            .semantics { selected = state.shuffle },
+                    )
+                    // 两侧对称留出热区，窄屏只收紧三个播放键之间的间距。
+                    val center = Modifier.padding(horizontal = ControlSize)
+                    if (dragFraction != null) {
+                        Text(
+                            "${formatDuration((dragFraction * duration).toLong())} / ${formatDuration(duration)}",
+                            modifier = center,
+                            maxLines = 1,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
                         )
+                    } else {
+                        Row(
+                            center.widthIn(max = ControlSize * 3 + 32.dp).fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            IconButton(onClick = viewModel::previous, modifier = Modifier.size(ControlSize).testTag("mini_previous")) {
+                                Icon(
+                                    painterResource(R.drawable.ic_skip_previous),
+                                    contentDescription = stringResource(R.string.action_previous),
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                            FilledTonalIconButton(
+                                onClick = viewModel::togglePlayPause,
+                                modifier = Modifier.size(ControlSize).testTag("mini_play_pause"),
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                    contentColor = MaterialTheme.colorScheme.primary,
+                                ),
+                            ) {
+                                Icon(
+                                    painterResource(if (state.isPlaying) R.drawable.ic_pause else R.drawable.ic_play),
+                                    contentDescription = stringResource(if (state.isPlaying) R.string.action_pause else R.string.action_play),
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                            IconButton(onClick = viewModel::next, modifier = Modifier.size(ControlSize).testTag("mini_next")) {
+                                Icon(
+                                    painterResource(R.drawable.ic_skip_next),
+                                    contentDescription = stringResource(R.string.action_next),
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -230,5 +243,6 @@ private fun SeekStrip(
     )
 }
 
+private val ControlSize = 48.dp
 private val StripHeight = 24.dp
 private val StripInset = 20.dp

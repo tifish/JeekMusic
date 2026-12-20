@@ -136,9 +136,6 @@ class PlayerViewModel @Inject constructor(
     val state: StateFlow<PlayerUiState> = player.state
 
     /** 窄切片状态流：供主界面顶栏等局部订阅，切歌/播放进度/队列变化时不触发整页重组。 */
-    val shuffle: StateFlow<Boolean> = player.state.map { it.shuffle }.distinctUntilChanged()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), player.state.value.shuffle)
-
     val sleepTimer: StateFlow<SleepTimerState> = player.state.map { it.sleepTimer }.distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), player.state.value.sleepTimer)
 
@@ -150,7 +147,7 @@ class PlayerViewModel @Inject constructor(
     fun seekTo(positionMs: Long) = player.seekTo(positionMs)
     fun toggleShuffle() = player.toggleShuffle()
 
-    /** 标题栏上的随机 / 顺序切换（需求 P-5）：切换后提示现在是哪种模式。 */
+    /** 迷你播放条切换随机 / 顺序后提示当前模式。 */
     fun toggleShuffleAndAnnounce() {
         val shuffle = !state.value.shuffle
         player.toggleShuffle()

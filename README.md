@@ -1,70 +1,70 @@
 # Jeek Music
 
-简体中文 | [English](README.en.md)
+English | [简体中文](README.zh.md)
 
-简洁克制的 **Windows / Android 双端本地音乐播放器**：围绕你选择的音乐文件夹组织曲库，专注无损直出、避免不必要的 **SRC（采样率转换）** 与音效干扰，不做任何统计或追踪；内置本地 AI 智能标签、多设备点对点同步与 Windows MCP 接口。
+A clean, restrained **Windows & Android local music player**: organize your library around the folders you choose, focus on bit-accurate playback that avoids unnecessary **SRC (Sample Rate Conversion)** and DSP interference, with zero tracking or telemetry. Built-in offline AI smart tags, peer-to-peer multi-device sync, and a native Windows MCP server.
 
-**下载**：[Windows 一键安装脚本 (install.cmd)](https://cnb.cool/tifish-dev/JeekMusic/-/releases/download/latest/install.cmd) | [Windows 桌面版 (zip)](https://cnb.cool/tifish-dev/JeekMusic/-/releases/download/latest/JeekMusic-desktop-win-x64.zip) | [Android 版 (apk)](https://cnb.cool/tifish-dev/JeekMusic/-/releases/download/latest/JeekMusic-android.apk)
+**Download**: [Windows Installer (install.cmd)](https://github.com/tifish/JeekMusic/releases/download/latest/install.cmd) | [Windows Portable (zip)](https://github.com/tifish/JeekMusic/releases/download/latest/JeekMusic-desktop-win-x64.zip) | [Android (apk)](https://github.com/tifish/JeekMusic/releases/download/latest/JeekMusic-android.apk)
 
-## 核心特色
+## Key Features
 
-### 避免 SRC 重采样，不损音质、链路透明
-- **Windows 共享模式自动匹配歌曲格式**：在不需要独占声卡、不影响其他软件发声的前提下，自动将 Windows 音频设备的采样率、有效位深与声道布局切换为与当前歌曲一致，避免系统混音器固定采样率触发 **SRC（采样率转换）**；暂停、停止或退出时自动恢复系统原配置。
-- **Windows WASAPI 独占模式**：彻底绕过系统混音器，优先按歌曲原生采样率协商输出（绝不为凑高位深而偷偷升频，切歌遇到采样率变化直接重开设备，不为了无缝而做重采样）。
-- **输出链路如实透明**：播放栏直接展示 `源文件采样率 → 实际设备采样率`、共享/独占模式及是否发生重采样，点击即可核对源文件与实际设备的采样率、有效位深/容器位深与声道，不拿软件内部浮点格式冒充设备真实位深。
-- **零 DSP 干扰与全格式无损**：Windows 端基于自编译音频版 LGPL `libmpv`，支持无缝播放与 CUE 整轨逐样本衔接，覆盖 FLAC、WAV、AIFF、APE、WMA、TAK、WV、ALAC、Opus 等格式，软件音量恒定 100%（直接控制硬件端点主音量）；Android 端应用内不做重采样与任何音效处理，24-bit 音源以浮点 PCM 输出不截断，熄屏支持低功耗音频 Offload。
+### Avoid SRC Resampling, Lossless & Transparent Output
+- **Windows Shared Mode — Automatic Song Format Matching**: Automatically matches your Windows audio device's sample rate, effective bit depth, and channel layout to the playing track without locking the device or muting other apps — avoiding forced **SRC (Sample Rate Conversion)** from a fixed system mixer rate. Restores your original system audio configuration automatically on pause, stop, or exit.
+- **Windows WASAPI Exclusive Mode**: Bypasses the Windows mixer completely and negotiates the track's native sample rate first (never silently upsamples just for higher bit depth; reopens the device on sample-rate changes rather than resampling for gapless playback).
+- **Honest Output Chain Telemetry**: The playback bar displays `source sample rate → actual device sample rate`, shared/exclusive mode, and whether resampling is occurring. Click to inspect source vs. device sample rate, valid/container bit depth, and channel layout — never misrepresenting internal float streams as hardware bit depth.
+- **Zero DSP Interference & Wide Format Support**: Desktop playback is powered by a custom audio-only LGPL `libmpv` build with gapless playback, sample-accurate CUE sheet transitions, 100% fixed software volume (directly controlling the hardware endpoint master volume), and support for FLAC, WAV, AIFF, APE, WMA, TAK, WV, ALAC, Opus, and more. On Android, the app performs no resampling or audio effects, outputs 24-bit audio as floating-point PCM without truncation, and supports low-power audio offload when the screen is off.
 
-### 本地 AI 智能标签、演唱语言与个人口味学习
-- **四维本地音频识别**：基于本地 CLAP2-XXS 模型自动识别 **运动 / 非运动**、**人声 / 纯音乐**、**古典 / 非古典**、**安静 / 非安静**，支持跨维度组合筛选（如“安静 + 纯音乐”或“运动 + 中文”），所有列表共享当前筛选条件。
-- **本地演唱语言识别**：通过本地 Whisper tiny 多语种模型听音频识别 **中文 / 英文 / 混合语种**，不依赖歌名文字猜测；支持手工纠正并在已配对设备间同步结果。
-- **越用越懂你的个人标签学习**：日常顺手修正四维标签即可反馈个人标准；Windows 端可按需在本地运行 CLAP 模型训练专属判断头并通过独立验证后自动生效，详见 [个人标签学习](docs/personal-tag-learning.md)。
-- **全程离线、静默节制**：不上传任何音频、歌单或标注；PC 端低优先级运行且全屏时自动暂停，手机端默认仅充电时分析；**PC 分析完的结果可直接同步给手机复用**，避免手机重复耗电计算。
+### Offline AI Smart Tags, Vocal Language Detection & Personal Learning
+- **4-Dimension On-Device Audio Analysis**: Uses a local CLAP2-XXS model to classify **Workout / Non-Workout**, **Vocal / Instrumental**, **Classical / Non-Classical**, and **Calm / Non-Calm**, with combinable cross-dimension filters (e.g., *Calm + Instrumental* or *Workout + Chinese*) shared across all views.
+- **Local Singing Language Detection**: Uses a local Whisper tiny multilingual model to identify **Chinese / English / Mixed** vocals directly from audio rather than guessing from track titles, with manual overrides synced across paired devices.
+- **Personal Tag Learning**: Everyday manual corrections across the four dimensions serve as personal preference feedback. Windows can optionally train personal heads locally using CLAP and activate them automatically after independent validation. See [Personal Tag Learning](docs/personal-tag-learning.md) (in Chinese).
+- **100% Local & Resource-Conscious**: No audio, playlists, or labels are ever uploaded. Desktop analysis runs at low priority and pauses during fullscreen apps; Android analyzes only while charging by default. **Analysis results computed on PC sync straight to your phone** so your phone doesn't have to burn battery repeating the work.
 
-### 双端一体，免云账号的点对点同步
-- **双端规则完全一致**：Windows 与 Android 共用曲库解析、艺术家拆分、中文拼音排序、CUE 分轨与智能标签规则，同一份音乐在两端保持一致的浏览体验。
-- **原生多设备网状直连同步**：无需云账号或中继服务器，参考 Syncthing 采用对等网状连接、无需同步组；配对网络中任意一台设备即可自动获得全网所有设备的授权与连接能力，并可按设备自由开关同步，详见 [对等网状同步](docs/mesh-sync.md) 与 [设备音乐同步](docs/lan-sync.md)。
-- **文件与个人数据一起走**：
-  - 音乐文件双向增量同步，覆盖或删除前自动保留恢复备份；仅修改封面或歌词时自动复用原音频字节，无需重传整首无损音乐；支持仅 Wi-Fi 同步及兼容 Syncthing（`.stfolder` / `.stignore`）。
-  - 播放列表、固定艺术家、智能标签分析结果与手工修正、歌词偏移自动合并。
+### Unified Windows & Android Experience with Account-Free P2P Sync
+- **Identical Library Rules Across Platforms**: Windows and Android share the same parsing, artist splitting, Pinyin sorting, CUE splitting, and smart-tag rules — your library behaves identically on both desktop and phone.
+- **Native Peer-to-Peer Mesh Sync (No Cloud Account or Relay)**: Inspired by Syncthing, devices connect in a decentralized mesh with no sync groups required. Pair with any single device in the network to automatically receive authorization and connection endpoints for all devices in the mesh, with per-device sync toggles. See [Mesh Sync](docs/mesh-sync.md) and [Device Music Sync](docs/lan-sync.md) (in Chinese).
+- **Files and Personal Data Move Together**:
+  - Incremental two-way file sync with automatic recovery backups before overwrite or deletion. When only embedded covers or lyrics change, unchanged audio bytes are reused automatically instead of re-transferring entire lossless files. Supports Wi-Fi-only sync and Syncthing compatibility (`.stfolder` / `.stignore`).
+  - Playlists, pinned artists, smart-tag results, manual corrections, and per-track lyric offsets merge automatically.
 
-### 专为中文与真实本地曲库打磨
-- **以文件夹为中心**：支持多个本地目录、移动硬盘/U 盘（拔掉后保留歌单条目，插回自动恢复）与 Android SD 卡并列浏览；Windows 端双击或右键打开外部音频可直接临时播放而不污染曲库。
-- **中文曲库专项优化**：自动修复 GBK 被误存为 Latin-1 的中文乱码标签；艺术家按拼音 A–Z 分组索引；支持**拼音首字母搜索**（如输入 `zjl` 搜周杰伦）与数字自然排序。
-- **多艺术家拆分与文件名推断**：自动拆分 `A/B`、`A feat. B`、`A、B` 等合作写法（内置 `AC/DC` 等例外名单并可自定义）；缺标签时自动从文件名（`艺术家 - 标题`）推断；支持 CUE 整轨自动拆成单曲。
-- **顺手的日常细节**：常听的艺术家可一键图钉固定到侧边栏/标签栏并跨设备同步；支持同目录 `.lrc`、内嵌歌词、双语歌词、按首调整偏移、迷你播放器与桌面歌词；可选在线批量补全封面和歌词（默认关闭），写入音频文件时严格保留原有非目标标签、不隐式升级 ID3 版本且保持原文件修改时间。
+### Built for Real-World & Multilingual Local Libraries
+- **Folder-First Design**: Browse multiple local directories, external drives/USB storage (playlist entries stay intact when unplugged and restore when reconnected), and Android SD cards side by side. On Windows, opening external audio files plays them in a session-only temporary folder without polluting your library.
+- **Chinese & Multilingual Polish**: Automatically repairs garbled Chinese tags (GBK stored as Latin-1), groups artists by A–Z Pinyin index, and supports **Pinyin initial search** (e.g. `zjl` for 周杰伦) plus natural numeric sorting.
+- **Smart Artist Splitting & Filename Inference**: Splits multi-artist tags (`A/B`, `A feat. B`, `A、B`, etc.) with a customizable exception list (preloaded with bands like `AC/DC`); infers artist and title from filenames (`Artist - Title`) when tags are missing; splits whole-album CUE sheets into individual tracks.
+- **Thoughtful Everyday Details**: Pin favorite artists to the sidebar/tab bar and sync them across devices; supports sidecar `.lrc`, embedded lyrics, bilingual lyrics, per-track offset, mini player, and desktop lyrics. Optional batch cover/lyric fetching is off by default; embedding into audio files preserves non-target tags, avoids implicit ID3 version upgrades, and preserves original file modification times.
 
-### 原生内置 MCP 接口（Windows）
-- Windows 开发版与正式发布包统一内置标准 MCP Server（`JeekMusic.exe --mcp`），无需额外插件即可接入支持 MCP 的 AI 客户端。
-- 直接复用客户端业务服务，支持自然语言搜歌、播放控制、队列与播放列表管理、智能标签与语言筛选/修正、音频输出切换及同步诊断，详见 [Windows MCP 使用文档](desktop/docs/mcp.md)。
+### Native Built-in MCP Server (Windows)
+- Both development and production Windows releases ship with the same standard MCP server (`JeekMusic.exe --mcp`) — connect any MCP-capable AI client out of the box.
+- Reuses the client's production services for natural-language library search, playback control, queue and playlist management, smart-tag/language filtering and edits, audio output switching, and sync diagnostics. See the [Windows MCP Guide](desktop/docs/mcp.md) (in Chinese).
 
-### 克制、轻量、零追踪
-- **明确不做**：无账号体系、无广告、无播放统计或行为追踪；不做均衡器、虚拟音效和花哨动态背景。
-- **默认纯离线**：在线歌词与封面默认关闭；自动更新检查可随时关闭。
-- **绿色免安装**：Windows 正式版使用 Avalonia + Native AOT 编译，解压即用，无需安装 .NET 运行时，支持绿色便携数据目录。
+### Restrained, Lightweight & Zero Tracking
+- **Explicitly Excluded**: No accounts, no ads, no listening statistics or telemetry, and no EQs, artificial sound effects, or flashy animated backgrounds.
+- **Offline by Default**: Online lyrics and cover fetching are disabled by default; update checks can be turned off at any time.
+- **Portable & No Runtime Setup**: Official Windows releases are compiled with Avalonia + Native AOT — unzip and run with no .NET installation required, supporting a self-contained portable data layout.
 
-## 界面预览
+## Screenshots
 
-Android 端：
+Android:
 
 <p>
-<img src="mobile/fastlane/metadata/android/zh-CN/images/phoneScreenshots/1.png" width="200">
-<img src="mobile/fastlane/metadata/android/zh-CN/images/phoneScreenshots/2.png" width="200">
-<img src="mobile/fastlane/metadata/android/zh-CN/images/phoneScreenshots/3.png" width="200">
-<img src="mobile/fastlane/metadata/android/zh-CN/images/phoneScreenshots/4.png" width="200">
+<img src="mobile/fastlane/metadata/android/en-US/images/phoneScreenshots/1.png" width="200">
+<img src="mobile/fastlane/metadata/android/en-US/images/phoneScreenshots/2.png" width="200">
+<img src="mobile/fastlane/metadata/android/en-US/images/phoneScreenshots/3.png" width="200">
+<img src="mobile/fastlane/metadata/android/en-US/images/phoneScreenshots/4.png" width="200">
 </p>
 
-## 目录结构
+## Repository Layout
 
-| 目录 | 内容 | 状态 |
+| Directory | Contents | Status |
 |---|---|---|
-| [`desktop/`](desktop/) | 桌面端（Windows，Avalonia + .NET / Native AOT），包含[桌面端说明](desktop/README.md)与 [MCP 文档](desktop/docs/mcp.md) | 持续发布，见 [Releases](https://github.com/tifish/JeekMusic/releases/tag/latest) |
-| [`mobile/`](mobile/) | 移动端（Android，Kotlin + Jetpack Compose）：独立的 Gradle 工程，包含[移动端说明](mobile/README.md)、文档（`mobile/docs/`）、开发脚本（`mobile/tools/`）和商店元数据（`mobile/fastlane/`） | 持续发布，见 [Releases](https://github.com/tifish/JeekMusic/releases/tag/latest) |
-| [`shared/`](shared/) | 双端共用的拼音数据、同步契约与跨平台测试用例 | 持续维护 |
+| [`desktop/`](desktop/) | Desktop client (Windows, Avalonia + .NET / Native AOT), including the [Desktop README](desktop/README.md) and [MCP Guide](desktop/docs/mcp.md) | Actively released — see [Releases](https://github.com/tifish/JeekMusic/releases/tag/latest) |
+| [`mobile/`](mobile/) | Mobile client (Android, Kotlin + Jetpack Compose): standalone Gradle project with its own [Mobile README](mobile/README.md), docs (`mobile/docs/`), dev tools (`mobile/tools/`), and store metadata (`mobile/fastlane/`) | Actively released — see [Releases](https://github.com/tifish/JeekMusic/releases/tag/latest) |
+| [`shared/`](shared/) | Shared Pinyin tables, sync contracts, and cross-platform test cases | Actively maintained |
 
-Windows 和 Android 各自通过 GitHub Actions 构建、测试和发布。
+Windows and Android are built, tested, and released independently via GitHub Actions.
 
-Windows 开发版本可双击根目录 `build-and-run.cmd` 编译并启动 `bin/JeekMusic.exe`。目录布局与数据迁移见[桌面端开发说明](desktop/README.md#开发与验证)。
+For Windows development builds, double-click `build-and-run.cmd` in the repository root to build and launch `bin/JeekMusic.exe`. See [Desktop Development & Verification](desktop/README.md#开发与验证) for directory layout and data migration details.
 
-## 许可证
+## License
 
 [MIT](LICENSE)

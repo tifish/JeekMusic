@@ -131,8 +131,9 @@ internal class LanProtocol(
 
     private fun callOnce(op: String, args: JSONObject): JSONObject {
         try {
+            val unauthenticatedOp = op in UNAUTHENTICATED_OPS
             pause(requestDelay())
-            if (op != "pair" && !authenticated) {
+            if (!unauthenticatedOp && !authenticated) {
                 if (connection.optString("token").isEmpty()) ensureMeshToken()
                 if (input == null) connect()
                 val auth = JSONObject().put("op", "auth").put("protocol", 4).put("deviceId", connection.getString("deviceId")).put("token", connection.getString("token"))
@@ -154,12 +155,12 @@ internal class LanProtocol(
                 connect()
             }
             args.put("op", op).put("deviceId", connection.getString("deviceId"))
-            if (op != "pair") args.put("token", connection.getString("token"))
+            if (!unauthenticatedOp) args.put("token", connection.getString("token"))
             if (op == "read" || op == "app_apk_read") pause(10)
             val bytes = args.toString().toByteArray(Charsets.UTF_8)
             require(bytes.size <= requestLimit(op)) { "User data exceeds operation budget; split the selection or upgrade both clients" }
             requestCount++
-            if (op != "pair") {
+            if (!unauthenticatedOp) {
                 send(JSONObject().put("op", "request").put("kind", op).put("length", bytes.size), 4096)
                 require(receive(4096).optBoolean("ready")) { "PC did not accept request" }
             }
@@ -525,7 +526,9 @@ internal class LanProtocol(
                 throw LanRemoteException("upgrade_required", "Upgrade the PC to enable all paired-device sync capabilities; no individual permission selection is needed.")
         }
 
-        internal fun requestLimit(op: String): Int = when(op) { "pair", "auth", "mesh_challenge", "mesh_auth" -> 4096; "state" -> 32_000_000; "preference_delta", "mesh_push" -> 4_000_000; "mesh_gossip", "file_chunk" -> 512*1024; else -> 64 * 1024 }
+        private val UNAUTHENTICATED_OPS = setOf("pair", "lan_pair_request", "lan_pair_status", "lan_pair_cancel")
+
+        internal fun requestLimit(op: String): Int = when(op) { "pair", "auth", "mesh_challenge", "mesh_auth", "lan_pair_request", "lan_pair_status", "lan_pair_cancel" -> 4096; "state" -> 32_000_000; "preference_delta", "mesh_push" -> 4_000_000; "mesh_gossip", "file_chunk" -> 512*1024; else -> 64 * 1024 }
 
         fun sha(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
         fun relative(path: String, root: Boolean = false): String {

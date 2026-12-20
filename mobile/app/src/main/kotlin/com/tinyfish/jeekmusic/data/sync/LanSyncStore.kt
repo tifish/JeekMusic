@@ -2,6 +2,8 @@ package com.tinyfish.jeekmusic.data.sync
 
 import android.content.Context
 import android.util.AtomicFile
+import com.jeektools.sync.DiscoveredLanServer
+import com.jeektools.sync.LanServerIdentity
 import com.jeektools.sync.MeshTrust
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -440,6 +442,39 @@ class LanSyncStore @Inject constructor(@param:ApplicationContext context: Contex
         }
         return found.toList()
     }
+    fun ignoredLanServers(): List<LanServerIdentity> {
+        val arr = read().optJSONArray("ignoredLanServers") ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val sid = obj.optString("serverId").trim()
+                val fp = obj.optString("fingerprint").trim()
+                if (sid.isNotEmpty() || fp.isNotEmpty()) add(LanServerIdentity(sid, fp))
+            }
+        }
+    }
+
+    fun ignoreLanServer(server: DiscoveredLanServer) = update(false) { state ->
+        val existing = state.optJSONArray("ignoredLanServers") ?: JSONArray()
+        val kept = JSONArray()
+        for (i in 0 until existing.length()) {
+            val obj = existing.optJSONObject(i) ?: continue
+            val identity = LanServerIdentity(obj.optString("serverId"), obj.optString("fingerprint"))
+            if (!identity.matches(server.serverId, server.fingerprint)) kept.put(obj)
+        }
+        kept.put(
+            JSONObject()
+                .put("serverId", server.serverId)
+                .put("fingerprint", server.fingerprint.lowercase())
+                .put("name", server.name),
+        )
+        state.put("ignoredLanServers", kept)
+    }
+
+    fun clearIgnoredLanServers() = update(false) { state ->
+        state.remove("ignoredLanServers")
+    }
+
     fun saveMapping(mapping: JSONObject) = update { state ->
         if (!mapping.has("peerId") && state.optString("primaryPeerId").isNotEmpty()) mapping.put("peerId", state.getString("primaryPeerId"))
         val list = state.optJSONArray("mappings") ?: JSONArray()

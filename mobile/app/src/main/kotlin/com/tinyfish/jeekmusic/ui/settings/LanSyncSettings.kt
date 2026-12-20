@@ -68,6 +68,9 @@ fun LanSyncSettings(lan: LanSyncService) {
     val revision by lan.revision.collectAsStateWithLifecycle()
     val storeRevision by lan.store.revision.collectAsStateWithLifecycle()
     val liveRoutes by lan.liveRoutes.collectAsStateWithLifecycle()
+    val lanScanning by lan.lanPairing.isScanning.collectAsStateWithLifecycle()
+    val lanScanEmpty by lan.lanPairing.lastScanEmpty.collectAsStateWithLifecycle()
+    val ignoredCount = remember(revision, storeRevision) { lan.store.ignoredLanServers().size }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val resources = LocalResources.current
@@ -235,6 +238,23 @@ fun LanSyncSettings(lan: LanSyncService) {
                         finally { busy = false }
                     }
                 },
+            )
+        }
+        SettingItem(
+            stringResource(R.string.lan_discover_scan),
+            summary = if (lanScanning) stringResource(R.string.lan_discover_scanning)
+            else if (lanScanEmpty) stringResource(R.string.lan_discover_none_found)
+            else stringResource(R.string.lan_discover_scan_summary),
+            enabled = !busy && !status.running && !lanScanning,
+            modifier = Modifier.testTag("lan_discover_scan"),
+            onClick = { lan.lanPairing.scanManually() },
+        )
+        if (ignoredCount > 0) {
+            SettingItem(
+                stringResource(R.string.lan_discover_reset_ignored),
+                summary = stringResource(R.string.lan_discover_reset_ignored_summary, ignoredCount),
+                enabled = !busy && !status.running,
+                onClick = { lan.lanPairing.clearIgnoredServers() },
             )
         }
         SettingItem(stringResource(R.string.lan_scan), enabled = !busy && !status.running, modifier = Modifier.testTag("lan_scan"), onClick = {

@@ -9,6 +9,8 @@ import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import android.system.Os
 import android.util.Base64
+import com.jeektools.sync.DiscoveredLanServer
+import com.jeektools.sync.LanServerIdentity
 import com.jeektools.sync.MeshTrust
 import com.tinyfish.jeekmusic.R
 import com.tinyfish.jeekmusic.data.db.JeekDatabase
@@ -492,6 +494,128 @@ class LanSyncService @Inject constructor(
         }
     }
 
+    val lanPairing: LanPairingCoordinator by lazy {
+        LanPairingCoordinator(
+            scope = scope,
+            isLanNetworkAvailable = {
+                networkPolicy.state.value.wifiConnected && SyncNetworkPolicy.hasLocalNetworkPermission(context)
+            },
+            knownServers = {
+                buildList {
+                    for (peer in store.peers()) {
+                        add(LanServerIdentity(peer.optString("remoteDeviceId"), peer.optString("pin")))
+                    }
+                    val dir = store.read().optJSONObject("mesh")?.optJSONObject("directory")
+                    if (dir != null) {
+                        for (key in dir.keys()) {
+                            val entry = dir.optJSONObject(key) ?: continue
+                            add(LanServerIdentity(key, entry.optString("pin")))
+                        }
+                    }
+                }
+            },
+            ignoredServers = { store.ignoredLanServers() },
+            onIgnoreServer = { store.ignoreLanServer(it) },
+            onClearIgnoredServers = { store.clearIgnoredLanServers() },
+            discover = { timeoutMs, port, target ->
+                withContext(Dispatchers.IO) {
+                    LanDiscovery.discoverLanServers(
+                        timeoutMs = timeoutMs,
+                        discoveryPort = port,
+                        targetAddress = target,
+                        defaultName = context.getString(R.string.lan_discover_default_pc_name),
+                    )
+                }
+            },
+            startSession = { server -> startLanPairSession(server) },
+            pollStatus = { session -> pollLanPairSession(session) },
+            cancelSession = { session -> cancelLanPairSession(session) },
+            onApproved = { server, pairing -> completeLanConfirmationPairing(server, pairing) },
+        )
+    }
+
+    fun onForeground() {
+        lanPairing.onForeground()
+    }
+
+    private fun buildDiscoveredConnection(server: DiscoveredLanServer, deviceId: String): JSONObject {
+        val endpoints = server.hosts.mapNotNull { LanDiscovery.parseEndpoint(it) }
+        val primary = endpoints.firstOrNull() ?: throw java.io.IOException("Missing LAN endpoint")
+        return JSONObject()
+            .put("host", primary.host)
+            .put("port", primary.port)
+            .put("pin", server.fingerprint.lowercase())
+            .put("deviceId", deviceId)
+            .put("lanEndpoints", LanProtocol.encodeEndpoints(endpoints))
+    }
+
+    private suspend fun startLanPairSession(server: DiscoveredLanServer): ActiveLanPairSession = withContext(Dispatchers.IO) {
+        val id = sync.lanDeviceId()
+        val conn = buildDiscoveredConnection(server, id)
+        val response = LanProtocol(conn, networkPolicy).use { client ->
+            client.call(
+                "lan_pair_request",
+                JSONObject()
+                    .put("name", Build.MODEL)
+                    .put("platform", "android")
+                    .put("role", "phone"),
+            )
+        }
+        ActiveLanPairSession(
+            server = server,
+            sessionId = response.getString("sessionId"),
+            pollSecret = response.getString("pollSecret"),
+            code = response.getString("code"),
+            expiresAtMs = response.optLong("expiresAt", System.currentTimeMillis() + 60_000L),
+        )
+    }
+
+    private suspend fun pollLanPairSession(session: ActiveLanPairSession): LanPairStatusPoll? = withContext(Dispatchers.IO) {
+        val id = sync.lanDeviceId()
+        val conn = buildDiscoveredConnection(session.server, id)
+        try {
+            val response = LanProtocol(conn, networkPolicy).use { client ->
+                client.call(
+                    "lan_pair_status",
+                    JSONObject()
+                        .put("sessionId", session.sessionId)
+                        .put("pollSecret", session.pollSecret),
+                )
+            }
+            LanPairStatusPoll(
+                status = response.optString("status"),
+                reason = response.optString("reason").takeIf { it.isNotEmpty() },
+                expiresAtMs = response.optLong("expiresAt", session.expiresAtMs),
+                pairing = response.optJSONObject("pairing"),
+            )
+        } catch (e: LanRemoteException) {
+            if (e.code == "not_found") null else throw e
+        }
+    }
+
+    private suspend fun cancelLanPairSession(session: ActiveLanPairSession) = withContext(Dispatchers.IO) {
+        val id = sync.lanDeviceId()
+        val conn = buildDiscoveredConnection(session.server, id)
+        LanProtocol(conn, networkPolicy).use { client ->
+            client.call(
+                "lan_pair_cancel",
+                JSONObject()
+                    .put("sessionId", session.sessionId)
+                    .put("pollSecret", session.pollSecret),
+            )
+        }
+    }
+
+    private suspend fun completeLanConfirmationPairing(server: DiscoveredLanServer, response: JSONObject) = withContext(Dispatchers.IO) {
+        gate.withLock {
+            require(job?.isActive != true) { "Cancel sync first" }
+            val id = sync.lanDeviceId()
+            val connection = buildDiscoveredConnection(server, id)
+            val endpointLabel = server.hosts.firstOrNull() ?: "${connection.optString("host")}:${connection.optInt("port")}"
+            acceptPairingResponseLocked(connection, response, id, endpointLabel)
+        }
+    }
+
     suspend fun pair(invitation: String) = withContext(Dispatchers.IO) {
         gate.withLock {
             require(job?.isActive != true) { "Cancel sync first" }
@@ -504,37 +628,41 @@ class LanSyncService @Inject constructor(
             } finally {
                 if (transport === client) transport = null
             }
-            require(response.optInt("protocol") == 4) { "Upgrade the PC for LAN protocol 4" }
-            val remoteName = response.optString("name", uri.host)
-            connection.put("token", response.getString("token"))
-                .put("name", remoteName)
-                .put("platform", "windows")
-                .put("source", "paired")
-                .put("authorized", true)
-                .put("syncEnabled", true)
-            response.optString("deviceId").takeIf { it.isNotEmpty() }?.let { connection.put("remoteDeviceId", it) }
-            val lanEndpoints = LanProtocol.readLanEndpoints(response)
-            if (lanEndpoints.isNotEmpty()) connection.put("lanEndpoints", LanProtocol.encodeEndpoints(lanEndpoints))
-            LanProtocol.readEndpoint(response.optJSONObject("externalEndpoint"))?.let { ext ->
-                connection.put("externalEndpoint", JSONObject().put("host", ext.host).put("port", ext.port))
-            }
-            val peerId = store.addPeer(connection)
-            val meshId = response.optString("meshId")
-            val meshKey = response.optString("meshKey")
-            if (MeshTrust.isValidHex32(meshId) && MeshTrust.isValidHex64(meshKey)) {
-                store.adoptMeshKey(meshId, meshKey)
-            }
-            store.mergeMeshDirectory(
-                response.optJSONObject("meshDirectory"),
-                response.optJSONObject("meshRevoked"),
-                id,
-                remoteName,
-            )
-            report()
-            automation.configure()
-            _status.value = LanStatus(text = context.getString(R.string.lan_paired_identity, remoteName, uri.endpoint))
-            scope.launch(Dispatchers.IO) { runCatching { synchronizeMesh(peerId) } }
+            acceptPairingResponseLocked(connection, response, id, uri.endpoint)
         }
+    }
+
+    private fun acceptPairingResponseLocked(connection: JSONObject, response: JSONObject, localDeviceId: String, endpointLabel: String) {
+        require(response.optInt("protocol") == 4) { "Upgrade the PC for LAN protocol 4" }
+        val remoteName = response.optString("name", connection.optString("host"))
+        connection.put("token", response.getString("token"))
+            .put("name", remoteName)
+            .put("platform", "windows")
+            .put("source", "paired")
+            .put("authorized", true)
+            .put("syncEnabled", true)
+        response.optString("deviceId").takeIf { it.isNotEmpty() }?.let { connection.put("remoteDeviceId", it) }
+        val lanEndpoints = LanProtocol.readLanEndpoints(response)
+        if (lanEndpoints.isNotEmpty()) connection.put("lanEndpoints", LanProtocol.encodeEndpoints(lanEndpoints))
+        LanProtocol.readEndpoint(response.optJSONObject("externalEndpoint"))?.let { ext ->
+            connection.put("externalEndpoint", JSONObject().put("host", ext.host).put("port", ext.port))
+        }
+        val peerId = store.addPeer(connection)
+        val meshId = response.optString("meshId")
+        val meshKey = response.optString("meshKey")
+        if (MeshTrust.isValidHex32(meshId) && MeshTrust.isValidHex64(meshKey)) {
+            store.adoptMeshKey(meshId, meshKey)
+        }
+        store.mergeMeshDirectory(
+            response.optJSONObject("meshDirectory"),
+            response.optJSONObject("meshRevoked"),
+            localDeviceId,
+            remoteName,
+        )
+        report()
+        automation.configure()
+        _status.value = LanStatus(text = context.getString(R.string.lan_paired_identity, remoteName, endpointLabel))
+        scope.launch(Dispatchers.IO) { runCatching { synchronizeMesh(peerId) } }
     }
     suspend fun synchronizeMesh(peerId: String = "") = withContext(Dispatchers.IO) {
         gate.withLock { exchangeUserData(false, targetPeerId = peerId); report() }

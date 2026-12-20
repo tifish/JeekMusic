@@ -22,6 +22,7 @@ public sealed partial class Shell
     readonly UiState _ui = UiState.Load();
     MainWindow _main = null!;
     TrayIcon? _tray;
+    LanPairingRequestWindow? _lanPairingWindow;
     bool _restored;
     bool _libraryReady;
     bool _exiting;
@@ -60,6 +61,7 @@ public sealed partial class Shell
         _main.TrayHint += () => _main.ViewModel.ShowToast(L.T("Jeek Music 仍在后台播放，可以从任务栏右下角的托盘图标退出"));
         _app.Instance?.Received += args => Dispatcher.UIThread.Post(() => OnInstanceArgs(args));
         _app.Instance?.Listen();
+        _app.LanSync.LanPairing.SessionRequested += session => Dispatcher.UIThread.Post(() => ShowLanPairingRequest(session));
 
         var startHidden = _app.Args.Contains("--tray");
         // 自动测试时不打扰正在用电脑的人：不激活、不进任务栏、放到所有窗口后面（tech-spike.md"用法"一节）
@@ -75,6 +77,30 @@ public sealed partial class Shell
         }
         if (!startHidden) _main.Show();
         else Dispatcher.UIThread.Post(OnFirstShown, DispatcherPriority.Background);
+    }
+
+    void ShowLanPairingRequest(JeekTools.Sync.LanPairingSessionSnapshot session)
+    {
+        if (_exiting) return;
+        if (_lanPairingWindow is { } existing)
+        {
+            _lanPairingWindow = null;
+            existing.Close();
+        }
+        var window = new LanPairingRequestWindow(_app.LanSync, session);
+        if (_app.Args.Contains("--background"))
+            window.ShowActivated = false;
+        _lanPairingWindow = window;
+        window.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_lanPairingWindow, window))
+                _lanPairingWindow = null;
+        };
+        window.Show();
+        if (window.WindowState == WindowState.Minimized)
+            window.WindowState = WindowState.Normal;
+        if (!_app.Args.Contains("--background"))
+            window.Activate();
     }
 
     void ApplyTheme()

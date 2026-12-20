@@ -24,7 +24,7 @@ public sealed partial class LanSyncService
         var beacon = new LanDiscoveryBeacon(
             service: "jeekmusic",
             certificateFingerprint: Fingerprint,
-            getAdvertisement: () => (Environment.MachineName, Port, CollectLanHostPorts()));
+            getAdvertisement: () => (_app.GroupSync.LocalDeviceId, Environment.MachineName, Port, CollectLanHostPorts()));
         beacon.Start();
         _lanDiscovery = beacon;
     }
@@ -42,10 +42,16 @@ public sealed partial class LanSyncService
         try
         {
             return NetworkInterface.GetAllNetworkInterfaces()
-                .Where(n => n.OperationalStatus == OperationalStatus.Up)
+                .Where(n => n.OperationalStatus == OperationalStatus.Up
+                    && n.NetworkInterfaceType != NetworkInterfaceType.Loopback
+                    && n.NetworkInterfaceType != NetworkInterfaceType.Tunnel
+                    && !IsVirtualAdapter(n))
                 .OrderByDescending(n => n.GetIPProperties().GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any)))
                 .SelectMany(n => n.GetIPProperties().UnicastAddresses)
-                .Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a.Address))
+                .Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork
+                    && !IPAddress.IsLoopback(a.Address)
+                    && LanNetworkGuard.IsLocalAddress(a.Address))
+                .OrderBy(a => a.Address.GetAddressBytes()[3] == 1 ? 1 : 0)
                 .Select(a => $"{a.Address}:{port}")
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToArray();
@@ -54,6 +60,16 @@ public sealed partial class LanSyncService
         {
             return [];
         }
+    }
+
+    static bool IsVirtualAdapter(NetworkInterface nic)
+    {
+        var text = (nic.Name + " " + nic.Description).ToLowerInvariant();
+        return text.Contains("wintun") || text.Contains("sing-box") || text.Contains("clash")
+            || text.Contains("mihomo") || text.Contains("wireguard") || text.Contains("tailscale")
+            || text.Contains("easytier") || text.Contains("zerotier") || text.Contains("tap-")
+            || text.Contains("vethernet") || text.Contains("hyper-v") || text.Contains("vmware")
+            || text.Contains("virtualbox") || text.Contains("docker") || text.Contains("wsl");
     }
 
     /// <summary>

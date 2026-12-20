@@ -843,6 +843,17 @@ public sealed partial class LanSyncService : IDisposable
                 var first = await ReadFrame(ssl, deadline.Token, LanLimits.AuthFrame, authentication: true);
                 var firstOp = first["op"]?.GetValue<string>();
                 currentOp = firstOp;
+                if (firstOp is "lan_pair_request" or "lan_pair_status" or "lan_pair_cancel")
+                {
+                    if (isProxied || !LanNetworkGuard.IsLocalAddress(clientIp))
+                        throw new UnauthorizedAccessException();
+                    stage = "dispatch";
+                    var reply = await DispatchLanPairAsync(first, clientIp, deadline.Token);
+                    stage = "write_response";
+                    deadline.CancelAfter(TimeSpan.FromSeconds(15));
+                    await WriteFrame(ssl, reply, deadline.Token);
+                    return;
+                }
                 if (firstOp is "pair" or "mesh_challenge" or "mesh_auth")
                 {
                     stage = "dispatch";

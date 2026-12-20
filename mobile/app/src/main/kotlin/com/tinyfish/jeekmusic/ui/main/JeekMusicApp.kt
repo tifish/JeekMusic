@@ -183,6 +183,7 @@ fun JeekMusicApp(viewModel: MainViewModel) {
             ) {
                 Spacer(Modifier.fillMaxSize().musicBackground(MusicBackground.Library))
                 UpdatePrompt()
+                com.tinyfish.jeekmusic.ui.settings.LanPairingDialogs(viewModel.lan)
                 TrackMenuHost {
                     val back: () -> Unit = viewModel::backTop
                     NavDisplay(

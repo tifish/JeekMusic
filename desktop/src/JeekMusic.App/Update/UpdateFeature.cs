@@ -182,39 +182,52 @@ public sealed class UpdateFeature : IFeature
 
     Control AboutSection(SettingsWindow.SettingsContext c, Shell shell)
     {
-        var panel = new StackPanel { Spacing = 6 };
-        var status = new TextBlock { Opacity = 0.65, VerticalAlignment = VerticalAlignment.Center };
+        var status = new TextBlock { Opacity = 0.68, FontSize = 12, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
         var companionNote = SettingsWindow.Note(FormatCompanionPackageNote(_service!.CompanionApk.Current()));
-        panel.Children.Add(new TextBlock { Text = L.F($"Jeek Music 桌面端 {UpdateService.CurrentVersionName}"), FontSize = 16, FontWeight = FontWeight.SemiBold });
-        panel.Children.Add(SettingsWindow.Row(
-            SettingsWindow.Action(L.T("检查更新"), () => _ = Check(
-                shell,
-                manual: true,
-                s => status.Text = s,
-                () => companionNote.Text = FormatCompanionPackageNote(_service!.CompanionApk.Current()))),
-            status));
-        panel.Children.Add(SettingsWindow.Toggle(L.T("每天自动检查一次新版本"), c.S.AutoUpdateCheck, v => { c.S.AutoUpdateCheck = v; c.Save("update"); }));
-        panel.Children.Add(SettingsWindow.Note(L.T("检查更新只请求版本信息（GitHub / CNB 镜像），不发送任何其他数据。除此之外，默认不联网（在线歌词、封面要自己开启）。")));
-        panel.Children.Add(SettingsWindow.SubHeading(L.T("源代码与下载")));
-        panel.Children.Add(companionNote);
-        panel.Children.Add(SettingsWindow.Row(
-            SettingsWindow.Action(L.T("下载手机端"), () => MobileDownloadWindow.ShowFor(c.Window, _app!)),
-            SettingsWindow.Action("GitHub", () => Open("https://github.com/tifish/JeekMusic")),
-            SettingsWindow.Action(L.T("国内下载镜像 (CNB)"), () => Open(UpdateService.MirrorReleasesPage))));
-        panel.Children.Add(SettingsWindow.SubHeading(L.T("开源许可")));
-        panel.Children.Add(SettingsWindow.Note("Jeek Music：MIT\n" +
-            L.T("libmpv、FFmpeg：LGPL 2.1+（开发版附带的现成 libmpv 是 GPL）\n") +
-            "Avalonia、SkiaSharp、HarfBuzzSharp、CommunityToolkit.Mvvm：MIT\n" +
-            L.T("ATL .NET（标签读取）：MIT\n") +
-            L.T("Microsoft.Data.Sqlite、SQLitePCLRaw：MIT / Apache 2.0；SQLite：公有领域\n") +
-            L.T("ONNX Runtime：MIT；CLAP2 模型：Apache 2.0\n") +
-            L.T("拼音、繁简对照表：由 ICU 数据生成（Unicode License）")));
-        panel.Children.Add(SettingsWindow.Note("Ude.NetStandard: MPL 1.1"));
-        panel.Children.Add(SettingsWindow.Action(L.T("查看完整许可证"), () => Open(System.IO.Path.Combine(JeekMusic.Infrastructure.AppPaths.AppDir, "licenses"))));
-        panel.Children.Add(SettingsWindow.SubHeading(L.T("数据")));
-        panel.Children.Add(SettingsWindow.Row(SettingsWindow.Action(L.T("打开数据目录"), () => Open(AppPaths.DataDir)),
-            SettingsWindow.Action(L.T("打开日志目录"), () => Open(AppPaths.LogsDir))));
-        return panel;
+
+        var versionCard = SettingsWindow.Card(
+            L.F($"Jeek Music 桌面端 {UpdateService.CurrentVersionName}"),
+            L.T("检查更新只请求版本信息（GitHub / CNB 镜像），不发送任何其他数据。除此之外，默认不联网（在线歌词、封面要自己开启）。"),
+            SettingsWindow.ActionRow(
+                SettingsWindow.PrimaryAction(L.T("检查更新"), () => _ = Check(
+                    shell,
+                    manual: true,
+                    s => status.Text = s,
+                    () => companionNote.Text = FormatCompanionPackageNote(_service!.CompanionApk.Current()))),
+                status),
+            SettingsWindow.Toggle(L.T("每天自动检查一次新版本"), c.S.AutoUpdateCheck, v => { c.S.AutoUpdateCheck = v; c.Save("update"); }));
+
+        var downloadCard = SettingsWindow.Card(
+            L.T("源代码与下载"),
+            null,
+            SettingsWindow.SubCard(companionNote),
+            SettingsWindow.ActionRow(
+                SettingsWindow.PrimaryAction(L.T("下载手机端"), () => MobileDownloadWindow.ShowFor(c.Window, _app!)),
+                SettingsWindow.Action("GitHub", () => Open("https://github.com/tifish/JeekMusic")),
+                SettingsWindow.Action(L.T("国内下载镜像 (CNB)"), () => Open(UpdateService.MirrorReleasesPage))));
+
+        var dataCard = SettingsWindow.Card(
+            L.T("数据"),
+            null,
+            SettingsWindow.ActionRow(
+                SettingsWindow.Action(L.T("打开数据目录"), () => Open(AppPaths.DataDir)),
+                SettingsWindow.Action(L.T("打开日志目录"), () => Open(AppPaths.LogsDir))));
+
+        var licenseCard = SettingsWindow.Card(
+            L.T("开源许可"),
+            null,
+            SettingsWindow.SubCard(
+                SettingsWindow.Note("Jeek Music：MIT\n" +
+                    L.T("libmpv、FFmpeg：LGPL 2.1+（开发版附带的现成 libmpv 是 GPL）\n") +
+                    "Avalonia、SkiaSharp、HarfBuzzSharp、CommunityToolkit.Mvvm：MIT\n" +
+                    L.T("ATL .NET（标签读取）：MIT\n") +
+                    L.T("Microsoft.Data.Sqlite、SQLitePCLRaw：MIT / Apache 2.0；SQLite：公有领域\n") +
+                    L.T("ONNX Runtime：MIT；CLAP2 模型：Apache 2.0\n") +
+                    L.T("拼音、繁简对照表：由 ICU 数据生成（Unicode License）") +
+                    "\nUde.NetStandard: MPL 1.1")),
+            SettingsWindow.ActionRow(SettingsWindow.Action(L.T("查看完整许可证"), () => Open(System.IO.Path.Combine(JeekMusic.Infrastructure.AppPaths.AppDir, "licenses")))));
+
+        return SettingsWindow.Page(versionCard, downloadCard, dataCard, licenseCard);
     }
 
     static void Open(string target) =>

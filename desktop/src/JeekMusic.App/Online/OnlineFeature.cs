@@ -456,71 +456,114 @@ public sealed partial class OnlineFeature : IFeature
 
     Control BuildSettings(SettingsContext c)
     {
-        var p = new StackPanel { Spacing = 8 };
-        p.Children.Add(Note(L.T("在线获取默认关闭。开启后会把歌名、艺术家和专辑发送给所选来源。")));
-        p.Children.Add(Toggle(L.T("启用在线歌词"), c.S.OnlineLyrics, v => { c.S.OnlineLyrics = v; c.Save("online"); }));
-        p.Children.Add(Labeled(L.T("歌词获取"), Choice([(FetchMode.Manual, L.T("手动")), (FetchMode.Auto, L.T("播放时自动获取")), (FetchMode.Unmetered, L.T("仅不计流量网络自动获取"))], c.S.LyricsFetchMode, v => { c.S.LyricsFetchMode = v; c.Save("online"); })));
-        p.Children.Add(Labeled(L.T("歌词保存"), Choice([(LyricsSaveLocation.Sidecar, L.T("同名 .lrc")), (LyricsSaveLocation.HiddenFolder, L.T("音乐文件夹的隐藏目录")), (LyricsSaveLocation.Embed, L.T("写入音乐文件")), (LyricsSaveLocation.AppCache, L.T("应用内缓存"))], c.S.LyricsSaveLocation, v => { c.S.LyricsSaveLocation = v; c.S.LyricsEmbedded = false; c.Save("online"); })));
-        p.Children.Add(Toggle(L.T("启用在线封面"), c.S.OnlineCovers, v => { c.S.OnlineCovers = v; c.Save("online"); }));
-        p.Children.Add(Labeled(L.T("封面获取"), Choice([(FetchMode.Manual, L.T("手动")), (FetchMode.Auto, L.T("播放时自动获取")), (FetchMode.Unmetered, L.T("仅不计流量网络自动获取"))], c.S.CoverFetchMode, v => { c.S.CoverFetchMode = v; c.Save("online"); })));
-        p.Children.Add(Labeled(L.T("封面保存"), Choice([(CoverSaveMode.HiddenFolder, L.T("音乐文件夹的隐藏目录")), (CoverSaveMode.Sidecar, L.T("同名图片")), (CoverSaveMode.Embed, L.T("写入音乐文件"))], c.S.CoverSaveMode, v => { c.S.CoverSaveMode = v; c.S.CoversEmbedded = false; c.Save("online"); })));
-        p.Children.Add(SubHeading(L.T("在线来源")));
+        var lyricsFetchRow = FieldRow(L.T("歌词获取"), Choice([(FetchMode.Manual, L.T("手动")), (FetchMode.Auto, L.T("播放时自动获取")), (FetchMode.Unmetered, L.T("仅不计流量网络自动获取"))], c.S.LyricsFetchMode, v => { c.S.LyricsFetchMode = v; c.Save("online"); }));
+        var lyricsSaveRow = FieldRow(L.T("歌词保存"), Choice([(LyricsSaveLocation.Sidecar, L.T("同名 .lrc")), (LyricsSaveLocation.HiddenFolder, L.T("音乐文件夹的隐藏目录")), (LyricsSaveLocation.Embed, L.T("写入音乐文件")), (LyricsSaveLocation.AppCache, L.T("应用内缓存"))], c.S.LyricsSaveLocation, v => { c.S.LyricsSaveLocation = v; c.S.LyricsEmbedded = false; c.Save("online"); }));
+        void UpdateLyricsEnabled(bool on) { lyricsFetchRow.IsEnabled = on; lyricsSaveRow.IsEnabled = on; }
+        UpdateLyricsEnabled(c.S.OnlineLyrics);
+        var lyricsCard = Card(
+            L.T("在线歌词"),
+            null,
+            Toggle(L.T("启用在线歌词"), c.S.OnlineLyrics, v => { c.S.OnlineLyrics = v; UpdateLyricsEnabled(v); c.Save("online"); }),
+            lyricsFetchRow,
+            lyricsSaveRow);
+
+        var coverFetchRow = FieldRow(L.T("封面获取"), Choice([(FetchMode.Manual, L.T("手动")), (FetchMode.Auto, L.T("播放时自动获取")), (FetchMode.Unmetered, L.T("仅不计流量网络自动获取"))], c.S.CoverFetchMode, v => { c.S.CoverFetchMode = v; c.Save("online"); }));
+        var coverSaveRow = FieldRow(L.T("封面保存"), Choice([(CoverSaveMode.HiddenFolder, L.T("音乐文件夹的隐藏目录")), (CoverSaveMode.Sidecar, L.T("同名图片")), (CoverSaveMode.Embed, L.T("写入音乐文件"))], c.S.CoverSaveMode, v => { c.S.CoverSaveMode = v; c.S.CoversEmbedded = false; c.Save("online"); }));
+        void UpdateCoverEnabled(bool on) { coverFetchRow.IsEnabled = on; coverSaveRow.IsEnabled = on; }
+        UpdateCoverEnabled(c.S.OnlineCovers);
+        var coverCard = Card(
+            L.T("在线封面"),
+            null,
+            Toggle(L.T("启用在线封面"), c.S.OnlineCovers, v => { c.S.OnlineCovers = v; UpdateCoverEnabled(v); c.Save("online"); }),
+            coverFetchRow,
+            coverSaveRow);
+
+        var sourceList = new StackPanel { Spacing = 8 };
         foreach (var source in Enum.GetValues<Settings.OnlineSource>())
         {
             var core = Sources.ToCore(source);
-            p.Children.Add(Note(Sources.Name(core) + " — " + Sources.Note(core)));
             void Change(List<Settings.OnlineSource> list, bool on) { if (!on && list.Count == 1) { c.Window.Build(); return; } list.Remove(source); if (on) list.Add(source); c.Save("online"); }
+            var toggles = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14, VerticalAlignment = VerticalAlignment.Center };
             if (source is not Settings.OnlineSource.ITunes and not Settings.OnlineSource.MusicBrainz)
-                p.Children.Add(Toggle(L.T("歌词"), c.S.LyricsSources.Contains(source), v => Change(c.S.LyricsSources, v)));
+                toggles.Children.Add(Toggle(L.T("歌词"), c.S.LyricsSources.Contains(source), v => Change(c.S.LyricsSources, v)));
             if (source != Settings.OnlineSource.LrcLib)
-                p.Children.Add(Toggle(L.T("封面"), c.S.CoverSources.Contains(source), v => Change(c.S.CoverSources, v)));
+                toggles.Children.Add(Toggle(L.T("封面"), c.S.CoverSources.Contains(source), v => Change(c.S.CoverSources, v)));
+            var info = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+            info.Children.Add(new TextBlock { Text = Sources.Name(core), FontWeight = FontWeight.Medium });
+            info.Children.Add(new TextBlock { Text = Sources.Note(core), Classes = { "settings-card-desc" } });
+            toggles.Margin = new Thickness(16, 0, 0, 0);
+            sourceList.Children.Add(SubCard(new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+                Children = { info, Col(toggles, 1) },
+            }));
         }
-        p.Children.Add(SettingsWindow.Action(L.T("检测来源连接"), async () =>
-        {
-            var result = await _check.CheckAsync(c.S.CoverSources.Concat(c.S.LyricsSources).Select(Sources.ToCore).Distinct());
-            await Dialogs.Info(c.Window, L.T("来源连接"), string.Join('\n', result.Select(r => Sources.Name(r.Source) + (r.ImageHost ? L.T(" 图片服务器") : "") + ": " + (r.Millis is { } ms ? $"{ms} ms" : L.T("连接失败")))));
-        }));
-        p.Children.Add(Row(SettingsWindow.Action(L.T("获取曲库缺失歌词"), () => _ = Batch(c.Window, c.App.Library.Snapshot.Tracks, DownloadKind.Lyrics, "library", L.T("曲库"))),
-            SettingsWindow.Action(L.T("获取曲库缺失封面"), () => _ = Batch(c.Window, c.App.Library.Snapshot.Tracks, DownloadKind.Covers, "library", L.T("曲库")))));
+        var sourcesCard = Card(
+            L.T("在线来源"),
+            null,
+            sourceList,
+            ActionRow(SettingsWindow.Action(L.T("检测来源连接"), async () =>
+            {
+                var result = await _check.CheckAsync(c.S.CoverSources.Concat(c.S.LyricsSources).Select(Sources.ToCore).Distinct());
+                await Dialogs.Info(c.Window, L.T("来源连接"), string.Join('\n', result.Select(r => Sources.Name(r.Source) + (r.ImageHost ? L.T(" 图片服务器") : "") + ": " + (r.Millis is { } ms ? $"{ms} ms" : L.T("连接失败")))));
+            })));
+
         var background = Note(BackgroundStatus);
-        p.Children.Add(background);
         void UpdateBackground() => background.Text = BackgroundStatus;
         BackgroundChanged += UpdateBackground;
         background.DetachedFromVisualTree += (_, _) => BackgroundChanged -= UpdateBackground;
-        p.Children.Add(SettingsWindow.Action(L.T("停止后台获取"), PauseBackground));
-        p.Children.Add(SettingsWindow.Action(L.T("清除歌词缓存"), async () =>
-        {
-            if (!await Dialogs.Confirm(c.Window, L.T("清除歌词缓存"), L.T("清除应用内的歌词缓存和未找到记录？音乐文件夹中的歌词文件将保留。"))) return;
-            PauseBackground(); _trackRequest?.Cancel();
-            try
-            {
-                await _fetches.WaitAsync(_lifetime.Token);
-                try
+        var batchCard = Card(
+            L.T("批量获取与缓存"),
+            null,
+            SubCard(background),
+            ActionRow(
+                PrimaryAction(L.T("获取曲库缺失歌词"), () => _ = Batch(c.Window, c.App.Library.Snapshot.Tracks, DownloadKind.Lyrics, "library", L.T("曲库"))),
+                SettingsWindow.Action(L.T("获取曲库缺失封面"), () => _ = Batch(c.Window, c.App.Library.Snapshot.Tracks, DownloadKind.Covers, "library", L.T("曲库"))),
+                SettingsWindow.Action(L.T("停止后台获取"), PauseBackground),
+                DangerAction(L.T("清除歌词缓存"), async () =>
                 {
-                    await _writes.WaitAsync(_lifetime.Token);
-                    try { lock (_ioGate)
+                    if (!await Dialogs.Confirm(c.Window, L.T("清除歌词缓存"), L.T("清除应用内的歌词缓存和未找到记录？音乐文件夹中的歌词文件将保留。"))) return;
+                    PauseBackground(); _trackRequest?.Cancel();
+                    try
                     {
-                        _lifetime.Token.ThrowIfCancellationRequested();
-                        _app.Db.ClearLyricsCache();
-                        _app.Lyrics.ClearMemoryCache();
-                        lock (_pendingLyrics) _pendingLyrics.Clear();
-                        lock (_stagedSidecar) _stagedSidecar.Clear();
-                    } }
-                    finally { _writes.Release(); }
-                }
-                finally { _fetches.Release(); }
-                if (!_stopped && _app.Player.CurrentTrack is { } track) _app.Lyrics.Invalidate(track);
-            }
-            catch (OperationCanceledException) { }
-        }));
-        p.Children.Add(SubHeading(L.T("桌面歌词")));
-        var size = new Slider { Minimum = 16, Maximum = 72, Value = c.S.DesktopLyricsFontSize, Width = 240 };
-        size.ValueChanged += (_, _) => { c.S.DesktopLyricsFontSize = size.Value; c.Save("lyrics-window"); };
-        p.Children.Add(Labeled(L.T("字号"), size));
+                        await _fetches.WaitAsync(_lifetime.Token);
+                        try
+                        {
+                            await _writes.WaitAsync(_lifetime.Token);
+                            try { lock (_ioGate)
+                            {
+                                _lifetime.Token.ThrowIfCancellationRequested();
+                                _app.Db.ClearLyricsCache();
+                                _app.Lyrics.ClearMemoryCache();
+                                lock (_pendingLyrics) _pendingLyrics.Clear();
+                                lock (_stagedSidecar) _stagedSidecar.Clear();
+                            } }
+                            finally { _writes.Release(); }
+                        }
+                        finally { _fetches.Release(); }
+                        if (!_stopped && _app.Player.CurrentTrack is { } track) _app.Lyrics.Invalidate(track);
+                    }
+                    catch (OperationCanceledException) { }
+                })));
+
+        var sizeValue = new TextBlock { Text = $"{Math.Round(c.S.DesktopLyricsFontSize):0} px", VerticalAlignment = VerticalAlignment.Center, MinWidth = 44, Opacity = 0.72, FontSize = 12 };
+        var size = new Slider { Minimum = 16, Maximum = 72, Value = c.S.DesktopLyricsFontSize, Width = 200 };
+        size.ValueChanged += (_, _) => { c.S.DesktopLyricsFontSize = size.Value; sizeValue.Text = $"{Math.Round(size.Value):0} px"; c.Save("lyrics-window"); };
         var color = new TextBox { Text = c.S.DesktopLyricsColor, Width = 160 };
         color.LostFocus += (_, _) => { if (Color.TryParse(color.Text, out _)) { c.S.DesktopLyricsColor = color.Text!; c.Save("lyrics-window"); } };
-        p.Children.Add(Labeled(L.T("颜色（#RRGGBB）"), color));
-        p.Children.Add(Toggle(L.T("锁定桌面歌词（鼠标穿透）"), c.S.DesktopLyricsLocked, v => { c.S.DesktopLyricsLocked = v; c.Save("lyrics-window"); }));
-        return p;
+        var desktopLyricsCard = Card(
+            L.T("桌面歌词"),
+            null,
+            FieldRow(L.T("字号"), Row(size, sizeValue)),
+            FieldRow(L.T("颜色（#RRGGBB）"), color),
+            Toggle(L.T("锁定桌面歌词（鼠标穿透）"), c.S.DesktopLyricsLocked, v => { c.S.DesktopLyricsLocked = v; c.Save("lyrics-window"); }));
+
+        return Page(
+            Note(L.T("在线获取默认关闭。开启后会把歌名、艺术家和专辑发送给所选来源。")),
+            lyricsCard,
+            coverCard,
+            sourcesCard,
+            batchCard,
+            desktopLyricsCard);
     }
 }

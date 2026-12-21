@@ -1,5 +1,8 @@
+using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Layout;
+using Avalonia.Media;
 using Avalonia.Threading;
 using JeekMusic.Infrastructure;
 using JeekMusic.UI;
@@ -15,6 +18,15 @@ namespace JeekMusic.Sync;
 /// </summary>
 internal static class GroupSyncSettings
 {
+    internal sealed class View
+    {
+        public required TextBlock StatusText { get; init; }
+        public required Button SyncAllButton { get; init; }
+        public required Control PairSubCard { get; init; }
+        public required IReadOnlyList<Control> PeerCards { get; init; }
+        public required TextBlock ErrorText { get; init; }
+    }
+
     static string S(JsonNode? node) => node?.GetValue<string>() ?? "";
 
     static string PeerEndpointsSummary(JsonObject peer)
@@ -29,15 +41,12 @@ internal static class GroupSyncSettings
         return L.T("等待地址");
     }
 
-    internal static void Build(StackPanel panel, SettingsContext context)
+    internal static View CreateView(SettingsContext context, Control lifetimeHost)
     {
         var service = context.App.GroupSync;
-        panel.Children.Add(SubHeading(L.T("对等同步网络")));
-        panel.Children.Add(Note(L.T("所有参与同步的设备默认共享同一套歌单、标签、歌词偏移、学习数据与曲库，采用对等网状直连，无需同步组。接入网络中任意一台设备即可自动获得全网其他设备的授权与连接能力，下方可选择开启与哪些设备的同步。")));
         var status = Note("");
         AutomationProperties.SetAutomationId(status, "mesh-sync-status");
-        panel.Children.Add(status);
-        var error = Note("");
+        var error = ErrorNote("");
 
         void Refresh()
         {
@@ -57,94 +66,103 @@ internal static class GroupSyncSettings
             try
             {
                 await operation();
-                error.Text = "";
+                SetFeedback(error, "");
                 Refresh();
                 context.Window.Build();
             }
             catch (Exception exception) when (exception is ArgumentException or IOException or InvalidOperationException or System.Net.Sockets.SocketException)
             {
-                error.Text = L.T("操作未完成") + ": " + (exception is JeekMusic.Core.Sync.GroupSyncException group ? group.Code : exception is LanPeerException peer ? peer.Code : exception.GetType().Name);
+                SetFeedback(error, L.T("操作未完成") + ": " + (exception is JeekMusic.Core.Sync.GroupSyncException group ? group.Code : exception is LanPeerException peer ? peer.Code : exception.GetType().Name));
             }
         }
 
-        var syncAllBtn = Action(L.T("立即同步已开启设备"), async () => await Run(async () => { await service.Synchronize(); }));
+        var syncAllBtn = PrimaryAction(L.T("立即同步已开启设备"), async () => await Run(async () => { await service.Synchronize(); }));
         AutomationProperties.SetAutomationId(syncAllBtn, "mesh-sync-now");
-        panel.Children.Add(syncAllBtn);
 
-        var invitation = new TextBox { PasswordChar = '●', PlaceholderText = L.T("粘贴另一台 PC 的一次性配对邀请"), MinWidth = 320 };
+        var invitation = new TextBox
+        {
+            PasswordChar = '●',
+            PlaceholderText = L.T("粘贴另一台 PC 的一次性配对邀请"),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
         AutomationProperties.SetAutomationId(invitation, "mesh-pair-invitation");
         var pairBtn = Action(L.T("配对并接入网络"), async () => await Run(async () => { await service.Pair(invitation.Text ?? ""); invitation.Text = ""; }));
         AutomationProperties.SetAutomationId(pairBtn, "mesh-pair-submit");
-        panel.Children.Add(invitation);
-        panel.Children.Add(pairBtn);
 
-        var peerList = service.Peers().OfType<JsonObject>().ToArray();
-        panel.Children.Add(SubHeading(L.T("已授权的网络设备")));
-        if (peerList.Length == 0)
+        var pairInputRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
+        pairInputRow.Children.Add(invitation);
+        pairInputRow.Children.Add(Col(pairBtn, 1));
+        var pairSubCard = SubCard(
+            new TextBlock { Text = L.T("接入另一台 PC"), FontWeight = FontWeight.SemiBold },
+            new TextBlock { Text = L.T("粘贴对方生成的一次性配对邀请，自动加入同一对等同步网络。"), Classes = { "settings-card-desc" } },
+            pairInputRow);
+
+        var peerCards = new List<Control>();
+        foreach (var peer in service.Peers().OfType<JsonObject>())
         {
-            panel.Children.Add(Note(L.T("暂未接入其他设备。粘贴另一台 PC 的邀请码，或让手机/其他 PC 扫描下方本机二维码即可加入同一同步网络。")));
-        }
-        else
-        {
-            foreach (var peer in peerList)
+            var peerId = S(peer["peerId"]);
+            var name = S(peer["name"]).Length > 0 ? S(peer["name"]) : peerId[..Math.Min(8, peerId.Length)];
+            var source = S(peer["source"]);
+            var introducer = S(peer["introducedBy"]);
+            var syncEnabled = peer["syncEnabled"]?.GetValue<bool>() == true;
+            var peerError = S(peer["lastError"]);
+            var sourceLabel = source == "mesh"
+                ? (introducer.Length > 0 ? L.F($"经由 {introducer} 自动授权") : L.T("网络自动授权"))
+                : L.T("直接配对");
+
+            var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
+            header.Children.Add(new TextBlock
             {
-                var peerId = S(peer["peerId"]);
-                var name = S(peer["name"]).Length > 0 ? S(peer["name"]) : peerId[..Math.Min(8, peerId.Length)];
-                var source = S(peer["source"]);
-                var introducer = S(peer["introducedBy"]);
-                var syncEnabled = peer["syncEnabled"]?.GetValue<bool>() == true;
-                var peerError = S(peer["lastError"]);
-                var sourceLabel = source == "mesh"
-                    ? (introducer.Length > 0 ? L.F($"经由 {introducer} 自动授权") : L.T("网络自动授权"))
-                    : L.T("直接配对");
+                Text = $"{name} · {PeerEndpointsSummary(peer)}",
+                FontWeight = FontWeight.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextWrapping = TextWrapping.Wrap,
+            });
+            header.Children.Add(Col(Badge(syncEnabled ? L.T("已开启同步") : L.T("已授权，未开启同步")), 1));
 
-                var card = new Border
+            var toggle = Toggle(L.T("启用与此设备同步"), syncEnabled, async enabled =>
+            {
+                await Run(() => Task.Run(() =>
                 {
-                    Classes = { "settings-card" },
-                    Padding = new Avalonia.Thickness(12, 8),
-                    Margin = new Avalonia.Thickness(0, 2, 0, 4),
-                };
-                var cardBody = new StackPanel { Spacing = 4 };
-                cardBody.Children.Add(new TextBlock { Text = $"{name} · {PeerEndpointsSummary(peer)}", FontWeight = Avalonia.Media.FontWeight.SemiBold });
-                cardBody.Children.Add(Note($"{sourceLabel} · {(syncEnabled ? L.T("已开启同步") : L.T("已授权，未开启同步"))}" + (peerError.Length > 0 ? $" · {peerError}" : "")));
+                    if (!enabled) context.App.WindowsReplicas.CancelForPeer(peerId);
+                    service.SetPeerSyncEnabled(peerId, enabled);
+                }));
+            });
+            AutomationProperties.SetAutomationId(toggle, "mesh-peer-toggle-" + peerId);
 
-                var toggle = Toggle(L.T("启用与此设备同步"), syncEnabled, async enabled =>
-                {
-                    await Run(() => Task.Run(() =>
-                    {
-                        if (!enabled) context.App.WindowsReplicas.CancelForPeer(peerId);
-                        service.SetPeerSyncEnabled(peerId, enabled);
-                    }));
-                });
-                AutomationProperties.SetAutomationId(toggle, "mesh-peer-toggle-" + peerId);
-                cardBody.Children.Add(toggle);
-
-                var actions = new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal, Spacing = 8 };
-                if (syncEnabled)
-                {
-                    var syncOne = Action(L.T("立即同步此设备"), async () => await Run(async () => { await service.Synchronize(peerId); }));
-                    AutomationProperties.SetAutomationId(syncOne, "mesh-peer-sync-" + peerId);
-                    actions.Children.Add(syncOne);
-                }
-                var forgetBtn = Action(L.T("移除连接"), async () => await Run(() => Task.Run(() =>
-                {
-                    context.App.WindowsReplicas.CancelForPeer(peerId);
-                    service.Forget(peerId);
-                })));
-                AutomationProperties.SetAutomationId(forgetBtn, "mesh-peer-forget-" + peerId);
-                actions.Children.Add(forgetBtn);
-                cardBody.Children.Add(actions);
-
-                card.Child = cardBody;
-                panel.Children.Add(card);
+            Button? syncOne = null;
+            if (syncEnabled)
+            {
+                syncOne = Action(L.T("立即同步此设备"), async () => await Run(async () => { await service.Synchronize(peerId); }));
+                AutomationProperties.SetAutomationId(syncOne, "mesh-peer-sync-" + peerId);
             }
+            var forgetBtn = DangerAction(L.T("移除连接"), async () => await Run(() => Task.Run(() =>
+            {
+                context.App.WindowsReplicas.CancelForPeer(peerId);
+                service.Forget(peerId);
+            })));
+            AutomationProperties.SetAutomationId(forgetBtn, "mesh-peer-forget-" + peerId);
+
+            peerCards.Add(SubCard(
+                header,
+                Note(sourceLabel),
+                peerError.Length > 0 ? ErrorNote(peerError) : null,
+                toggle,
+                ActionRow(syncOne, forgetBtn)));
         }
 
-        CollectionSyncSettings.Build(panel, context);
-        panel.Children.Add(error);
         Refresh();
         void Updated() => Dispatcher.UIThread.Post(Refresh);
         service.Changed += Updated;
-        panel.DetachedFromVisualTree += (_, _) => service.Changed -= Updated;
+        lifetimeHost.DetachedFromVisualTree += (_, _) => service.Changed -= Updated;
+
+        return new View
+        {
+            StatusText = status,
+            SyncAllButton = syncAllBtn,
+            PairSubCard = pairSubCard,
+            PeerCards = peerCards,
+            ErrorText = error,
+        };
     }
 }

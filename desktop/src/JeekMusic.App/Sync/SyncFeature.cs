@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Avalonia.Controls;
+using Avalonia.Media;
 using Avalonia.Threading;
 using JeekMusic.Analysis;
 using JeekMusic.Core.Library;
@@ -445,33 +446,88 @@ public sealed partial class SyncFeature : IFeature
     bool DirectoryEnabled => _app.Db.GetValue("legacy_directory_sync") != "0";
     Control BuildSettings(SettingsContext c)
     {
-        var panel = new StackPanel { Spacing = 8 };
-        GroupSyncSettings.Build(panel,c);
-        LanSyncSettings.Build(panel, c);
-        if (!_app.GroupSync.Active)
+        var panel = Page();
+        var groupView = GroupSyncSettings.CreateView(c, panel);
+        var lanView = LanSyncSettings.CreateView(c, panel);
+
+        // ── 1. 同步总览与本机 ──
+        var name = new TextBox { Text = Str(_device["name"]), Width = 240 };
+        name.LostFocus += (_, _) =>
         {
-            panel.Children.Add(Note(L.T("主动 LAN 直接合并数据库用户数据，不经过每设备 inbox。目录同步是独立兼容适配器；关闭不删除旧文件，也不影响 LAN。布局、播放位置、输出设备、路径与凭证始终留在本机。")));
-            panel.Children.Add(Toggle(L.T("目录同步兼容（Syncthing / format 2）"), DirectoryEnabled, enabled => { _app.Db.SetValue("legacy_directory_sync", enabled ? "1" : "0"); Schedule(); }));
-        }
-        var name = new TextBox { Text = Str(_device["name"]), Width = 280 };
-        name.LostFocus += (_, _) => { if (!string.IsNullOrWhiteSpace(name.Text)) { _device["name"] = name.Text.Trim(); File.WriteAllText(AppPaths.Device, _device.ToJsonString()); _lastWritten.Clear(); Schedule(); } };
-        panel.Children.Add(Labeled(L.T("本机名称"), name));
-        var status = Note(Status); panel.Children.Add(status);
+            if (!string.IsNullOrWhiteSpace(name.Text))
+            {
+                _device["name"] = name.Text.Trim();
+                File.WriteAllText(AppPaths.Device, _device.ToJsonString());
+                _lastWritten.Clear();
+                Schedule();
+            }
+        };
+        var status = Note(Status);
         void Update() => Dispatcher.UIThread.Post(() => status.Text = Status);
-        Changed += Update; status.DetachedFromVisualTree += (_, _) => Changed -= Update;
-        panel.Children.Add(SettingsWindow.Action(L.T("立即同步"), () => _ = Synchronize()));
-        if (!_app.GroupSync.Active)
+        Changed += Update;
+        panel.DetachedFromVisualTree += (_, _) => Changed -= Update;
+
+        var overviewCard = Card(
+            L.T("同步总览与本机"),
+            L.T("所有参与同步的设备默认共享同一套歌单、标签、歌词偏移、学习数据与曲库，采用对等网状直连，无需同步组。接入网络中任意一台设备即可自动获得全网其他设备的授权与连接能力，下方可选择开启与哪些设备的同步。"),
+            SubCard(
+                lanView.ServiceStatusHeader,
+                groupView.StatusText,
+                status,
+                lanView.ServiceProblemText,
+                groupView.ErrorText),
+            lanView.EnabledSwitch,
+            FieldRow(L.T("本机名称"), name),
+            ActionRow(
+                groupView.SyncAllButton,
+                !_app.GroupSync.Active ? SettingsWindow.Action(L.T("立即同步"), () => _ = Synchronize()) : null,
+                SettingsWindow.Action(L.T("同步冲突"), () => new SyncConflictsWindow(c.App).Show(c.Window))));
+        panel.Children.Add(overviewCard);
+
+        // ── 2. 设备配对 ──
+        var pairingCard = Card(
+            L.T("设备配对"),
+            L.T("配对设备可访问并双向同步全部已登记曲库及管理学习。配对即拥有全部同步权限，旧设备无需重新配对；可随时撤销设备。凭证长期有效。"),
+            lanView.PairingSubCard,
+            groupView.PairSubCard);
+        panel.Children.Add(pairingCard);
+
+        // ── 3. 已授权设备 ──
+        var devicesChildren = new List<Control?>();
+        if (groupView.PeerCards.Count > 0)
         {
-            foreach (var file in _devices) panel.Children.Add(Note(Str(file["device"]?["name"]) + " — " + DateTimeOffset.FromUnixTimeMilliseconds(Number(file["written_at"])).ToLocalTime().ToString("g")));
+            foreach (var card in groupView.PeerCards) devicesChildren.Add(card);
         }
+        else if (lanView.LegacyDeviceCards.Count == 0)
+        {
+            devicesChildren.Add(Note(L.T("暂未接入其他设备。在上方“设备配对”中生成二维码，或粘贴另一台 PC 的邀请码即可加入同步网络。")));
+        }
+        if (lanView.LegacyDeviceCards.Count > 0)
+        {
+            if (groupView.PeerCards.Count > 0) devicesChildren.Add(Divider());
+            devicesChildren.Add(new TextBlock { Text = L.T("已配对凭证设备"), FontWeight = FontWeight.SemiBold, FontSize = 13 });
+            foreach (var card in lanView.LegacyDeviceCards) devicesChildren.Add(card);
+        }
+        panel.Children.Add(Card(L.T("已授权的网络设备"), null, devicesChildren.ToArray()));
+
+        // ── 4. 共享音乐文件夹与曲库文件对等同步 ──
+        var collectionContent = CollectionSyncSettings.BuildContent(c, panel);
+        panel.Children.Add(Card(
+            L.T("共享音乐文件夹"),
+            L.T("手机选择音乐文件夹及直接保存目录。按双方确认的内容基线双向同步；单边修改/删除自动传播，真实冲突才需要选择。配对即可使用全部同步能力。开启服务自动共享全部曲库；取消同步不删除音乐。"),
+            lanView.SharedFoldersContent,
+            collectionContent is not null ? Divider() : null,
+            collectionContent));
+
+        // ── 5. 30 天内被覆盖的播放列表（按需显示） ──
         var playlistHistory = c.App.Db.SyncHistory().Where(h => h.kind == "PLAYLIST").ToList();
         if (playlistHistory.Count > 0)
         {
-            panel.Children.Add(SubHeading(L.T("30 天内被覆盖的播放列表")));
+            var historyList = new StackPanel { Spacing = 6 };
             foreach (var history in playlistHistory)
             {
                 var old = JsonNode.Parse(history.content)!.AsObject();
-                panel.Children.Add(SettingsWindow.Action(L.F($"恢复「{Str(old["name"])}」 ({DateTimeOffset.FromUnixTimeMilliseconds(history.replacedAt):g})"), () =>
+                historyList.Children.Add(SettingsWindow.Action(L.F($"恢复「{Str(old["name"])}」 ({DateTimeOffset.FromUnixTimeMilliseconds(history.replacedAt):g})"), () =>
                 {
                     var refs = References();
                     var matcher = new BackupRefs.Matcher(refs.GroupBy(x => x.Value.ToLowerInvariant()).Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.First().Key));
@@ -481,7 +537,34 @@ public sealed partial class SyncFeature : IFeature
                     c.App.Playlists.Invalidate();
                 }));
             }
+            panel.Children.Add(Card(L.T("30 天内被覆盖的播放列表"), null, historyList));
         }
+
+        // ── 6. 高级网络与维护（默认折叠，减少视觉干扰） ──
+        panel.Children.Add(new TextBlock { Text = L.T("高级与维护"), Classes = { "settings-section-label" } });
+        panel.Children.Add(lanView.ExternalAddressExpander);
+        panel.Children.Add(lanView.NetworkDiagnosticsExpander);
+        panel.Children.Add(lanView.FileBackupsExpander);
+
+        if (!_app.GroupSync.Active)
+        {
+            var legacyContent = new StackPanel
+            {
+                Spacing = 8,
+                Children =
+                {
+                    Note(L.T("主动 LAN 直接合并数据库用户数据，不经过每设备 inbox。目录同步是独立兼容适配器；关闭不删除旧文件，也不影响 LAN。布局、播放位置、输出设备、路径与凭证始终留在本机。")),
+                    Toggle(L.T("目录同步兼容（Syncthing / format 2）"), DirectoryEnabled, enabled => { _app.Db.SetValue("legacy_directory_sync", enabled ? "1" : "0"); Schedule(); }),
+                },
+            };
+            foreach (var file in _devices)
+                legacyContent.Children.Add(Note(Str(file["device"]?["name"]) + " — " + DateTimeOffset.FromUnixTimeMilliseconds(Number(file["written_at"])).ToLocalTime().ToString("g")));
+            panel.Children.Add(CollapsibleCard(
+                L.T("目录同步兼容（旧版）"),
+                L.T("用于与 Syncthing / format 2 目录同步兼容"),
+                legacyContent));
+        }
+
         return panel;
     }
 }

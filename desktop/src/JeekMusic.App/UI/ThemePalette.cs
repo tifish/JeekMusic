@@ -55,6 +55,12 @@ internal sealed record ThemePalette(ThemeColor Id, string Label, Color Light, Co
         Put("SurfacePanelBrush", panel);
         Put("NavSelectionBrush", Tint("#FFFFFF", "#14151A", .18));
         Put("SurfaceCardBrush", card);
+        Put("SettingsSubCardBrush", dark ? Mix(card, Colors.White, .045) : Tint("#F6F8F7", "#181A1F", .04));
+        var danger = Color.Parse(dark ? "#F97066" : "#B42318");
+        Put("DangerBrush", danger);
+        Put("DangerSubtleBrush", Alpha(danger, dark ? (byte)32 : (byte)20));
+        Put("DangerBorderBrush", Alpha(danger, dark ? (byte)90 : (byte)72));
+        Put("DisabledForegroundBrush", Color.Parse(dark ? "#8B949E" : "#6E7781"));
         // Keep the full-window washes separate from the opaque cards and dialogs.
         // Leave room for the bright night accent, especially where the glow meets the end stop.
         var field = Mix(canvas, Colors.Black, dark ? .30 : .035);

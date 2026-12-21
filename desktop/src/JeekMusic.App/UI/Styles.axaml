@@ -16,6 +16,11 @@
                 <SolidColorBrush x:Key="SurfacePanelBrush" Color="#EDF4F1" />
                 <SolidColorBrush x:Key="NavSelectionBrush" Color="#CDE5DF" />
                 <SolidColorBrush x:Key="SurfaceCardBrush" Color="#FFFFFF" />
+                <SolidColorBrush x:Key="SettingsSubCardBrush" Color="#F3F7F5" />
+                <SolidColorBrush x:Key="DangerBrush" Color="#B42318" />
+                <SolidColorBrush x:Key="DangerSubtleBrush" Color="#14B42318" />
+                <SolidColorBrush x:Key="DangerBorderBrush" Color="#48B42318" />
+                <SolidColorBrush x:Key="DisabledForegroundBrush" Color="#6E7781" />
                 <SolidColorBrush x:Key="SurfaceInputBrush" Color="#FFFFFF" />
                 <SolidColorBrush x:Key="SurfaceInputHoverBrush" Color="#FFFFFF" />
                 <SolidColorBrush x:Key="SurfaceBorderSubtleBrush" Color="#1920433D" />
@@ -37,6 +42,11 @@
                 <SolidColorBrush x:Key="SurfacePanelBrush" Color="#101C1C" />
                 <SolidColorBrush x:Key="NavSelectionBrush" Color="#1C3834" />
                 <SolidColorBrush x:Key="SurfaceCardBrush" Color="#182726" />
+                <SolidColorBrush x:Key="SettingsSubCardBrush" Color="#203130" />
+                <SolidColorBrush x:Key="DangerBrush" Color="#F97066" />
+                <SolidColorBrush x:Key="DangerSubtleBrush" Color="#20F97066" />
+                <SolidColorBrush x:Key="DangerBorderBrush" Color="#5AF97066" />
+                <SolidColorBrush x:Key="DisabledForegroundBrush" Color="#8B949E" />
                 <SolidColorBrush x:Key="SurfaceInputBrush" Color="#1D302F" />
                 <SolidColorBrush x:Key="SurfaceInputHoverBrush" Color="#263B39" />
                 <SolidColorBrush x:Key="SurfaceBorderSubtleBrush" Color="#1FFFFFFF" />
@@ -557,6 +567,221 @@
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="CornerRadius" Value="14" />
         <Setter Property="Padding" Value="16,14" />
+    </Style>
+    <Style Selector="Border.settings-group">
+        <Setter Property="Background" Value="{DynamicResource SurfaceCardBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource SurfaceBorderSubtleBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="12" />
+        <Setter Property="Padding" Value="18,16" />
+    </Style>
+    <Style Selector="Border.settings-subcard">
+        <Setter Property="Background" Value="{DynamicResource SettingsSubCardBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource SurfaceBorderSubtleBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="Padding" Value="12,10" />
+    </Style>
+    <Style Selector="Border.settings-divider">
+        <Setter Property="Height" Value="1" />
+        <Setter Property="Background" Value="{DynamicResource SurfaceBorderSubtleBrush}" />
+        <Setter Property="Margin" Value="0,2" />
+    </Style>
+    <Style Selector="Border.settings-badge">
+        <Setter Property="Background" Value="{DynamicResource SubtleBadgeBackgroundBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource SurfaceBorderSubtleBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="10" />
+        <Setter Property="Padding" Value="8,2" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Expander.settings-expander">
+        <Setter Property="HorizontalAlignment" Value="Stretch" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="Background" Value="{DynamicResource SurfaceCardBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource SurfaceBorderSubtleBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="12" />
+        <Setter Property="Padding" Value="18,14" />
+        <Setter Property="Template">
+            <ControlTemplate>
+                <Border Background="{TemplateBinding Background}"
+                        BorderBrush="{TemplateBinding BorderBrush}"
+                        BorderThickness="{TemplateBinding BorderThickness}"
+                        CornerRadius="{TemplateBinding CornerRadius}"
+                        ClipToBounds="True">
+                    <StackPanel>
+                        <ToggleButton Name="SettingsExpanderHeader"
+                                      Classes="expander-header"
+                                      IsChecked="{TemplateBinding IsExpanded, Mode=TwoWay}"
+                                      HorizontalAlignment="Stretch"
+                                      HorizontalContentAlignment="Stretch"
+                                      Background="Transparent"
+                                      BorderThickness="0"
+                                      CornerRadius="0"
+                                      Padding="18,13"
+                                      Cursor="Hand">
+                            <ToggleButton.Template>
+                                <ControlTemplate>
+                                    <Border Name="HeaderSurface"
+                                            Background="{TemplateBinding Background}"
+                                            Padding="{TemplateBinding Padding}">
+                                        <ContentPresenter Content="{TemplateBinding Content}"
+                                                          HorizontalContentAlignment="Stretch"
+                                                          VerticalContentAlignment="Center" />
+                                    </Border>
+                                </ControlTemplate>
+                            </ToggleButton.Template>
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                <ContentPresenter Content="{TemplateBinding Header}"
+                                                  ContentTemplate="{TemplateBinding HeaderTemplate}"
+                                                  VerticalAlignment="Center" />
+                                <Path Name="Chevron"
+                                      Grid.Column="1"
+                                      Data="M 0 1 L 5 6 L 10 1"
+                                      Stroke="{DynamicResource SystemControlForegroundBaseHighBrush}"
+                                      StrokeThickness="1.5"
+                                      StrokeLineCap="Round"
+                                      StrokeJoin="Round"
+                                      Opacity="0.72"
+                                      Width="10"
+                                      Height="7"
+                                      VerticalAlignment="Center"
+                                      RenderTransformOrigin="0.5,0.5" />
+                            </Grid>
+                        </ToggleButton>
+                        <Border Name="ExpanderDivider"
+                                Height="1"
+                                Background="{DynamicResource SurfaceBorderSubtleBrush}"
+                                IsVisible="{TemplateBinding IsExpanded}" />
+                        <Border Name="ExpanderContent"
+                                Padding="{TemplateBinding Padding}"
+                                IsVisible="{TemplateBinding IsExpanded}">
+                            <ContentPresenter Content="{TemplateBinding Content}"
+                                              ContentTemplate="{TemplateBinding ContentTemplate}"
+                                              HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}" />
+                        </Border>
+                    </StackPanel>
+                </Border>
+            </ControlTemplate>
+        </Setter>
+    </Style>
+    <Style Selector="Expander.settings-expander /template/ ToggleButton#SettingsExpanderHeader:pointerover /template/ Border#HeaderSurface">
+        <Setter Property="Background" Value="{DynamicResource SubtleHoverBrush}" />
+    </Style>
+    <Style Selector="Expander.settings-expander:expanded /template/ Path#Chevron">
+        <Setter Property="RenderTransform" Value="rotate(180deg)" />
+    </Style>
+    <Style Selector="TextBlock.settings-card-title">
+        <Setter Property="FontSize" Value="14.5" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="TextBlock.settings-card-desc">
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="Opacity" Value="0.68" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+    <Style Selector="TextBlock.settings-section-label">
+        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Opacity" Value="0.62" />
+        <Setter Property="Margin" Value="2,6,0,-4" />
+    </Style>
+    <Style Selector="TextBlock.settings-error">
+        <Setter Property="Foreground" Value="{DynamicResource DangerBrush}" />
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+    <Style Selector=".settings-root Button:not(.settings-primary):not(.settings-danger):not(.color-swatch):not(.expander-header)">
+        <Setter Property="Background" Value="{DynamicResource SurfaceInputBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource SurfaceBorderSubtleBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="6" />
+        <Setter Property="Padding" Value="12,6" />
+        <Setter Property="MinHeight" Value="32" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector=".settings-root Button:not(.settings-primary):not(.settings-danger):not(.color-swatch):not(.expander-header):pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource SubtleHoverBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource SurfaceBorderSubtleBrush}" />
+    </Style>
+    <Style Selector=".settings-root Button:not(.settings-primary):not(.settings-danger):not(.color-swatch):not(.expander-header):disabled /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource SubtleBadgeBackgroundBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource DisabledForegroundBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource SurfaceBorderSubtleBrush}" />
+    </Style>
+    <Style Selector=".settings-root TextBox">
+        <Setter Property="CornerRadius" Value="6" />
+        <Setter Property="MinHeight" Value="32" />
+        <Setter Property="Background" Value="{DynamicResource SurfaceInputBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource SurfaceBorderSubtleBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+    </Style>
+    <Style Selector=".settings-root TextBox:pointerover /template/ Border#PART_BorderElement">
+        <Setter Property="Background" Value="{DynamicResource SurfaceInputHoverBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource SurfaceBorderSubtleBrush}" />
+    </Style>
+    <Style Selector=".settings-root TextBox:focus /template/ Border#PART_BorderElement">
+        <Setter Property="Background" Value="{DynamicResource SurfaceInputHoverBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+        <Setter Property="BorderThickness" Value="1.5" />
+    </Style>
+    <Style Selector=".settings-root ComboBox">
+        <Setter Property="CornerRadius" Value="6" />
+        <Setter Property="MinHeight" Value="32" />
+        <Setter Property="Background" Value="{DynamicResource SurfaceInputBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource SurfaceBorderSubtleBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+    </Style>
+    <Style Selector="Button.settings-primary">
+        <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource OnAccentBrush}" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Padding" Value="14,6" />
+        <Setter Property="MinHeight" Value="32" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="CornerRadius" Value="6" />
+    </Style>
+    <Style Selector="Button.settings-primary /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource OnAccentBrush}" />
+    </Style>
+    <Style Selector="Button.settings-primary:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource AccentHoverBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource OnAccentBrush}" />
+    </Style>
+    <Style Selector="Button.settings-primary:pressed /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource AccentPressedBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource OnAccentBrush}" />
+    </Style>
+    <Style Selector="Button.settings-primary:disabled /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource SubtleBadgeBackgroundBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource DisabledForegroundBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource SurfaceBorderSubtleBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+    </Style>
+    <Style Selector="Button.settings-danger">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Foreground" Value="{DynamicResource DangerBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource DangerBorderBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="Padding" Value="12,5" />
+        <Setter Property="MinHeight" Value="32" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="CornerRadius" Value="6" />
+    </Style>
+    <Style Selector="Button.settings-danger /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Foreground" Value="{DynamicResource DangerBrush}" />
+    </Style>
+    <Style Selector="Button.settings-danger:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource DangerSubtleBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource DangerBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource DangerBrush}" />
+    </Style>
+    <Style Selector="Button.settings-danger:pressed /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource DangerSubtleBrush}" />
+        <Setter Property="Opacity" Value="0.82" />
     </Style>
     <Style Selector="TextBlock.nav-icon">
         <Setter Property="Margin" Value="0,0,10,0" />

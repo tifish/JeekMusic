@@ -135,16 +135,95 @@ public sealed class SettingsWindow : Window
     public void Build()
     {
         if (_list.SelectedItem is not string title || Sections.FirstOrDefault(s => s.Title == title) is not { } section) return;
-        _content.Content = new StackPanel { Spacing = 6, Children = { Heading(title), section.Build(_ctx) } };
+        _content.Content = new StackPanel
+        {
+            Classes = { "settings-root" },
+            Spacing = 14,
+            MaxWidth = 820,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Children = { Heading(title), section.Build(_ctx) },
+        };
     }
 
     // ── 搭界面的小工具 ──
 
-    public static TextBlock Heading(string text) => new() { Text = text, FontSize = 22, FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 0, 0, 8) };
+    public static TextBlock Heading(string text) => new() { Text = text, FontSize = 22, FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 0, 0, 2) };
 
-    public static TextBlock SubHeading(string text) => new() { Text = text, FontSize = 15, FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 16, 0, 4) };
+    public static TextBlock SubHeading(string text) => new() { Text = text, FontSize = 14.5, FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 12, 0, 2) };
 
-    public static TextBlock Note(string text) => new() { Text = text, Opacity = 0.65, TextWrapping = TextWrapping.Wrap, FontSize = 12, Margin = new Thickness(0, 0, 0, 4) };
+    public static TextBlock Note(string text) => new() { Text = text, Opacity = 0.68, TextWrapping = TextWrapping.Wrap, FontSize = 12, Margin = new Thickness(0, 0, 0, 2) };
+
+    public static StackPanel Page(params Control?[] blocks)
+    {
+        var panel = new StackPanel { Spacing = 14 };
+        foreach (var b in blocks)
+            if (b is not null) panel.Children.Add(b);
+        return panel;
+    }
+
+    public static Border Card(string title, string? description, params Control?[] children)
+    {
+        var body = new StackPanel { Spacing = 10 };
+        if (!string.IsNullOrEmpty(title) || !string.IsNullOrEmpty(description))
+        {
+            var header = new StackPanel { Spacing = 3 };
+            if (!string.IsNullOrEmpty(title))
+                header.Children.Add(new TextBlock { Text = title, Classes = { "settings-card-title" }, TextWrapping = TextWrapping.Wrap });
+            if (!string.IsNullOrEmpty(description))
+                header.Children.Add(new TextBlock { Text = description, Classes = { "settings-card-desc" } });
+            body.Children.Add(header);
+        }
+        foreach (var child in children)
+            if (child is not null) body.Children.Add(child);
+        return new Border { Classes = { "settings-group" }, Child = body };
+    }
+
+    public static Border SubCard(params Control?[] children)
+    {
+        var body = new StackPanel { Spacing = 6 };
+        foreach (var child in children)
+            if (child is not null) body.Children.Add(child);
+        return new Border { Classes = { "settings-subcard" }, Child = body };
+    }
+
+    public static Expander CollapsibleCard(string title, string? description, Control content, bool isExpanded = false, string? name = null)
+    {
+        var header = new StackPanel { Spacing = 2 };
+        header.Children.Add(new TextBlock { Text = title, Classes = { "settings-card-title" }, TextWrapping = TextWrapping.Wrap });
+        if (!string.IsNullOrEmpty(description))
+            header.Children.Add(new TextBlock { Text = description, Classes = { "settings-card-desc" } });
+        var expander = new Expander
+        {
+            Classes = { "settings-expander" },
+            Header = header,
+            Content = content,
+            IsExpanded = isExpanded,
+        };
+        if (!string.IsNullOrEmpty(name)) expander.Name = name;
+        return expander;
+    }
+
+    public static Border Divider() => new() { Classes = { "settings-divider" } };
+
+    public static Border Badge(string text) => new()
+    {
+        Classes = { "settings-badge" },
+        Child = new TextBlock { Text = text, FontSize = 11.5, FontWeight = FontWeight.Medium },
+    };
+
+    public static TextBlock ErrorNote(string text = "") => new()
+    {
+        Text = text,
+        Classes = { "settings-error" },
+        IsVisible = !string.IsNullOrWhiteSpace(text),
+    };
+
+    public static void SetFeedback(TextBlock target, string? text)
+    {
+        var normalized = text ?? "";
+        target.Text = normalized;
+        target.IsVisible = !string.IsNullOrWhiteSpace(normalized);
+    }
 
     public static CheckBox Toggle(string text, bool value, Action<bool> changed)
     {
@@ -157,6 +236,18 @@ public sealed class SettingsWindow : Window
     {
         var p = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         foreach (var c in children) p.Children.Add(c);
+        return p;
+    }
+
+    public static WrapPanel ActionRow(params Control?[] children)
+    {
+        var p = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, -8, -8) };
+        foreach (var c in children)
+        {
+            if (c is null) continue;
+            c.Margin = new Thickness(0, 0, 8, 8);
+            p.Children.Add(c);
+        }
         return p;
     }
 
@@ -176,8 +267,47 @@ public sealed class SettingsWindow : Window
         return b;
     }
 
+    public static Button PrimaryAction(string text, Action action)
+    {
+        var b = Action(text, action);
+        b.Classes.Add("settings-primary");
+        return b;
+    }
+
+    public static Button DangerAction(string text, Action action)
+    {
+        var b = Action(text, action);
+        b.Classes.Add("settings-danger");
+        return b;
+    }
+
     public static Control Labeled(string label, Control control) =>
         new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Children = { new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center, MinWidth = 140 }, control } };
+
+    public static Control FieldRow(string label, Control control, string? description = null)
+    {
+        var left = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        left.Children.Add(new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center });
+        if (!string.IsNullOrEmpty(description))
+            left.Children.Add(new TextBlock { Text = description, Classes = { "settings-card-desc" } });
+        control.VerticalAlignment = VerticalAlignment.Center;
+        control.Margin = new Thickness(16, 0, 0, 0);
+        return new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            Children = { left, Col(control, 1) },
+        };
+    }
+
+    public static Control FieldStack(string label, Control control, string? description = null)
+    {
+        var stack = new StackPanel { Spacing = 4 };
+        stack.Children.Add(new TextBlock { Text = label, FontWeight = FontWeight.Medium, TextWrapping = TextWrapping.Wrap });
+        if (!string.IsNullOrEmpty(description))
+            stack.Children.Add(new TextBlock { Text = description, Classes = { "settings-card-desc" } });
+        stack.Children.Add(control);
+        return stack;
+    }
 
     // ── 内置分区 ──
 
@@ -200,16 +330,14 @@ public sealed class SettingsWindow : Window
 
     static Control LibrarySection(SettingsContext c)
     {
-        var panel = new StackPanel { Spacing = 8 };
-        panel.Children.Add(Note(L.T("曲库围绕这些文件夹组织（需求 L-1）。可以是本地磁盘、U 盘、移动硬盘；也可以从资源管理器把文件夹拖进这里。")));
-        var list = new StackPanel { Spacing = 4 };
+        var list = new StackPanel { Spacing = 6 };
         void Fill()
         {
             list.Children.Clear();
             foreach (var f in c.App.Library.Db.Folders())
             {
                 var count = c.App.Library.Snapshot.Tracks.Count(t => t.FolderId == f.Id);
-                var remove = new Button { Content = L.T("移除"), Padding = new Thickness(10, 2) };
+                var remove = new Button { Content = L.T("移除"), Padding = new Thickness(10, 3), Classes = { "settings-danger" } };
                 remove.Click += async (_, _) =>
                 {
                     if (!await Dialogs.Confirm(c.Window, L.T("移除音乐文件夹"), L.F($"移除「{f.Root.TrimEnd('\\')}」？其中的歌会从曲库消失，播放列表里的条目保留并显示为不可用。文件不会被删除。"), L.T("移除"), danger: true)) return;
@@ -218,7 +346,8 @@ public sealed class SettingsWindow : Window
                 };
                 var rowCard = new Border
                 {
-                    Classes = { "settings-card" }, Padding = new Thickness(12, 9),
+                    Classes = { "settings-subcard" },
+                    Padding = new Thickness(12, 9),
                     Child = new Grid
                     {
                         ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"),
@@ -236,18 +365,27 @@ public sealed class SettingsWindow : Window
         }
         Fill();
         c.App.Library.SnapshotChanged += Fill;
+        var unsupportedNote = c.App.Library.UnsupportedCount > 0
+            ? Note(L.F($"有 {c.App.Library.UnsupportedCount} 个不支持的文件（如 DSD），没有加入曲库。可以转换成 FLAC。"))
+            : null;
+        var foldersCard = Card(
+            L.T("音乐文件夹"),
+            L.T("曲库围绕这些文件夹组织（需求 L-1）。可以是本地磁盘、U 盘、移动硬盘；也可以从资源管理器把文件夹拖进这里。"),
+            list,
+            ActionRow(PrimaryAction(L.T("添加文件夹…"), async () => { await c.Main.AddFolder(); })),
+            unsupportedNote);
+        var maintenanceCard = Card(
+            L.T("曲库维护"),
+            L.T("增删歌曲或调整旧标签编码后，可增量扫描或完整重建曲库缓存；播放列表和手动修正会保留。"),
+            ActionRow(
+                Action(L.T("重新扫描"), () => { _ = c.App.Library.RescanAsync(full: false); c.Main.ViewModel.ShowToast(L.T("正在重新扫描")); }),
+                Action(L.T("重建曲库"), async () =>
+                {
+                    if (await Dialogs.Confirm(c.Window, L.T("重建曲库"), L.T("清空曲库缓存，重新读取所有文件的标签？播放列表、手动修正等不受影响。"), L.T("重建")))
+                    { _ = c.App.Library.RescanAsync(full: true); c.Main.ViewModel.ShowToast(L.T("正在重建曲库")); }
+                })));
+        var panel = Page(foldersCard, maintenanceCard);
         panel.DetachedFromVisualTree += (_, _) => c.App.Library.SnapshotChanged -= Fill;
-        panel.Children.Add(list);
-        panel.Children.Add(Row(
-            Action(L.T("添加文件夹…"), async () => { await c.Main.AddFolder(); }),
-            Action(L.T("重新扫描"), () => { _ = c.App.Library.RescanAsync(full: false); c.Main.ViewModel.ShowToast(L.T("正在重新扫描")); }),
-            Action(L.T("重建曲库"), async () =>
-            {
-                if (await Dialogs.Confirm(c.Window, L.T("重建曲库"), L.T("清空曲库缓存，重新读取所有文件的标签？播放列表、手动修正等不受影响。"), L.T("重建")))
-                { _ = c.App.Library.RescanAsync(full: true); c.Main.ViewModel.ShowToast(L.T("正在重建曲库")); }
-            })));
-        if (c.App.Library.UnsupportedCount > 0)
-            panel.Children.Add(Note(L.F($"有 {c.App.Library.UnsupportedCount} 个不支持的文件（如 DSD），没有加入曲库。可以转换成 FLAC。")));
         DragDrop.SetAllowDrop(panel, true);
         panel.AddHandler(DragDrop.DropEvent, async (_, e) =>
         {
@@ -257,7 +395,7 @@ public sealed class SettingsWindow : Window
         return panel;
     }
 
-    static Control Col(Control control, int column)
+    internal static Control Col(Control control, int column)
     {
         Grid.SetColumn(control, column);
         return control;
@@ -265,17 +403,13 @@ public sealed class SettingsWindow : Window
 
     static Control RulesSection(SettingsContext c)
     {
-        var panel = new StackPanel { Spacing = 6 };
-        panel.Children.Add(Note(L.T("这些规则和手机端一样，改动后自动同步到其他设备（需求 SY-2）。改了之后用库里已有的标签重新整理艺术家，不用重新读文件。")));
-        panel.Children.Add(SubHeading(L.T("艺术家分隔符")));
-        panel.Children.Add(Note(L.T("一首歌的艺术家标签里有这些符号时拆成多个艺术家（需求 A-3）。& 和 , 默认不拆，因为会把\"小娟&山谷里的居民\"这类组合名拆坏。")));
-        var wrap = new WrapPanel();
+        var wrap = new WrapPanel { Margin = new Thickness(0, 0, -12, -4) };
         foreach (var sep in ArtistSplitConfig.AllSeparators)
         {
             var label = sep is "feat." or "ft." or "featuring" or "x" ? $" {sep} " : sep;
             wrap.Children.Add(new CheckBox
             {
-                Content = label, IsChecked = c.S.ArtistSeparators.Contains(sep), Margin = new Thickness(0, 0, 16, 0),
+                Content = label, IsChecked = c.S.ArtistSeparators.Contains(sep), Margin = new Thickness(0, 0, 12, 4),
                 Tag = sep,
             });
         }
@@ -285,11 +419,15 @@ public sealed class SettingsWindow : Window
                 c.S.ArtistSeparators = wrap.Children.OfType<CheckBox>().Where(x => x.IsChecked == true).Select(x => (string)x.Tag!).ToList();
                 RulesChanged(c);
             };
-        panel.Children.Add(wrap);
 
-        panel.Children.Add(SubHeading(L.T("不拆分的名字")));
-        panel.Children.Add(Note(L.T("名字里本来就带分隔符的乐队或组合，每行一个（需求 A-4）。")));
-        var exceptions = new TextBox { AcceptsReturn = true, Height = 110, Text = string.Join("\n", c.S.ArtistExceptions), TextWrapping = TextWrapping.NoWrap };
+        var exceptions = new TextBox
+        {
+            AcceptsReturn = true,
+            Height = 108,
+            Text = string.Join("\n", c.S.ArtistExceptions),
+            TextWrapping = TextWrapping.NoWrap,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
         exceptions.LostFocus += (_, _) =>
         {
             var list = (exceptions.Text ?? "").Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).ToList();
@@ -297,18 +435,32 @@ public sealed class SettingsWindow : Window
             c.S.ArtistExceptions = list;
             RulesChanged(c);
         };
-        panel.Children.Add(exceptions);
 
-        panel.Children.Add(SubHeading(L.T("从文件名推断艺术家")));
-        panel.Children.Add(Toggle(L.T("艺术家标签为空时，从文件名推断（需求 A-9）"), c.S.InferFromFileName, v => { c.S.InferFromFileName = v; RulesChanged(c); }));
-        panel.Children.Add(Labeled(L.T("文件名格式"), Choice<string>([("ARTIST_TITLE", L.T("艺术家 - 标题")), ("TITLE_ARTIST", L.T("标题 - 艺术家"))], c.S.FileNameFormat,
-            v => { c.S.FileNameFormat = v; RulesChanged(c); })));
+        var artistCard = Card(
+            L.T("艺术家分隔符"),
+            L.T("一首歌的艺术家标签里有这些符号时拆成多个艺术家（需求 A-3）。& 和 , 默认不拆，因为会把\"小娟&山谷里的居民\"这类组合名拆坏。"),
+            wrap,
+            Divider(),
+            FieldStack(L.T("不拆分的名字"), exceptions, L.T("名字里本来就带分隔符的乐队或组合，每行一个（需求 A-4）。")));
 
-        panel.Children.Add(SubHeading(L.T("旧标签编码")));
-        panel.Children.Add(Note(L.T("ID3v2.3 等旧标签里没有标明编码的文字。自动时只修复看起来像 GBK 的乱码；改编码后要\"重建曲库\"才对已有的歌生效。")));
-        panel.Children.Add(Labeled(L.T("编码"), Choice<string?>([(null, L.T("自动")), ("GBK", L.T("GBK（简体中文）")), ("Big5", L.T("Big5（繁体中文）")), ("Shift_JIS", L.T("Shift-JIS（日文）"))], c.S.LegacyCharset,
-            v => { c.S.LegacyCharset = v; c.Save("rules"); })));
-        return panel;
+        var inferCard = Card(
+            L.T("从文件名推断艺术家"),
+            null,
+            Toggle(L.T("艺术家标签为空时，从文件名推断（需求 A-9）"), c.S.InferFromFileName, v => { c.S.InferFromFileName = v; RulesChanged(c); }),
+            FieldRow(L.T("文件名格式"), Choice<string>([("ARTIST_TITLE", L.T("艺术家 - 标题")), ("TITLE_ARTIST", L.T("标题 - 艺术家"))], c.S.FileNameFormat,
+                v => { c.S.FileNameFormat = v; RulesChanged(c); })));
+
+        var charsetCard = Card(
+            L.T("旧标签编码"),
+            L.T("ID3v2.3 等旧标签里没有标明编码的文字。自动时只修复看起来像 GBK 的乱码；改编码后要\"重建曲库\"才对已有的歌生效。"),
+            FieldRow(L.T("编码"), Choice<string?>([(null, L.T("自动")), ("GBK", L.T("GBK（简体中文）")), ("Big5", L.T("Big5（繁体中文）")), ("Shift_JIS", L.T("Shift-JIS（日文）"))], c.S.LegacyCharset,
+                v => { c.S.LegacyCharset = v; c.Save("rules"); })));
+
+        return Page(
+            Note(L.T("这些规则和手机端一样，改动后自动同步到其他设备（需求 SY-2）。改了之后用库里已有的标签重新整理艺术家，不用重新读文件。")),
+            artistCard,
+            inferCard,
+            charsetCard);
     }
 
     static void RulesChanged(SettingsContext c)
@@ -319,23 +471,24 @@ public sealed class SettingsWindow : Window
 
     static Control PlaybackSection(SettingsContext c)
     {
-        var panel = new StackPanel { Spacing = 6 };
         var p = c.App.Player;
-        panel.Children.Add(SubHeading(L.T("输出设备")));
         var devices = new List<(string?, string)> { (null, L.T("跟随 Windows 的默认设备")) };
         devices.AddRange(p.Devices.Where(d => d.name != "auto").Select(d => ((string?)d.name, d.description)));
         if (c.S.OutputDevice is { } current && devices.All(d => d.Item1 != current)) devices.Add((current, (c.S.OutputDeviceDescription ?? current) + L.T("（未连接）")));
-        panel.Children.Add(Choice<string?>(devices, c.S.OutputDevice, v =>
+        var deviceChoice = Choice<string?>(devices, c.S.OutputDevice, v =>
         {
             c.S.OutputDevice = v;
             c.S.OutputDeviceDescription = devices.FirstOrDefault(d => d.Item1 == v).Item2;
             c.Save("playback");
             p.SetDevice(v);
-        }));
-        panel.Children.Add(Note(L.T("跟随默认设备时，插上耳机、连上蓝牙后自动切过去；指定的设备断开时暂停（需求 O-2）。")));
+        });
+        deviceChoice.MaxWidth = 340;
+        var outputCard = Card(
+            L.T("输出设备"),
+            L.T("跟随默认设备时，插上耳机、连上蓝牙后自动切过去；指定的设备断开时暂停（需求 O-2）。"),
+            FieldRow(L.T("音频输出设备"), deviceChoice));
 
-        panel.Children.Add(SubHeading(L.T("音质")));
-        var formats = new StackPanel { Spacing = 6 };
+        var formats = new StackPanel { Spacing = 8 };
         string? formatKey = null;
         void RefreshFormats()
         {
@@ -348,22 +501,34 @@ public sealed class SettingsWindow : Window
             if (!p.Exclusive)
                 formats.Children.Add(Toggle(L.T("共享模式自动匹配歌曲格式"), p.AutomaticAudioFormat, enabled => p.SetAutomaticAudioFormat(enabled)));
             else formats.Children.Add(Note(L.T("独占模式自动匹配歌曲格式；返回共享模式时恢复共享自动偏好。")));
-            formats.Children.Add(Note(AudioFormatDisplay.Source(p)));
-            formats.Children.Add(Note(AudioFormatDisplay.Device(p)));
-            if (AudioFormatDisplay.Warning(p) is { } diagnostic) formats.Children.Add(Note(diagnostic));
+            var statusLines = new List<Control?>
+            {
+                Note(AudioFormatDisplay.Source(p)),
+                Note(AudioFormatDisplay.Device(p)),
+            };
+            if (AudioFormatDisplay.Warning(p) is { } diagnostic)
+                statusLines.Add(ErrorNote(diagnostic));
+            formats.Children.Add(SubCard(statusLines.ToArray()));
         }
         p.RefreshRateCapabilities();
         RefreshFormats();
         void OutputChanged() => Avalonia.Threading.Dispatcher.UIThread.Post(RefreshFormats);
         p.OutputChanged += OutputChanged;
         formats.DetachedFromVisualTree += (_, _) => p.OutputChanged -= OutputChanged;
-        panel.Children.Add(formats);
-        panel.Children.Add(Note(L.T("自动匹配会修改此设备的 Windows 音频格式，也影响同设备其他程序；切换时可能有短暂间隔。失败时保留可用格式并显示原因。")));
-        panel.Children.Add(Note(L.T("共享和独占模式都调节当前设备主音量，共享下也会影响同设备的其他程序；切换、启动和退出不恢复历史音量。静音按钮只影响本播放器。Windows 合成器中的衰减或静音会保留，解除后才能进入独占。独占设备无硬件音量时，请先用硬件旋钮确认安全音量，再按播放继续；读取失败时保持暂停。")));
 
-        panel.Children.Add(SubHeading(L.T("其他")));
-        panel.Children.Add(Toggle(L.T("任务栏图标上显示播放进度"), c.S.TaskbarProgress, v => { c.S.TaskbarProgress = v; c.Save("playback"); }));
-        return panel;
+        var qualityCard = Card(
+            L.T("音质"),
+            null,
+            formats,
+            Note(L.T("自动匹配会修改此设备的 Windows 音频格式，也影响同设备其他程序；切换时可能有短暂间隔。失败时保留可用格式并显示原因。")),
+            Note(L.T("共享和独占模式都调节当前设备主音量，共享下也会影响同设备的其他程序；切换、启动和退出不恢复历史音量。静音按钮只影响本播放器。Windows 合成器中的衰减或静音会保留，解除后才能进入独占。独占设备无硬件音量时，请先用硬件旋钮确认安全音量，再按播放继续；读取失败时保持暂停。")));
+
+        var otherCard = Card(
+            L.T("其他"),
+            null,
+            Toggle(L.T("任务栏图标上显示播放进度"), c.S.TaskbarProgress, v => { c.S.TaskbarProgress = v; c.Save("playback"); }));
+
+        return Page(outputCard, qualityCard, otherCard);
     }
 
     internal static void RefreshAppearance()
@@ -373,7 +538,7 @@ public sealed class SettingsWindow : Window
 
     static Control ColorPicker(SettingsContext c)
     {
-        var grid = new UniformGrid { Columns = 3, Margin = new Thickness(-4, 0, -4, 6) };
+        var grid = new UniformGrid { Columns = 3, Margin = new Thickness(-4, 0, -4, 0) };
         var options = new List<(ThemeColor Id, Button Button, TextBlock Mark)>();
         void Refresh()
         {
@@ -382,7 +547,7 @@ public sealed class SettingsWindow : Window
                 var selected = c.S.ThemeColor == id;
                 mark.Text = selected ? "✓" : "";
                 button[!Button.BorderBrushProperty] = new DynamicResourceExtension(selected ? "AccentBrush" : "SurfaceBorderSubtleBrush");
-                button[!Button.BackgroundProperty] = new DynamicResourceExtension(selected ? "NavSelectionBrush" : "SurfaceCardBrush");
+                button[!Button.BackgroundProperty] = new DynamicResourceExtension(selected ? "NavSelectionBrush" : "SettingsSubCardBrush");
             }
         }
         foreach (var id in Enum.GetValues<ThemeColor>())
@@ -396,9 +561,10 @@ public sealed class SettingsWindow : Window
             swatch[!Border.BackgroundProperty] = new DynamicResourceExtension("ThemeSwatch" + id);
             var button = new Button
             {
+                Classes = { "color-swatch" },
                 Content = Row(swatch, new TextBlock { Text = palette.Label, VerticalAlignment = VerticalAlignment.Center }),
                 HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Center,
-                Margin = new Thickness(4), Padding = new Thickness(6, 10), CornerRadius = new CornerRadius(10),
+                Margin = new Thickness(4), Padding = new Thickness(6, 9), CornerRadius = new CornerRadius(10),
                 BorderThickness = new Thickness(1.5)
             };
             AutomationProperties.SetName(button, palette.Label);
@@ -412,35 +578,46 @@ public sealed class SettingsWindow : Window
 
     static Control WindowSection(SettingsContext c)
     {
-        var panel = new StackPanel { Spacing = 6 };
-        panel.Children.Add(Labeled(L.T("语言 / Language"), Choice([("auto", L.T("跟随系统")), ("zh-Hans", L.T("简体中文")), ("en", "English")], c.S.Language, v => { c.S.Language = v; c.Save("language"); })));
-        panel.Children.Add(Note(L.T("语言设置在重新启动后生效。")));
-        panel.Children.Add(Labeled(L.T("主题"), Choice([(ThemeMode.System, L.T("跟随系统")), (ThemeMode.Light, L.T("浅色")), (ThemeMode.Dark, L.T("深色"))], c.S.Theme,
-            v => c.App.Settings.SetAppearance(mode: v))));
-        panel.Children.Add(SubHeading(L.T("主题色")));
-        panel.Children.Add(ColorPicker(c));
-        panel.Children.Add(Labeled(L.T("关闭主窗口时"), Choice([(CloseAction.Tray, L.T("隐藏到托盘，继续播放")), (CloseAction.Exit, L.T("退出程序"))], c.S.CloseAction,
-            v => { c.S.CloseAction = v; c.Save("window"); })));
-        panel.Children.Add(Toggle(L.T("开机时启动（隐藏在托盘里）"), c.S.LaunchAtStartup, v =>
-        {
-            c.S.LaunchAtStartup = v;
-            c.Save("window");
-            SystemState.SetLaunchAtStartup(v);
-        }));
-        panel.Children.Add(Toggle(L.T("迷你播放器总在最前"), c.S.MiniPlayerTopmost, v => { c.S.MiniPlayerTopmost = v; c.Save("mini"); }));
-        panel.Children.Add(SubHeading(L.T("文件关联")));
-        panel.Children.Add(Note(L.T("把 Jeek Music 加入音频文件的“打开方式”。默认播放器由你在 Windows 设置中选择；移动程序目录后可再次注册。")));
+        var appearanceCard = Card(
+            L.T("外观与语言"),
+            null,
+            FieldRow(L.T("语言 / Language"), Choice([("auto", L.T("跟随系统")), ("zh-Hans", L.T("简体中文")), ("en", "English")], c.S.Language, v => { c.S.Language = v; c.Save("language"); }), L.T("语言设置在重新启动后生效。")),
+            Divider(),
+            FieldRow(L.T("主题"), Choice([(ThemeMode.System, L.T("跟随系统")), (ThemeMode.Light, L.T("浅色")), (ThemeMode.Dark, L.T("深色"))], c.S.Theme,
+                v => c.App.Settings.SetAppearance(mode: v))),
+            Divider(),
+            FieldStack(L.T("主题色"), ColorPicker(c)));
+
+        var behaviorCard = Card(
+            L.T("窗口与启动"),
+            null,
+            FieldRow(L.T("关闭主窗口时"), Choice([(CloseAction.Tray, L.T("隐藏到托盘，继续播放")), (CloseAction.Exit, L.T("退出程序"))], c.S.CloseAction,
+                v => { c.S.CloseAction = v; c.Save("window"); })),
+            Divider(),
+            Toggle(L.T("开机时启动（隐藏在托盘里）"), c.S.LaunchAtStartup, v =>
+            {
+                c.S.LaunchAtStartup = v;
+                c.Save("window");
+                SystemState.SetLaunchAtStartup(v);
+            }),
+            Toggle(L.T("迷你播放器总在最前"), c.S.MiniPlayerTopmost, v => { c.S.MiniPlayerTopmost = v; c.Save("mini"); }));
+
         var status = Note(FileAssociations.Registered ? L.T("已注册当前程序位置") : L.T("当前程序位置尚未注册"));
         void RunAssociation(Action action)
         {
             try { action(); status.Text = FileAssociations.Registered ? L.T("已注册当前程序位置") : L.T("当前程序位置尚未注册"); }
             catch (Exception e) { _ = Dialogs.Info(c.Window, L.T("文件关联"), e.Message); }
         }
-        panel.Children.Add(status);
-        panel.Children.Add(Row(Action(L.T("注册打开方式"), () => RunAssociation(FileAssociations.Register)),
-            Action(L.T("取消注册"), () => RunAssociation(FileAssociations.Unregister)),
-            Action(L.T("Windows 默认应用…"), () => RunAssociation(FileAssociations.OpenDefaults))));
-        return panel;
+        var associationCard = Card(
+            L.T("文件关联"),
+            L.T("把 Jeek Music 加入音频文件的“打开方式”。默认播放器由你在 Windows 设置中选择；移动程序目录后可再次注册。"),
+            SubCard(status),
+            ActionRow(
+                PrimaryAction(L.T("注册打开方式"), () => RunAssociation(FileAssociations.Register)),
+                Action(L.T("取消注册"), () => RunAssociation(FileAssociations.Unregister)),
+                Action(L.T("Windows 默认应用…"), () => RunAssociation(FileAssociations.OpenDefaults))));
+
+        return Page(appearanceCard, behaviorCard, associationCard);
     }
 
     static readonly (string action, string label)[] HotkeyActions =
@@ -451,10 +628,7 @@ public sealed class SettingsWindow : Window
 
     static Control HotkeySection(SettingsContext c)
     {
-        var panel = new StackPanel { Spacing = 6 };
-        panel.Children.Add(SubHeading(L.T("全局快捷键")));
-        panel.Children.Add(Note(L.T("窗口不在前台、隐藏到托盘时也有效（需求 PC-3）。点输入框后按下想要的组合键；按 Backspace 清空。")));
-        panel.Children.Add(Toggle(L.T("启用全局快捷键"), c.S.GlobalHotkeysEnabled, v => { c.S.GlobalHotkeysEnabled = v; c.Save("hotkeys"); }));
+        var globalRows = new StackPanel { Spacing = 8 };
         foreach (var (action, label) in HotkeyActions)
         {
             var box = new TextBox { Width = 220, IsReadOnly = true, Text = c.S.GlobalHotkeys.GetValueOrDefault(action, "") };
@@ -468,14 +642,51 @@ public sealed class SettingsWindow : Window
                 c.S.GlobalHotkeys[action] = box.Text ?? "";
                 c.Save("hotkeys");
             };
-            panel.Children.Add(Labeled(label, failed
-                ? Row(box, new TextBlock { Text = L.T("已被其他程序占用"), Foreground = Brushes.IndianRed, VerticalAlignment = VerticalAlignment.Center })
-                : box));
+            var row = FieldRow(label, box);
+            if (failed)
+            {
+                var err = ErrorNote(L.T("已被其他程序占用"));
+                err.HorizontalAlignment = HorizontalAlignment.Right;
+                globalRows.Children.Add(new StackPanel { Spacing = 3, Children = { row, err } });
+            }
+            else
+            {
+                globalRows.Children.Add(row);
+            }
         }
-        panel.Children.Add(SubHeading(L.T("窗口里的快捷键")));
-        panel.Children.Add(Note(L.T("空格 播放 / 暂停　← / → 快退 / 快进 5 秒　↑ / ↓ 设备音量增减 5 个百分点　Z / X 上一首 / 下一首　Ctrl+F 搜索　Ctrl+L 定位到正在播放\nAlt+← / → 后退 / 前进　F5 重新扫描　回车 播放选中的歌　F2 改名　Delete 删除")));
-        panel.Children.Add(Note(L.T("输入/编辑控件和菜单保留原按键；列表上下键仍选择条目，导航树保留方向键。进度滑块左右调进度、上下调音量；音量滑块上下增减 5 个百分点，左右保留原步进。")));
-        return panel;
+
+        var globalCard = Card(
+            L.T("全局快捷键"),
+            L.T("窗口不在前台、隐藏到托盘时也有效（需求 PC-3）。点输入框后按下想要的组合键；按 Backspace 清空。"),
+            Toggle(L.T("启用全局快捷键"), c.S.GlobalHotkeysEnabled, v => { c.S.GlobalHotkeysEnabled = v; c.Save("hotkeys"); }),
+            Divider(),
+            globalRows);
+
+        var shortcutSummary = L.T("空格 播放 / 暂停　← / → 快退 / 快进 5 秒　↑ / ↓ 设备音量增减 5 个百分点　Z / X 上一首 / 下一首　Ctrl+F 搜索　Ctrl+L 定位到正在播放\nAlt+← / → 后退 / 前进　F5 重新扫描　回车 播放选中的歌　F2 改名　Delete 删除");
+        var shortcutChips = new WrapPanel { Margin = new Thickness(0, 0, -8, -6) };
+        foreach (var rawLine in shortcutSummary.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var entries = rawLine.Split(["　", "    "], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+            foreach (var entry in entries)
+            {
+                var chip = new Border
+                {
+                    Classes = { "settings-badge" },
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(8, 4),
+                    Margin = new Thickness(0, 0, 8, 6),
+                    Child = new TextBlock { Text = entry, FontSize = 12 },
+                };
+                shortcutChips.Children.Add(chip);
+            }
+        }
+        var windowCard = Card(
+            L.T("窗口里的快捷键"),
+            null,
+            SubCard(shortcutChips),
+            Note(L.T("输入/编辑控件和菜单保留原按键；列表上下键仍选择条目，导航树保留方向键。进度滑块左右调进度、上下调音量；音量滑块上下增减 5 个百分点，左右保留原步进。")));
+
+        return Page(globalCard, windowCard);
     }
 
     public static string HotkeyText(KeyModifiers mods, Key key)

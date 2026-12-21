@@ -56,13 +56,14 @@ public sealed partial class LanSyncService
             ["protocol"] = 4,
             ["deviceId"] = _app.GroupSync.LocalDeviceId,
             ["pin"] = Fingerprint,
-            ["name"] = Environment.MachineName,
+            ["name"] = _app.GroupSync.LocalDeviceName,
             ["lanEndpoints"] = lanEndpoints,
             ["externalEndpoint"] = externalEndpoint,
             ["meshId"] = bundle["meshId"]?.DeepClone(),
             ["meshKey"] = bundle["meshKey"]?.DeepClone(),
             ["meshDirectory"] = bundle["meshDirectory"]?.DeepClone(),
             ["meshRevoked"] = bundle["meshRevoked"]?.DeepClone(),
+            ["meshFolderCatalog"] = bundle["meshFolderCatalog"]?.DeepClone(),
         };
 
         return new LanPairAuthorization<string, JsonObject>(id, id, name, payload);

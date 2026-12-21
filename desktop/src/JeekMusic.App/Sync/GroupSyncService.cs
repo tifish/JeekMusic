@@ -31,6 +31,7 @@ public sealed partial class GroupSyncService
 
     public bool Active => active;
     public string LocalDeviceId => feature?.DeviceId ?? "";
+    public string LocalDeviceName => feature?.DeviceName ?? Environment.MachineName;
     public event Action? Changed;
 
     static string S(JsonNode? node) => node?.GetValue<string>() ?? "";
@@ -61,6 +62,9 @@ public sealed partial class GroupSyncService
         feature = value;
         feature.ApplyPendingGroupRules();
         EnsureMeshInitialized(pruneCaches: true);
+        app.Library.SnapshotChanged += OnLibraryFoldersChanged;
+        app.Library.FolderAdded += _ => OnLibraryFoldersChanged();
+        ReconcileLocalFolderBindings(triggerSync: false);
         timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
         timer.Tick += async (_, _) =>
         {
@@ -70,6 +74,16 @@ public sealed partial class GroupSyncService
         timer.Start();
         if (peers.SyncEnabledPeerIds().Count > 0)
             _ = Task.Run(() => Synchronize(waitIfBusy: false));
+    }
+
+    void OnLibraryFoldersChanged()
+    {
+        if (lifetime.IsCancellationRequested || feature is null) return;
+        _ = Task.Run(() =>
+        {
+            try { ReconcileLocalFolderBindings(triggerSync: true); }
+            catch (Exception e) { Log.Warn("sync", "Failed to reconcile local mesh folders", e); }
+        });
     }
 
     void Stop()
@@ -111,13 +125,15 @@ public sealed partial class GroupSyncService
     public JsonObject Status()
     {
         var (meshId, _, _) = peers.MeshIdentity();
-        var (directory, revoked) = peers.MeshDirectorySnapshot();
+        var (directory, revoked, folderCatalog) = peers.MeshStateSnapshot();
         var peerList = peers.List();
         var enabledCount = peerList.OfType<JsonObject>().Count(p => p["syncEnabled"]?.GetValue<bool>() == true);
+        var aggregatedFolders = MeshFolderCatalog.AggregateFolders(folderCatalog, directory, LocalDeviceId, LocalDeviceName, "windows");
         lock (app.Db.Gate)
         {
             var result = active ? mesh.Info() : new JsonObject { ["deviceId"] = feature?.DeviceId ?? "" };
             result["mode"] = "mesh";
+            result["meshFolderProtocol"] = MeshFolderCatalog.ProtocolVersion;
             result["artistCoverProtocol"] = 1;
             result["folderCoverProtocol"] = 1;
             result["storage"] = app.Library.SyncRows.StorageStatus();
@@ -129,6 +145,7 @@ public sealed partial class GroupSyncService
             result["peerCount"] = peerList.Count;
             result["syncEnabledPeerCount"] = enabledCount;
             result["knownDirectoryCount"] = directory.Count;
+            result["meshFolderCount"] = aggregatedFolders.Count;
             result["revokedCount"] = revoked.Count;
             result["peers"] = peerList;
             return result;
@@ -254,7 +271,7 @@ public sealed partial class GroupSyncService
         var entry = new JsonObject
         {
             ["deviceId"] = deviceId,
-            ["name"] = Environment.MachineName,
+            ["name"] = LocalDeviceName,
             ["platform"] = "windows",
             ["pin"] = pin,
             ["lanEndpoints"] = lanEndpoints,
@@ -292,13 +309,15 @@ public sealed partial class GroupSyncService
     internal JsonObject BuildMeshPairingBundle(bool includeKey)
     {
         UpdateSelfDirectoryEntry();
+        ReconcileLocalFolderBindings(triggerSync: false);
         var (meshId, meshKey, _) = peers.MeshIdentity();
-        var (directory, revoked) = peers.MeshDirectorySnapshot();
+        var (directory, revoked, folderCatalog) = peers.MeshStateSnapshot();
         var bundle = new JsonObject
         {
             ["meshId"] = meshId,
             ["meshDirectory"] = directory,
             ["meshRevoked"] = revoked,
+            ["meshFolderCatalog"] = folderCatalog,
         };
         if (includeKey) bundle["meshKey"] = meshKey;
         return bundle;
@@ -361,7 +380,7 @@ public sealed partial class GroupSyncService
         var localEndpoint = app.LanSync?.PrimaryEndpointString();
         var auth = new MeshClientAuth(
             MeshKey: meshKey,
-            LocalName: Environment.MachineName,
+            LocalName: LocalDeviceName,
             LocalPin: localPin,
             LocalEndpoint: localEndpoint,
             OnMeshAuthenticated: (response, host, port) =>
@@ -378,20 +397,32 @@ public sealed partial class GroupSyncService
                     port,
                     response["lanEndpoints"] as JsonArray,
                     response["externalEndpoint"] as JsonObject);
-                ApplyRemoteDirectory(response["meshDirectory"] as JsonObject, response["meshRevoked"] as JsonObject, remoteName);
+                ApplyRemoteDirectory(
+                    response["meshDirectory"] as JsonObject,
+                    response["meshRevoked"] as JsonObject,
+                    remoteName,
+                    response["meshFolderCatalog"] as JsonObject);
                 NotifyChanged();
             });
         return new LanPeerClient(connection, auth);
     }
 
-    void ApplyRemoteDirectory(JsonObject? remoteDir, JsonObject? remoteRevoked, string introducerName)
+    void ApplyRemoteDirectory(
+        JsonObject? remoteDir,
+        JsonObject? remoteRevoked,
+        string introducerName,
+        JsonObject? remoteFolderCatalog = null)
     {
-        if (remoteDir is null && remoteRevoked is null) return;
+        if (remoteDir is null && remoteRevoked is null && remoteFolderCatalog is null) return;
         var localId = feature?.DeviceId ?? "";
         var localPin = app.LanSync?.TryExistingFingerprint() ?? "";
-        var newlyRevoked = peers.MergeMeshDirectory(remoteDir, remoteRevoked, localId, introducerName, localPin);
+        var newlyRevoked = peers.MergeMeshDirectory(remoteDir, remoteRevoked, localId, introducerName, localPin, remoteFolderCatalog);
         foreach (var revokedId in newlyRevoked)
+        {
             app.LanSync?.RevokeLocalOnly(revokedId);
+            app.WindowsReplicas?.RemoveForDevice(revokedId);
+        }
+        app.WindowsReplicas?.ReconcileAutoBindings();
     }
 
     public JsonArray Peers() => peers.List();
@@ -412,7 +443,7 @@ public sealed partial class GroupSyncService
         var pairArgs = new JsonObject
         {
             ["invitation"] = parsed.Invitation,
-            ["name"] = Environment.MachineName,
+            ["name"] = LocalDeviceName,
             ["platform"] = "windows",
         };
         var localPin = app.LanSync is { Port: > 0 } lan ? lan.Fingerprint : (app.LanSync?.TryExistingFingerprint() ?? "");
@@ -457,7 +488,11 @@ public sealed partial class GroupSyncService
                 remoteEntry["externalEndpoint"] = remoteExt.DeepClone();
             peers.UpsertDirectoryEntry(remoteEntry);
         }
-        ApplyRemoteDirectory(response["meshDirectory"] as JsonObject, response["meshRevoked"] as JsonObject, remoteName);
+        ApplyRemoteDirectory(
+            response["meshDirectory"] as JsonObject,
+            response["meshRevoked"] as JsonObject,
+            remoteName,
+            response["meshFolderCatalog"] as JsonObject);
         NotifyChanged();
 
         // Kick off an immediate peer sync (gossip + personal data + roots discovery).
@@ -474,9 +509,44 @@ public sealed partial class GroupSyncService
 
     public void Forget(string peerId)
     {
+        var conn = peers.TryConnection(peerId);
         peers.Forget(peerId);
         RemoveCachedPeerRoots(peerId);
+        app.WindowsReplicas?.RemoveForDevice(peerId);
+        if (conn is not null && S(conn["remoteDeviceId"]) is { Length: > 0 } remoteId)
+            app.WindowsReplicas?.RemoveForDevice(remoteId);
         NotifyChanged();
+    }
+
+    public void RevokeDevice(string deviceId) => RevokeDevices([deviceId]);
+
+    public void RevokeDevices(IEnumerable<string> deviceIds)
+    {
+        var localId = LocalDeviceId;
+        var revokedAny = false;
+        foreach (var raw in deviceIds)
+        {
+            var id = raw?.Trim() ?? "";
+            if (id.Length == 0 || string.Equals(id, localId, StringComparison.Ordinal)) continue;
+            var peerIds = peers.List().OfType<JsonObject>()
+                .Where(p => S(p["remoteDeviceId"]) == id || S(p["peerId"]) == id)
+                .Select(p => S(p["peerId"]))
+                .ToArray();
+            foreach (var pid in peerIds)
+            {
+                RemoveCachedPeerRoots(pid);
+                app.WindowsReplicas?.RemoveForDevice(pid);
+            }
+            app.WindowsReplicas?.RemoveForDevice(id);
+            app.LanSync?.Revoke(id);
+            RecordRevocation(id);
+            revokedAny = true;
+        }
+        if (revokedAny)
+        {
+            NotifyChanged();
+            _ = Task.Run(() => Synchronize(waitIfBusy: false));
+        }
     }
 
     internal JsonObject HandleMesh(string operation, string actor, JsonObject request, Action<Action> authorization)
@@ -489,20 +559,27 @@ public sealed partial class GroupSyncService
             {
                 selfObj["deviceId"] = actor;
                 var wrapper = new JsonObject { [actor] = selfObj.DeepClone() };
-                ApplyRemoteDirectory(wrapper, null, remoteName);
+                ApplyRemoteDirectory(wrapper, null, remoteName, null);
             }
-            ApplyRemoteDirectory(request["directory"] as JsonObject, request["revoked"] as JsonObject, remoteName);
+            ApplyRemoteDirectory(
+                request["directory"] as JsonObject,
+                request["revoked"] as JsonObject,
+                remoteName,
+                request["folderCatalog"] as JsonObject);
             UpdateSelfDirectoryEntry();
+            ReconcileLocalFolderBindings(triggerSync: false);
             var (meshId, _, _) = peers.MeshIdentity();
-            var (directory, revoked) = peers.MeshDirectorySnapshot();
+            var (directory, revoked, folderCatalog) = peers.MeshStateSnapshot();
             NotifyChanged();
             return new JsonObject
             {
                 ["meshSyncProtocol"] = 1,
+                ["meshFolderProtocol"] = MeshFolderCatalog.ProtocolVersion,
                 ["meshId"] = meshId,
                 ["deviceId"] = feature?.DeviceId ?? "",
                 ["directory"] = directory,
                 ["revoked"] = revoked,
+                ["folderCatalog"] = folderCatalog,
             };
         }
 
@@ -605,26 +682,42 @@ public sealed partial class GroupSyncService
             caps["lanEndpoints"] as JsonArray,
             caps["externalEndpoint"] as JsonObject);
 
-        // 1. Exchange mesh directory & revocations (auto-introducing all devices in the mesh).
+        // 1. Exchange mesh directory, folder catalog & revocations (auto-introducing all devices in the mesh).
         if (caps["meshSyncProtocol"]?.GetValue<int>() >= 1)
         {
+            ReconcileLocalFolderBindings(triggerSync: false);
             var (meshId, _, _) = peers.MeshIdentity();
-            var (directory, revoked) = peers.MeshDirectorySnapshot();
+            var (directory, revoked, folderCatalog) = peers.MeshStateSnapshot();
             var gossipReply = await client.Call("mesh_gossip", new JsonObject
             {
                 ["meshSyncProtocol"] = 1,
+                ["meshFolderProtocol"] = MeshFolderCatalog.ProtocolVersion,
                 ["meshId"] = meshId,
                 ["self"] = BuildSelfDirectoryEntry(),
                 ["directory"] = directory,
                 ["revoked"] = revoked,
+                ["folderCatalog"] = folderCatalog,
             }, cancellation);
-            ApplyRemoteDirectory(gossipReply["directory"] as JsonObject, gossipReply["revoked"] as JsonObject, remoteName);
+            var remoteCatalog = gossipReply["folderCatalog"] as JsonObject;
+            ApplyRemoteDirectory(
+                gossipReply["directory"] as JsonObject,
+                gossipReply["revoked"] as JsonObject,
+                remoteName,
+                remoteCatalog);
 
             // 2. Refresh this peer's advertised shared music folders for peer-to-peer file binding.
             try
             {
                 var rootsReply = await client.Call("roots", null, cancellation);
-                if (rootsReply["roots"] is JsonArray rootsArr) SaveCachedPeerRoots(peerId, rootsArr);
+                if (rootsReply["roots"] is JsonArray rootsArr)
+                {
+                    SaveCachedPeerRoots(peerId, rootsArr);
+                    if (remoteCatalog?[remoteDeviceId] is null)
+                    {
+                        peers.UpsertFallbackRemoteFolderCatalog(remoteDeviceId, rootsArr, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                        app.WindowsReplicas?.ReconcileAutoBindings();
+                    }
+                }
             }
             catch (Exception e) when (e is IOException or ArgumentException) { }
 

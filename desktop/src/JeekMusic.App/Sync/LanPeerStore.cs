@@ -126,6 +126,21 @@ internal sealed class LanPeerStore
         if (mesh["acceptedKeys"] is not JsonArray) { mesh["acceptedKeys"] = new JsonArray(); mutated = true; }
         if (mesh["directory"] is not JsonObject) { mesh["directory"] = new JsonObject(); mutated = true; }
         if (mesh["revoked"] is not JsonObject) { mesh["revoked"] = new JsonObject(); mutated = true; }
+        if (mesh["folderCatalog"] is not JsonObject) { mesh["folderCatalog"] = new JsonObject(); mutated = true; }
+        if (N(mesh["folderSyncMigration"]) < 1)
+        {
+            mesh["folderSyncMigration"] = 1;
+            if (state["peers"] is JsonObject peers)
+            {
+                foreach (var pair in peers)
+                {
+                    if (pair.Value is not JsonObject peer) continue;
+                    if (S(peer["source"]) == "mesh" && peer["syncEnabledExplicit"]?.GetValue<bool>() != true)
+                        peer["syncEnabled"] = true;
+                }
+            }
+            mutated = true;
+        }
         return mesh;
     }
 
@@ -185,6 +200,96 @@ internal sealed class LanPeerStore
         }
     }
 
+    public JsonObject MeshFolderCatalogSnapshot()
+    {
+        lock (gate)
+        {
+            var state = Read();
+            var mesh = EnsureMeshLocked(state, out var mutated);
+            if (mutated) Write(state);
+            return mesh["folderCatalog"]!.DeepClone().AsObject();
+        }
+    }
+
+    public (JsonObject Directory, JsonObject Revoked, JsonObject FolderCatalog) MeshStateSnapshot()
+    {
+        lock (gate)
+        {
+            var state = Read();
+            var mesh = EnsureMeshLocked(state, out var mutated);
+            if (mutated) Write(state);
+            return (
+                mesh["directory"]!.DeepClone().AsObject(),
+                mesh["revoked"]!.DeepClone().AsObject(),
+                mesh["folderCatalog"]!.DeepClone().AsObject());
+        }
+    }
+
+    public bool UpsertLocalFolderCatalog(string localDeviceId, JsonArray folders, long nowMs)
+    {
+        if (!MeshTrust.IsValidDeviceId(localDeviceId)) return false;
+        lock (gate)
+        {
+            var state = Read();
+            var mesh = EnsureMeshLocked(state, out _);
+            var catalog = mesh["folderCatalog"]!.AsObject();
+            var existing = catalog[localDeviceId] as JsonObject;
+            var candidate = MeshFolderCatalog.SanitizeDeviceFolders(new JsonObject
+            {
+                ["updatedAt"] = nowMs,
+                ["folders"] = folders.DeepClone(),
+            }, nowMs + MeshFolderCatalog.MaxFutureSkewMs);
+            var existingFoldersJson = existing?["folders"]?.ToJsonString();
+            var nextFoldersJson = candidate["folders"]!.ToJsonString();
+            if (existing is not null && string.Equals(existingFoldersJson, nextFoldersJson, StringComparison.Ordinal))
+                return false;
+            var prevTs = existing is not null ? N(existing["updatedAt"]) : 0L;
+            candidate["updatedAt"] = Math.Max(nowMs, prevTs + 1);
+            catalog[localDeviceId] = candidate;
+            Write(state);
+            return true;
+        }
+    }
+
+    public bool UpsertFallbackRemoteFolderCatalog(string remoteDeviceId, JsonArray roots, long nowMs)
+    {
+        if (!MeshTrust.IsValidDeviceId(remoteDeviceId)) return false;
+        lock (gate)
+        {
+            var state = Read();
+            var mesh = EnsureMeshLocked(state, out _);
+            if (mesh["revoked"]!.AsObject()[remoteDeviceId] is not null) return false;
+            var catalog = mesh["folderCatalog"]!.AsObject();
+            var existing = catalog[remoteDeviceId] as JsonObject;
+            var folders = new JsonArray();
+            foreach (var r in roots.OfType<JsonObject>())
+            {
+                if (r["revoked"]?.GetValue<bool>() == true) continue;
+                var name = S(r["name"]);
+                if (!MeshFolderCatalog.TryNormalizeName(name, out var validName)) continue;
+                folders.Add((JsonNode)new JsonObject
+                {
+                    ["name"] = validName,
+                    ["collectionId"] = MeshFolderCatalog.CollectionIdForName(validName),
+                    ["rootId"] = S(r["rootId"]),
+                    ["available"] = r["available"]?.GetValue<bool>() ?? true,
+                });
+            }
+            var candidate = MeshFolderCatalog.SanitizeDeviceFolders(new JsonObject
+            {
+                ["updatedAt"] = nowMs,
+                ["folders"] = folders,
+            }, nowMs + MeshFolderCatalog.MaxFutureSkewMs);
+            if (existing is not null && string.Equals(existing["folders"]?.ToJsonString(), candidate["folders"]!.ToJsonString(), StringComparison.Ordinal))
+                return false;
+            var prevTs = existing is not null ? N(existing["updatedAt"]) : 0L;
+            candidate["updatedAt"] = Math.Max(nowMs, prevTs + 1);
+            catalog[remoteDeviceId] = candidate;
+            Write(state);
+            return true;
+        }
+    }
+
     public void UpsertDirectoryEntry(JsonObject entry)
     {
         var deviceId = S(entry["deviceId"]);
@@ -206,12 +311,16 @@ internal sealed class LanPeerStore
         {
             var state = Read();
             var mesh = EnsureMeshLocked(state, out _);
+            var dir = mesh["directory"]!.AsObject();
+            var existingUpdatedAt = dir[deviceId] is JsonObject existingDir ? N(existingDir["updatedAt"]) : 0L;
             var revoked = mesh["revoked"]!.AsObject();
             var old = revoked[deviceId] is { } v ? N(v) : 0L;
-            if (timestampMs > old) revoked[deviceId] = timestampMs;
-            mesh["directory"]!.AsObject().Remove(deviceId);
+            var effectiveTs = Math.Max(timestampMs, existingUpdatedAt + 1);
+            if (effectiveTs > old) revoked[deviceId] = effectiveTs;
+            dir.Remove(deviceId);
+            mesh["folderCatalog"]!.AsObject().Remove(deviceId);
             var peers = state["peers"]!.AsObject();
-            foreach (var key in peers.Where(p => S(p.Value?["remoteDeviceId"]) == deviceId).Select(p => p.Key).ToArray())
+            foreach (var key in peers.Where(p => S(p.Value?["remoteDeviceId"]) == deviceId || p.Key == deviceId).Select(p => p.Key).ToArray())
                 peers.Remove(key);
             Write(state);
         }
@@ -245,7 +354,8 @@ internal sealed class LanPeerStore
         JsonObject? remoteRevoked,
         string localDeviceId,
         string introducerName,
-        string localPin)
+        string localPin,
+        JsonObject? remoteFolderCatalog = null)
     {
         lock (gate)
         {
@@ -260,11 +370,17 @@ internal sealed class LanPeerStore
                 introducerName);
             mesh["directory"] = merged.Directory;
             mesh["revoked"] = merged.Revoked;
+            mesh["folderCatalog"] = MeshFolderCatalog.MergeCatalog(
+                mesh["folderCatalog"]!.AsObject(),
+                remoteFolderCatalog,
+                merged.Revoked,
+                localDeviceId,
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
 
             var peers = state["peers"]!.AsObject();
             foreach (var revokedId in merged.NewlyRevokedDeviceIds)
             {
-                foreach (var key in peers.Where(p => S(p.Value?["remoteDeviceId"]) == revokedId).Select(p => p.Key).ToArray())
+                foreach (var key in peers.Where(p => S(p.Value?["remoteDeviceId"]) == revokedId || p.Key == revokedId).Select(p => p.Key).ToArray())
                     peers.Remove(key);
             }
 
@@ -272,7 +388,7 @@ internal sealed class LanPeerStore
             {
                 var pin = S(discovered["pin"]);
                 if (pin.Length == 0 || string.Equals(pin, localPin, StringComparison.OrdinalIgnoreCase)) continue;
-                UpsertPeerFromDirectoryLocked(peers, discovered, localDeviceId, defaultSyncEnabled: false, source: "mesh", introducerName: S(discovered["introducedBy"]).Length > 0 ? S(discovered["introducedBy"]) : introducerName);
+                UpsertPeerFromDirectoryLocked(peers, discovered, localDeviceId, defaultSyncEnabled: true, source: "mesh", introducerName: S(discovered["introducedBy"]).Length > 0 ? S(discovered["introducedBy"]) : introducerName);
             }
 
             Write(state);
@@ -379,7 +495,7 @@ internal sealed class LanPeerStore
             foreach (var p in peers)
             {
                 if (p.Value is not JsonObject obj) continue;
-                var syncEnabled = obj["syncEnabled"]?.GetValue<bool>() ?? (S(obj["source"]) != "mesh");
+                var syncEnabled = obj["syncEnabled"]?.GetValue<bool>() ?? true;
                 items.Add((JsonNode)new JsonObject
                 {
                     ["peerId"] = p.Key,
@@ -407,9 +523,12 @@ internal sealed class LanPeerStore
     {
         lock (gate)
         {
-            var peers = Read()["peers"]!.AsObject();
+            var state = Read();
+            var mesh = EnsureMeshLocked(state, out var mutated);
+            if (mutated) Write(state);
+            var peers = state["peers"]!.AsObject();
             return peers
-                .Where(p => p.Value is JsonObject obj && (obj["syncEnabled"]?.GetValue<bool>() ?? (S(obj["source"]) != "mesh")))
+                .Where(p => p.Value is JsonObject obj && (obj["syncEnabled"]?.GetValue<bool>() ?? true))
                 .Select(p => p.Key)
                 .ToArray();
         }
@@ -423,6 +542,7 @@ internal sealed class LanPeerStore
             var peers = state["peers"]!.AsObject();
             if (peers[peerId] is not JsonObject entry) throw new ArgumentException("Unknown PC connection");
             entry["syncEnabled"] = enabled;
+            entry["syncEnabledExplicit"] = true;
             Write(state);
         }
     }

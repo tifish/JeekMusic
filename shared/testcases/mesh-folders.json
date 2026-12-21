@@ -1,0 +1,32 @@
+{
+  "collectionIds": [
+    { "name": "Music", "collectionId": "fn_80f189984e5ca70287d13342f6daa0db" },
+    { "name": "  music  ", "collectionId": "fn_80f189984e5ca70287d13342f6daa0db" },
+    { "name": "MUSIC", "collectionId": "fn_80f189984e5ca70287d13342f6daa0db" },
+    { "name": "Classical", "collectionId": "fn_25d9548a80c751e282183876990e49a6" },
+    { "name": "古典音乐", "collectionId": "fn_db34f0242f44bf9e3e8bf53a2466ec72" },
+    { "name": "Café", "collectionId": "fn_850f7dc43910ff890f8879c0ed26fe69" },
+    { "name": "Cafe\u0301", "collectionId": "fn_850f7dc43910ff890f8879c0ed26fe69" },
+    { "name": "My Lossless", "collectionId": "fn_5409b84c0db0424557984cc442e6953e" },
+    { "name": "Drive_D", "collectionId": "fn_efdf0a64a69ceb66a6cd9be0d6fc9d36" }
+  ],
+  "invalidNames": [
+    "",
+    "   ",
+    ".",
+    "..",
+    "Music.",
+    "A/B",
+    "A\\B",
+    "C:Music",
+    "bad*name",
+    "bad?name",
+    "line\nbreak"
+  ],
+  "deriveLocalNames": [
+    { "path": "D:\\Music\\Classical\\", "expected": "Classical" },
+    { "path": "E:/Audio/古典音乐", "expected": "古典音乐" },
+    { "path": "D:\\", "expected": "Drive_D" },
+    { "path": "d:", "expected": "Drive_D" }
+  ]
+}

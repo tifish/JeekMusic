@@ -39,8 +39,8 @@ public sealed class McpTools
         Tool("sync_backups", "List, restore or purge durable backups for one outgoing Windows mappingId. List pages at most 100 retained receipts. Restore/purge requires paused mapping and receipt, checks native directory identity, and reuses conditional file recovery; restore refuses a live file edited since this backup. Purge requires an acknowledged transaction. Never deletes music during unbind. Production and development share this service.", """
         "action":{"type":"string","enum":["list","restore","purge"]},"mappingId":{"type":"string","minLength":32,"maxLength":32},"receipt":{"type":"string","minLength":64,"maxLength":64},"offset":{"type":"integer","minimum":0}
         """, ["action","mappingId"], destructive:true),
-        Tool("sync_collections", "Peer-to-peer shared music folders. list returns this PC's auto-shared localRoots, cached peer remoteRoots, and local collection bindings. roots requires peerId and fetches that peer's live shared folders. bind requires peerId, rootId (or collectionId) and registered folderId; preserves historical metadata clocks, allows multiple peers sharing the same collectionId to bind to the same local folder, rejects overlapping unrelated folders, and creates a paused file mapping. unbind requires paused mappingId with no unfinished transactions; keeps music and personal-data references.", """
-        "action":{"type":"string","enum":["list","roots","bind","unbind"]},"peerId":{"type":"string","minLength":1,"maxLength":64},"rootId":{"type":"string","minLength":32,"maxLength":32},"collectionId":{"type":"string","minLength":32,"maxLength":32},"folderId":{"type":"integer","minimum":1},"mappingId":{"type":"string","minLength":32,"maxLength":32}
+        Tool("sync_collections", "Peer-to-peer Mesh folder-name shared music folders. list returns this PC's localRoots, cached remoteRoots, aggregated meshFolders across all non-revoked devices, redacted folderCatalog (no local paths or URIs), and local collection bindings. roots requires peerId and fetches that peer's live shared folders. bind requires peerId, rootId (or collectionId) and registered folderId. bind_folder binds a logical folder name to a local directory path and auto-syncs with matching peers. clear_folder unbinds the local path for a collectionId without deleting files. unbind requires paused mappingId with no unfinished transactions.", """
+        "action":{"type":"string","enum":["list","roots","bind","unbind","bind_folder","clear_folder"]},"peerId":{"type":"string","minLength":1,"maxLength":64},"rootId":{"type":"string","minLength":32,"maxLength":32},"collectionId":{"type":"string","minLength":32,"maxLength":64},"folderId":{"type":"integer","minimum":1},"mappingId":{"type":"string","minLength":32,"maxLength":32},"name":{"type":"string","minLength":1,"maxLength":128},"path":{"type":"string","minLength":1,"maxLength":1024}
         """, ["action"]),
         Tool("sync_control", "Control one explicit Windows outgoing file mappingId through the production scheduler. start/resume enables this mapping; sync runs a bounded round, requiring enabled state. pause/cancel persists pause and interrupts only its current network/file work, retaining pending receipts and backups. File comparison uses mtime, size, then last edit, with conditional commits. Cancellation never means a committed file was undone. A prepared receipt whose target was edited after a crash becomes a retained conflict; retry creates a new conditional operation and keeps all backups.", """
         "action":{"type":"string","enum":["start","resume","sync","pause","cancel"]},"mappingId":{"type":"string","minLength":32,"maxLength":32}
@@ -275,6 +275,8 @@ public sealed class McpTools
                 ("sync_collections","list")=>Array.Empty<string>(),
                 ("sync_collections","roots")=>["peerId"],
                 ("sync_collections","bind")=>["peerId","rootId","collectionId","folderId"],
+                ("sync_collections","bind_folder")=>["name","path"],
+                ("sync_collections","clear_folder")=>["collectionId"],
                 ("sync_collections","unbind")=>["mappingId"],
                 ("sync_control",_)=>["mappingId"],
                 ("sync_conflicts","choose")=>["mappingId","id","replicaId","version"],
@@ -297,6 +299,15 @@ public sealed class McpTools
                 var targetId=a["rootId"]?.GetValue<string>()??a["collectionId"]!.GetValue<string>();
                 var folderId=a["folderId"]!.GetValue<long>();
                 return await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(()=>app.WindowsReplicas.Bind(peerId,targetId,folderId));
+            }
+            if(action=="bind_folder")
+            {
+                return await app.GroupSync.BindMeshFolderAsync(a["name"]!.GetValue<string>(), a["path"]!.GetValue<string>());
+            }
+            if(action=="clear_folder")
+            {
+                app.GroupSync.ClearMeshFolderLocalPath(a["collectionId"]!.GetValue<string>());
+                return app.GroupSync.Collections();
             }
             return await Task.Run(()=>action switch {
                 "unbind"=>app.WindowsReplicas.Control(mapping!,"unbind"),
@@ -328,8 +339,8 @@ public sealed class McpTools
                 }
                 if(action=="sync")return await app.GroupSync.Synchronize(a["peerId"]?.GetValue<string>());
                 if(action=="forget") { var pid=a["peerId"]!.GetValue<string>();app.WindowsReplicas.CancelForPeer(pid);app.GroupSync.Forget(pid); }
-                if(action=="revoke") { app.LanSync.Revoke(a["deviceId"]!.GetValue<string>()); }
-                return new JsonObject { ["peers"]=app.GroupSync.Peers() };
+                if(action=="revoke") { app.GroupSync.RevokeDevice(a["deviceId"]!.GetValue<string>()); }
+                return new JsonObject { ["peers"]=app.GroupSync.Peers(), ["devices"]=app.GroupSync.MeshDevices() };
             }
             var meshAllowed=action=="sync"?new[] { "peerId" }:Array.Empty<string>();
             if(a.Any(p=>p.Key!="action" && !meshAllowed.Contains(p.Key)))throw new ArgumentException("Invalid action arguments");

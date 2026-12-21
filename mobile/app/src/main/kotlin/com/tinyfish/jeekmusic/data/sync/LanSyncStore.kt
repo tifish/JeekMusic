@@ -121,6 +121,7 @@ class LanSyncStore @Inject constructor(@param:ApplicationContext context: Contex
         peers().singleOrNull { it.getString("peerId") == peerId }?.let { LanPeerSettings.isSyncEnabled(it) } == true
     fun setPeerSyncEnabled(peerId: String, enabled: Boolean) = updatePeer(peerId) { peer ->
         peer.put("syncEnabled", enabled)
+        peer.put("syncEnabledExplicit", true)
     }
 
     data class MeshIdentity(val meshId: String, val meshKey: String, val allKeys: List<String>)
@@ -132,6 +133,7 @@ class LanSyncStore @Inject constructor(@param:ApplicationContext context: Contex
         if (mesh.optJSONArray("acceptedKeys") == null) mesh.put("acceptedKeys", JSONArray())
         if (mesh.optJSONObject("directory") == null) mesh.put("directory", JSONObject())
         if (mesh.optJSONObject("revoked") == null) mesh.put("revoked", JSONObject())
+        if (mesh.optJSONObject("folderCatalog") == null) mesh.put("folderCatalog", JSONObject())
         return mesh
     }
 
@@ -182,11 +184,131 @@ class LanSyncStore @Inject constructor(@param:ApplicationContext context: Contex
         return dir to rev
     }
 
+    fun meshStateSnapshot(): Triple<JSONObject, JSONObject, JSONObject> {
+        val state = read()
+        val mesh = state.optJSONObject("mesh")
+        val dir = mesh?.optJSONObject("directory")?.let { JSONObject(it.toString()) } ?: JSONObject()
+        val rev = mesh?.optJSONObject("revoked")?.let { JSONObject(it.toString()) } ?: JSONObject()
+        val cat = mesh?.optJSONObject("folderCatalog")?.let { JSONObject(it.toString()) } ?: JSONObject()
+        return Triple(dir, rev, cat)
+    }
+
+    fun meshFolderCatalogSnapshot(): JSONObject = meshStateSnapshot().third
+
+    fun localFolders(): List<JSONObject> {
+        val obj = read().optJSONObject("localFolders") ?: return emptyList()
+        return buildList {
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                obj.optJSONObject(key)?.let { add(JSONObject(it.toString())) }
+            }
+        }
+    }
+
+    fun saveLocalFolder(folder: JSONObject) = update(false) { state ->
+        val obj = state.optJSONObject("localFolders") ?: JSONObject().also { state.put("localFolders", it) }
+        obj.put(folder.getString("collectionId"), JSONObject(folder.toString()))
+    }
+
+    fun removeLocalFolder(collectionId: String) = update(false) { state ->
+        state.optJSONObject("localFolders")?.remove(collectionId)
+        val existingMappings = state.optJSONArray("mappings")
+        if (existingMappings != null) {
+            val kept = JSONArray()
+            for (i in 0 until existingMappings.length()) {
+                val m = existingMappings.getJSONObject(i)
+                if (m.optString("collectionId") != collectionId) kept.put(m)
+            }
+            state.put("mappings", kept)
+        }
+    }
+
+    fun upsertLocalFolderCatalog(localDeviceId: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (!MeshTrust.isValidDeviceId(localDeviceId)) return false
+        var changed = false
+        update(false) { state ->
+            val mesh = ensureMeshObject(state)
+            val catalog = mesh.getJSONObject("folderCatalog")
+            val foldersArr = JSONArray()
+            val localObj = state.optJSONObject("localFolders")
+            if (localObj != null) {
+                val keys = localObj.keys()
+                while (keys.hasNext()) {
+                    val item = localObj.optJSONObject(keys.next()) ?: continue
+                    val name = MeshFolderCatalog.tryNormalizeName(item.optString("name")) ?: continue
+                    foldersArr.put(
+                        JSONObject()
+                            .put("name", name)
+                            .put("collectionId", MeshFolderCatalog.collectionIdForName(name))
+                            .put("rootId", "")
+                            .put("available", item.optBoolean("enabled", true)),
+                    )
+                }
+            }
+            val candidate = MeshFolderCatalog.sanitizeDeviceFolders(
+                JSONObject().put("updatedAt", nowMs).put("folders", foldersArr),
+                nowMs + MeshFolderCatalog.MAX_FUTURE_SKEW_MS,
+            )
+            val existing = catalog.optJSONObject(localDeviceId)
+            val sameFolders = existing != null &&
+                existing.optJSONArray("folders")?.toString() == candidate.optJSONArray("folders")?.toString()
+            if (!sameFolders) {
+                val prevTs = existing?.optLong("updatedAt", 0L) ?: 0L
+                candidate.put("updatedAt", maxOf(nowMs, prevTs + 1))
+                catalog.put(localDeviceId, candidate)
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    fun upsertFallbackRemoteFolderCatalog(
+        remoteDeviceId: String,
+        roots: List<JSONObject>,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        if (!MeshTrust.isValidDeviceId(remoteDeviceId)) return false
+        var changed = false
+        update(false) { state ->
+            val mesh = ensureMeshObject(state)
+            if (mesh.getJSONObject("revoked").optLong(remoteDeviceId, 0L) > 0L) return@update
+            val catalog = mesh.getJSONObject("folderCatalog")
+            val foldersArr = JSONArray()
+            for (r in roots) {
+                if (r.optBoolean("revoked", false)) continue
+                val name = MeshFolderCatalog.tryNormalizeName(r.optString("name")) ?: continue
+                foldersArr.put(
+                    JSONObject()
+                        .put("name", name)
+                        .put("collectionId", MeshFolderCatalog.collectionIdForName(name))
+                        .put("rootId", r.optString("rootId"))
+                        .put("available", r.optBoolean("available", true)),
+                )
+            }
+            val candidate = MeshFolderCatalog.sanitizeDeviceFolders(
+                JSONObject().put("updatedAt", nowMs).put("folders", foldersArr),
+                nowMs + MeshFolderCatalog.MAX_FUTURE_SKEW_MS,
+            )
+            val existing = catalog.optJSONObject(remoteDeviceId)
+            val sameFolders = existing != null &&
+                existing.optJSONArray("folders")?.toString() == candidate.optJSONArray("folders")?.toString()
+            if (!sameFolders) {
+                val prevTs = existing?.optLong("updatedAt", 0L) ?: 0L
+                candidate.put("updatedAt", maxOf(nowMs, prevTs + 1))
+                catalog.put(remoteDeviceId, candidate)
+                changed = true
+            }
+        }
+        return changed
+    }
+
     fun mergeMeshDirectory(
         remoteDirectory: JSONObject?,
         remoteRevoked: JSONObject?,
         localDeviceId: String,
         introducerName: String,
+        remoteFolderCatalog: JSONObject? = null,
     ): List<String> {
         var revokedIds: List<String> = emptyList()
         val removedPeerIds = mutableSetOf<String>()
@@ -202,16 +324,26 @@ class LanSyncStore @Inject constructor(@param:ApplicationContext context: Contex
             )
             mesh.put("directory", merged.directory)
             mesh.put("revoked", merged.revoked)
+            mesh.put(
+                "folderCatalog",
+                MeshFolderCatalog.mergeCatalog(
+                    mesh.optJSONObject("folderCatalog"),
+                    remoteFolderCatalog,
+                    merged.revoked,
+                    localDeviceId,
+                    System.currentTimeMillis(),
+                ),
+            )
             revokedIds = merged.newlyRevokedDeviceIds
 
             val peersList = LanPeerSettings.rows(state).toMutableList()
             if (revokedIds.isNotEmpty()) {
                 for (peer in peersList) {
-                    if (peer.optString("remoteDeviceId") in revokedIds) {
+                    if (peer.optString("remoteDeviceId") in revokedIds || peer.optString("peerId") in revokedIds) {
                         peer.optString("peerId").takeIf { it.isNotEmpty() }?.let(removedPeerIds::add)
                     }
                 }
-                peersList.removeAll { it.optString("remoteDeviceId") in revokedIds }
+                peersList.removeAll { it.optString("remoteDeviceId") in revokedIds || it.optString("peerId") in revokedIds }
                 if (removedPeerIds.isNotEmpty()) {
                     val existingMappings = state.optJSONArray("mappings")
                     if (existingMappings != null) {
@@ -248,7 +380,7 @@ class LanSyncStore @Inject constructor(@param:ApplicationContext context: Contex
                     peer.put("source", "mesh")
                     val by = discovered.optString("introducedBy").ifEmpty { introducerName }
                     if (by.isNotEmpty()) peer.put("introducedBy", by)
-                    peer.put("syncEnabled", false)
+                    peer.put("syncEnabled", true)
                 }
                 val lanArr = discovered.optJSONArray("lanEndpoints")
                 if (lanArr != null && lanArr.length() > 0) {
@@ -294,14 +426,56 @@ class LanSyncStore @Inject constructor(@param:ApplicationContext context: Contex
         }
     }
 
-    fun recordRevocation(deviceId: String, timestampMs: Long = System.currentTimeMillis()) {
-        if (!MeshTrust.isValidDeviceId(deviceId)) return
+    fun recordRevocation(deviceId: String, timestampMs: Long = System.currentTimeMillis()) =
+        revokeDevices(listOf(deviceId), localDeviceId = "", timestampMs = timestampMs)
+
+    fun revokeDevices(
+        deviceIds: Collection<String>,
+        localDeviceId: String,
+        timestampMs: Long = System.currentTimeMillis(),
+    ): Set<String> {
+        val removedPeerIds = mutableSetOf<String>()
         update(false) { state ->
             val mesh = ensureMeshObject(state)
+            val dir = mesh.getJSONObject("directory")
             val rev = mesh.getJSONObject("revoked")
-            if (timestampMs > rev.optLong(deviceId, 0L)) rev.put(deviceId, timestampMs)
-            mesh.getJSONObject("directory").remove(deviceId)
+            val catalog = mesh.getJSONObject("folderCatalog")
+            val peersList = LanPeerSettings.rows(state).toMutableList()
+            for (raw in deviceIds) {
+                val id = raw.trim()
+                if (id.isEmpty() || id == localDeviceId) continue
+                val existingUpdated = dir.optJSONObject(id)?.optLong("updatedAt", 0L) ?: 0L
+                val effectiveTs = maxOf(timestampMs, existingUpdated + 1)
+                if (MeshTrust.isValidDeviceId(id)) {
+                    if (effectiveTs > rev.optLong(id, 0L)) rev.put(id, effectiveTs)
+                }
+                dir.remove(id)
+                catalog.remove(id)
+                for (peer in peersList) {
+                    if (peer.optString("remoteDeviceId") == id || peer.optString("peerId") == id) {
+                        peer.optString("peerId").takeIf { it.isNotEmpty() }?.let(removedPeerIds::add)
+                    }
+                }
+                peersList.removeAll { it.optString("remoteDeviceId") == id || it.optString("peerId") == id }
+            }
+            if (removedPeerIds.isNotEmpty()) {
+                val existingMappings = state.optJSONArray("mappings")
+                if (existingMappings != null) {
+                    val kept = JSONArray()
+                    for (i in 0 until existingMappings.length()) {
+                        val m = existingMappings.getJSONObject(i)
+                        if (m.optString("peerId") !in removedPeerIds) kept.put(m)
+                    }
+                    state.put("mappings", kept)
+                }
+                if (state.optString("primaryPeerId") in removedPeerIds) state.put("primaryPeerId", "")
+            }
+            state.put("peers", JSONArray(peersList))
         }
+        if (removedPeerIds.isNotEmpty()) {
+            _liveRoutes.update { it - removedPeerIds }
+        }
+        return removedPeerIds
     }
     fun primaryPeerId(): String = read().optString("primaryPeerId")
     fun selectedPeerId(): String = read().optString("selectedPeerId")

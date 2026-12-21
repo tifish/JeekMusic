@@ -42,8 +42,18 @@ internal object LanPeerSettings {
             seedDualEndpoints(peer)
             if (!peer.has("source")) peer.put("source", "paired")
             if (!peer.has("authorized")) peer.put("authorized", true)
-            if (!peer.has("syncEnabled")) peer.put("syncEnabled", peer.optString("source") != "mesh")
+            if (!peer.has("syncEnabled")) peer.put("syncEnabled", true)
         }
+        val mesh = state.optJSONObject("mesh")
+        if (mesh != null && mesh.optInt("folderSyncMigration", 0) < 1) {
+            mesh.put("folderSyncMigration", 1)
+            for (peer in peers) {
+                if (peer.optString("source") == "mesh" && !peer.optBoolean("syncEnabledExplicit", false)) {
+                    peer.put("syncEnabled", true)
+                }
+            }
+        }
+        migrateLocalFolders(state)
         val primary = state.optString("primaryPeerId")
         val connection = peers.singleOrNull { it.getString("peerId") == primary }
         if (connection != null) state.put("connection", JSONObject(connection.toString())) else state.remove("connection")
@@ -98,11 +108,12 @@ internal object LanPeerSettings {
         val peer = JSONObject(connection.toString()).put("peerId", id)
         if (!peer.has("source")) peer.put("source", "paired")
         if (!peer.has("authorized")) peer.put("authorized", true)
-        if (!peer.has("syncEnabled")) peer.put("syncEnabled", peer.optString("source") != "mesh")
+        if (!peer.has("syncEnabled")) peer.put("syncEnabled", true)
         if (index >= 0) {
             val old = peers[index]
-            if (old.has("syncEnabled") && peer.optString("source") != "paired") {
+            if (old.has("syncEnabled") && old.optBoolean("syncEnabledExplicit", false) && peer.optString("source") != "paired") {
                 peer.put("syncEnabled", old.optBoolean("syncEnabled", true))
+                peer.put("syncEnabledExplicit", true)
             }
             old.optJSONObject("schedule")?.let { oldSchedule ->
                 val nextSchedule = JSONObject(oldSchedule.toString())
@@ -121,7 +132,40 @@ internal object LanPeerSettings {
     }
 
     fun isSyncEnabled(peer: JSONObject): Boolean =
-        peer.optBoolean("syncEnabled", peer.optString("source") != "mesh")
+        peer.optBoolean("syncEnabled", true)
+
+    private fun migrateLocalFolders(state: JSONObject) {
+        if (state.has("localFolders")) return
+        val mappings = state.optJSONArray("mappings") ?: return
+        val localFolders = JSONObject()
+        val now = System.currentTimeMillis()
+        for (i in 0 until mappings.length()) {
+            val m = mappings.optJSONObject(i) ?: continue
+            if (!LanMappingTargets.isCurrent(m)) continue
+            val rawName = m.optString("name").ifBlank { m.optString("relative").trimEnd('/').substringAfterLast('/') }
+            val name = MeshFolderCatalog.tryNormalizeName(rawName) ?: MeshFolderCatalog.deriveLocalFolderName(m.optString("relative"), rawName)
+            val cid = MeshFolderCatalog.collectionIdForName(name)
+            m.put("name", name)
+            m.put("collectionId", cid)
+            m.put("selection", JSONArray().put(""))
+            if (!localFolders.has(cid)) {
+                localFolders.put(
+                    cid,
+                    JSONObject()
+                        .put("collectionId", cid)
+                        .put("name", name)
+                        .put("treeUri", m.optString("treeUri"))
+                        .put("documentId", m.optString("documentId"))
+                        .put("volume", m.optString("volume"))
+                        .put("relative", m.optString("relative"))
+                        .put("direction", m.optString("direction", FileReconciliation.DIRECTION_SEND_RECEIVE))
+                        .put("enabled", m.optBoolean("enabled", true))
+                        .put("updatedAt", now),
+                )
+            }
+        }
+        state.put("localFolders", localFolders)
+    }
 
     fun sameMapping(left: JSONObject, right: JSONObject) =
         left.optString("peerId") == right.optString("peerId") && left.getString("rootId") == right.getString("rootId")

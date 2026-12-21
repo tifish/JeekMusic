@@ -45,6 +45,9 @@ import com.tinyfish.jeekmusic.data.sync.LanMappingBusyException
 import com.tinyfish.jeekmusic.data.sync.LanPeerRoute
 import com.tinyfish.jeekmusic.data.sync.LanPeerSettings
 import com.tinyfish.jeekmusic.data.sync.LanSyncService
+import com.tinyfish.jeekmusic.data.sync.MeshDeviceItem
+import com.tinyfish.jeekmusic.data.sync.MeshFolderCatalog
+import com.tinyfish.jeekmusic.data.sync.MeshFolderItem
 import com.tinyfish.jeekmusic.data.sync.SyncNetworkPolicy
 import com.tinyfish.jeekmusic.data.sync.LanInvitation
 import com.tinyfish.jeekmusic.data.sync.LanProtocol
@@ -80,6 +83,13 @@ fun LanSyncSettings(lan: LanSyncService) {
     var managingExcludedWifis by remember { mutableStateOf(false) }
     var resumeCount by remember { mutableIntStateOf(0) }
     var clockTick by remember { mutableIntStateOf(0) }
+    var localDeviceId by remember { mutableStateOf("") }
+    var localDeviceName by remember { mutableStateOf(Build.MODEL) }
+    LaunchedEffect(revision, storeRevision, resumeCount) {
+        val (id, name) = runCatching { lan.localDeviceIdentity() }.getOrDefault("" to Build.MODEL)
+        localDeviceId = id
+        localDeviceName = name
+    }
     val localNetworkPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         localNetworkGranted = allowed || SyncNetworkPolicy.hasLocalNetworkPermission(context)
     }
@@ -92,9 +102,16 @@ fun LanSyncSettings(lan: LanSyncService) {
     }
     val peers = remember(revision, storeRevision) { lan.store.peers() }
     val selectedPeer = remember(revision, storeRevision) { lan.store.selectedPeerId() }
-    val mappings = remember(revision, storeRevision) { lan.store.mappings().filter { it.optString("peerId") == selectedPeer } }
-    val connection = peers.singleOrNull { it.getString("peerId") == selectedPeer }
-    val paired = connection != null
+    val allMappings = remember(revision, storeRevision) { lan.store.mappings() }
+    val meshDevices = remember(revision, storeRevision, localDeviceId, localDeviceName) {
+        lan.meshDevices(localDeviceId, localDeviceName)
+    }
+    val meshFolders = remember(revision, storeRevision, localDeviceId, localDeviceName) {
+        lan.meshFolders(localDeviceId, localDeviceName)
+    }
+    val nonSelfDevices = remember(meshDevices) { meshDevices.filterNot { it.isSelf } }
+    val paired = peers.isNotEmpty()
+    val enabledMappings = allMappings.any { LanMappingTargets.isCurrent(it) && it.optBoolean("enabled", true) }
     val nowMs = remember(clockTick, revision, storeRevision, schedule.backoffUntil) { System.currentTimeMillis() }
     val nextBackoffExpiry = remember(peers, schedule.backoffUntil, nowMs) {
         buildList {
@@ -111,9 +128,12 @@ fun LanSyncSettings(lan: LanSyncService) {
         delay(waitMs)
         clockTick++
     }
-    LaunchedEffect(selectedPeer, network.wifiOnly, network.wifiConnected, network.blockedWifiSsid, localNetworkGranted, resumeCount) {
-        if (selectedPeer.isNotEmpty()) {
-            lan.probeConnection(selectedPeer, showChecking = liveRoutes[selectedPeer] == null)
+    LaunchedEffect(peers.map { it.optString("peerId") }, network.wifiOnly, network.wifiConnected, network.blockedWifiSsid, localNetworkGranted, resumeCount) {
+        for (peer in peers) {
+            val id = peer.optString("peerId")
+            if (id.isNotEmpty()) {
+                lan.probeConnection(id, showChecking = liveRoutes[id] == null)
+            }
         }
     }
     var scanning by remember { mutableStateOf(false) }
@@ -125,36 +145,58 @@ fun LanSyncSettings(lan: LanSyncService) {
     }
     var pairing by remember { mutableStateOf(false) }
     var invitation by remember { mutableStateOf("") }
-    var roots by remember { mutableStateOf<List<JSONObject>?>(null) }
-    var choosingRoots by remember { mutableStateOf(false) }
-    var rootsError by remember { mutableStateOf<String?>(null) }
-    var editing by remember { mutableStateOf<JSONObject?>(null) }
+    var creatingFolder by remember { mutableStateOf(false) }
+    var pendingBindFolderName by remember { mutableStateOf<String?>(null) }
+    var pendingClearFolder by remember { mutableStateOf<MeshFolderItem?>(null) }
+    var pendingRevokeDevice by remember { mutableStateOf<MeshDeviceItem?>(null) }
+    var bulkCleaningDevices by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
-    var forget by remember { mutableStateOf<JSONObject?>(null) }
-    var forgetPeer by remember { mutableStateOf<JSONObject?>(null) }
     var details by rememberSaveable { mutableStateOf(false) }
-    val enabledMappings = mappings.any { LanMappingTargets.isCurrent(it) && it.optBoolean("enabled", true) }
-    suspend fun refreshRoots() {
-        busy = true; rootsError = null
-        try { roots = lan.roots() }
-        catch (e: CancellationException) { throw e }
-        catch (e: Exception) { rootsError = resources.getString(R.string.lan_roots_failed, e.message.orEmpty()) }
-        finally { busy = false }
+
+    val audioPermission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        val folderName = pendingBindFolderName
+        pendingBindFolderName = null
+        if (uri != null && !folderName.isNullOrBlank()) {
+            scope.launch {
+                busy = true
+                try {
+                    lan.bindLocalFolder(folderName, uri)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: LanMappingBusyException) {
+                    error = resources.getString(R.string.lan_mapping_busy)
+                } catch (e: Exception) {
+                    error = e.message ?: e.javaClass.simpleName
+                } finally {
+                    busy = false
+                }
+            }
+        }
     }
+    val audioPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        if (allowed) {
+            folderPicker.launch(null)
+        } else {
+            pendingBindFolderName = null
+            error = resources.getString(R.string.permission_needed)
+        }
+    }
+    fun launchFolderPicker(folderName: String) {
+        pendingBindFolderName = folderName
+        if (ContextCompat.checkSelfPermission(context, audioPermission) == PackageManager.PERMISSION_GRANTED) {
+            folderPicker.launch(null)
+        } else {
+            audioPermissionLauncher.launch(audioPermission)
+        }
+    }
+
     Column(Modifier.fillMaxWidth()) {
+        // ── 1. 连接与配对 ──
         SettingsSectionHeader(stringResource(R.string.sync_connection))
         SettingSummary(stringResource(R.string.lan_intro), Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-        if (connection != null) {
-            val liveRoute = liveRoutes[selectedPeer]
-            PeerConnectionStatusCard(
-                peer = connection,
-                liveRoute = liveRoute,
-                enabled = !busy,
-                onRecheck = { scope.launch { lan.probeConnection(selectedPeer, showChecking = true) } },
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp).testTag("lan_connection"),
-            )
-        } else {
+        if (!paired) {
             SettingSummary(
                 stringResource(R.string.sync_not_paired),
                 Modifier.padding(horizontal = 16.dp, vertical = 8.dp).testTag("lan_connection"),
@@ -190,42 +232,7 @@ fun LanSyncSettings(lan: LanSyncService) {
                 }
             }
         }
-        for (peer in peers) {
-            val id = peer.getString("peerId")
-            val peerLiveRoute = liveRoutes[id]
-            val summary = stringResource(peerRowSummaryRes(peer, selectedPeer, peerLiveRoute, nowMs))
-            val source = peer.optString("source", "paired")
-            val introducer = peer.optString("introducedBy")
-            val authSummary = when {
-                source == "mesh" && introducer.isNotEmpty() -> stringResource(R.string.sync_peer_mesh_by, introducer)
-                source == "mesh" -> stringResource(R.string.sync_peer_mesh_auto)
-                else -> stringResource(R.string.sync_peer_direct_paired)
-            }
-            val syncEnabled = LanPeerSettings.isSyncEnabled(peer)
-            SettingItem(
-                peer.optString("name", peer.optString("host")),
-                summary = "${formatPeerEndpoints(peer, peerLiveRoute)}\n$authSummary · $summary",
-                enabled = !busy,
-                modifier = Modifier.testTag("sync_peer_$id"),
-                onClick = { lan.selectPeer(id); roots = null; rootsError = null },
-            )
-            SwitchRow(
-                title = stringResource(R.string.sync_peer_enable_sync),
-                summary = if (syncEnabled) stringResource(R.string.sync_peer_sync_on_help) else stringResource(R.string.sync_peer_sync_off_help),
-                checked = syncEnabled,
-                enabled = !busy,
-                modifier = Modifier.testTag("sync_peer_enabled_$id"),
-                onChange = { lan.setPeerSyncEnabled(id, it) },
-            )
-        }
         if (paired) {
-            SettingItem(
-                stringResource(R.string.sync_peer_forget),
-                summary = stringResource(R.string.sync_peer_forget_help),
-                enabled = !busy && !status.running,
-                modifier = Modifier.testTag("sync_peer_forget"),
-                onClick = { forgetPeer = connection },
-            )
             SettingItem(
                 stringResource(R.string.sync_mesh_now),
                 enabled = !busy && !status.running,
@@ -264,55 +271,89 @@ fun LanSyncSettings(lan: LanSyncService) {
         SettingItem(stringResource(R.string.lan_pair_manual), modifier = Modifier.testTag("lan_pair_manual"),
             enabled = !busy && !status.running, onClick = { pairing = true })
         notice?.let { SettingSummary(it, Modifier.padding(horizontal = 16.dp)) }
-        SettingsSectionHeader(stringResource(R.string.sync_folders))
-        SettingSummary(stringResource(R.string.sync_folders_help), Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-        SettingItem(stringResource(R.string.lan_files_access), summary = stringResource(if (mtimeAllowed) R.string.lan_files_access_allowed else R.string.lan_files_access_needed), modifier = Modifier.testTag("lan_files_access"), onClick = {
-            context.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${context.packageName}")))
-        })
-        SettingItem(stringResource(R.string.lan_choose_roots), summary = stringResource(if (paired) R.string.lan_manual else R.string.sync_pair_first), modifier = Modifier.testTag("lan_choose_roots"), enabled = paired && !busy && !status.running, onClick = {
-            if (!busy && !status.running) { choosingRoots = true; scope.launch { refreshRoots() } }
-        })
-        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(16.dp))
-        for (m in mappings) {
-            key(m.getString("key")) {
-                val selected = m.getJSONArray("selection").let { a -> List(a.length()) { a.getString(it).ifEmpty { "/" } }.joinToString(", ") }
-                val current = LanMappingTargets.isCurrent(m)
-                SettingItem(m.getString("name"), summary = (if (current) targetLabel(Uri.parse(m.getString("treeUri"))) else m.getString("relative") + "\n" + stringResource(R.string.lan_mapping_reselect)) + "\n" + selected, enabled = !status.running, onClick = { editing = m })
-                SwitchRow(title = stringResource(R.string.lan_enable), summary = stringResource(R.string.lan_pause_keep),
-                    checked = current && m.optBoolean("enabled", true), enabled = current,
-                    modifier = Modifier.testTag("lan_mapping_enabled_${m.getString("rootId")}"),
-                    onChange = { runCatching { lan.setEnabled(m.getString("rootId"), it, m.getString("peerId")) }.onFailure { e -> error = e.message ?: e.javaClass.simpleName } })
-                if (current) {
-                    val direction = m.optString("direction", FileReconciliation.DIRECTION_SEND_RECEIVE)
-                    FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = direction == FileReconciliation.DIRECTION_SEND_RECEIVE,
-                            enabled = !status.running,
-                            onClick = { runCatching { lan.setDirection(m.getString("rootId"), FileReconciliation.DIRECTION_SEND_RECEIVE, m.getString("peerId")) }.onFailure { e -> error = e.message ?: e.javaClass.simpleName } },
-                            label = { Text(stringResource(R.string.sync_direction_send_receive)) },
-                            modifier = Modifier.testTag("lan_dir_send_receive_${m.getString("rootId")}"),
-                        )
-                        FilterChip(
-                            selected = direction == FileReconciliation.DIRECTION_SEND_ONLY,
-                            enabled = !status.running,
-                            onClick = { runCatching { lan.setDirection(m.getString("rootId"), FileReconciliation.DIRECTION_SEND_ONLY, m.getString("peerId")) }.onFailure { e -> error = e.message ?: e.javaClass.simpleName } },
-                            label = { Text(stringResource(R.string.sync_direction_send_only)) },
-                            modifier = Modifier.testTag("lan_dir_send_only_${m.getString("rootId")}"),
-                        )
-                        FilterChip(
-                            selected = direction == FileReconciliation.DIRECTION_RECEIVE_ONLY,
-                            enabled = !status.running,
-                            onClick = { runCatching { lan.setDirection(m.getString("rootId"), FileReconciliation.DIRECTION_RECEIVE_ONLY, m.getString("peerId")) }.onFailure { e -> error = e.message ?: e.javaClass.simpleName } },
-                            label = { Text(stringResource(R.string.sync_direction_receive_only)) },
-                            modifier = Modifier.testTag("lan_dir_receive_only_${m.getString("rootId")}"),
-                        )
-                    }
-                }
-                FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(enabled = !status.running, onClick = { forget = m }) { Text(stringResource(R.string.lan_forget)) }
+
+        // ── 2. Mesh 网络设备 ──
+        SettingsSectionHeader(stringResource(R.string.mesh_devices_section))
+        SettingSummary(stringResource(R.string.mesh_devices_intro), Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+        if (nonSelfDevices.size >= 2) {
+            FlowRow(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    enabled = !busy && !status.running,
+                    onClick = { bulkCleaningDevices = true },
+                    modifier = Modifier.testTag("mesh_devices_bulk_cleanup"),
+                ) {
+                    Text(stringResource(R.string.mesh_devices_bulk_cleanup, nonSelfDevices.size))
                 }
             }
         }
+        for (device in meshDevices) {
+            key(device.deviceId) {
+                val peerLiveRoute = if (device.peerId.isNotEmpty()) liveRoutes[device.peerId] else null
+                MeshDeviceCard(
+                    device = device,
+                    liveRoute = peerLiveRoute,
+                    nowMs = nowMs,
+                    enabled = !busy && !status.running,
+                    onRecheck = if (device.peerId.isNotEmpty()) {
+                        { scope.launch { lan.probeConnection(device.peerId, showChecking = true) } }
+                    } else null,
+                    onRevoke = if (!device.isSelf) {
+                        { pendingRevokeDevice = device }
+                    } else null,
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .testTag(if (device.isSelf) "mesh_device_self" else "mesh_device_${device.deviceId}"),
+                )
+            }
+        }
+
+        // ── 3. 完整同步目录列表 ──
+        SettingsSectionHeader(stringResource(R.string.sync_folders))
+        SettingSummary(stringResource(R.string.mesh_folders_intro), Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+        SettingItem(stringResource(R.string.lan_files_access), summary = stringResource(if (mtimeAllowed) R.string.lan_files_access_allowed else R.string.lan_files_access_needed), modifier = Modifier.testTag("lan_files_access"), onClick = {
+            context.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${context.packageName}")))
+        })
+        FlowRow(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Button(
+                enabled = !busy && !status.running,
+                onClick = { creatingFolder = true },
+                modifier = Modifier.testTag("mesh_folder_new"),
+            ) {
+                Text(stringResource(R.string.mesh_folder_new))
+            }
+        }
+        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(16.dp))
+        if (meshFolders.isEmpty()) {
+            SettingSummary(
+                stringResource(R.string.mesh_folders_empty),
+                Modifier.padding(horizontal = 16.dp, vertical = 8.dp).testTag("mesh_folders_empty"),
+            )
+        }
+        for (folder in meshFolders) {
+            key(folder.collectionId) {
+                MeshFolderCard(
+                    folder = folder,
+                    enabled = !busy && !status.running,
+                    onPickPath = { launchFolderPicker(folder.name) },
+                    onClearPath = { pendingClearFolder = folder },
+                    onDirectionChange = { dir ->
+                        runCatching { lan.setLocalFolderDirection(folder.collectionId, dir) }
+                            .onFailure { e -> error = e.message ?: e.javaClass.simpleName }
+                    },
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .testTag("mesh_folder_${folder.collectionId}"),
+                )
+            }
+        }
+
+        // ── 4. 同步策略与状态 ──
         SettingsSectionHeader(stringResource(R.string.sync_automation))
         SettingSummary(stringResource(R.string.sync_audio_reuse_help), Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
         SettingSummary(stringResource(R.string.sync_incremental_help), Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
@@ -358,9 +399,9 @@ fun LanSyncSettings(lan: LanSyncService) {
         if (schedule.lastSuccess > 0) SettingSummary(stringResource(R.string.sync_last_success,
             java.text.DateFormat.getDateTimeInstance().format(java.util.Date(schedule.lastSuccess))), Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
         FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(enabled = paired && !busy && !status.running && enabledMappings, onClick = { lan.start(selectedPeer) }, modifier = Modifier.testTag("lan_start")) { Text(stringResource(R.string.lan_start)) }
-            OutlinedButton(enabled = paired && !busy && !status.running && enabledMappings, onClick = { lan.refresh(selectedPeer) }, modifier = Modifier.testTag("lan_refresh")) { Text(stringResource(R.string.sync_refresh_external)) }
-            OutlinedButton(enabled = status.running || (paired && enabledMappings && !schedule.cancelled), onClick = { lan.cancel(selectedPeer) }, modifier = Modifier.testTag("lan_cancel")) { Text(stringResource(R.string.cancel)) }
+            Button(enabled = paired && !busy && !status.running && enabledMappings, onClick = { lan.start() }, modifier = Modifier.testTag("lan_start")) { Text(stringResource(R.string.lan_start)) }
+            OutlinedButton(enabled = paired && !busy && !status.running && enabledMappings, onClick = { lan.refresh() }, modifier = Modifier.testTag("lan_refresh")) { Text(stringResource(R.string.sync_refresh_external)) }
+            OutlinedButton(enabled = status.running || (paired && enabledMappings && !schedule.cancelled), onClick = { lan.cancel() }, modifier = Modifier.testTag("lan_cancel")) { Text(stringResource(R.string.cancel)) }
         }
         if (status.running && !status.quiet) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("lan_progress"))
         if (!status.quiet && status.text.isNotBlank()) SettingSummary(status.text, Modifier.padding(horizontal = 16.dp, vertical = 8.dp).testTag("lan_status"))
@@ -371,13 +412,17 @@ fun LanSyncSettings(lan: LanSyncService) {
         if (status.precisionNs > 0) Text(stringResource(R.string.lan_precision_summary, stringResource(when (status.precisionNs) {
             1_000L -> R.string.lan_microsecond; 1_000_000L -> R.string.lan_millisecond; 1_000_000_000L -> R.string.lan_second; else -> R.string.lan_two_seconds
         })), modifier = Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
-        if (mappings.isNotEmpty() || status.timeDetails.isNotEmpty()) OutlinedButton(onClick = { details = !details }) { Text(stringResource(if (details) R.string.lan_hide_details else R.string.lan_details)) }
+        if (allMappings.isNotEmpty() || status.timeDetails.isNotEmpty()) OutlinedButton(
+            onClick = { details = !details },
+            modifier = Modifier.padding(horizontal = 16.dp),
+        ) { Text(stringResource(if (details) R.string.lan_hide_details else R.string.lan_details)) }
         if (details) {
-            for (m in mappings) Text("${m.getString("name")}\n${m.getString("rootId")}\n${m.getString("treeUri")}\n${m.getString("relative")}", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
+            for (m in allMappings) Text("${m.optString("name")} (${m.optString("collectionId")})\n${m.optString("rootId")}\n${m.optString("treeUri")}\n${m.optString("relative")}", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
             for (detail in status.timeDetails) Text(detail, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
         }
         for (problem in status.problems.take(20)) Text(problem, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp))
     }
+
     if (pairing) AlertDialog(modifier = Modifier.semantics { testTagsAsResourceId = true }, onDismissRequest = { if (!busy) { pairing = false; invitation = "" } }, title = { Text(stringResource(R.string.lan_pair)) },
         text = { Column { Text(stringResource(R.string.lan_invite_hint)); OutlinedTextField(invitation, { invitation = it }, label = { Text(stringResource(R.string.sync_invitation)) }, enabled = !busy, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false), modifier = Modifier.testTag("lan_invitation")) } },
         confirmButton = { TextButton(enabled = !busy && invitation.isNotBlank(), onClick = {
@@ -399,34 +444,84 @@ fun LanSyncSettings(lan: LanSyncService) {
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         } }, confirmButton = { TextButton(enabled = !busy, onClick = { scope.launch {
             busy = true
-            var connected = false
-            try { lan.pair(invitation); invitation = ""; candidate = null; notice = null; connected = true }
+            try { lan.pair(invitation); invitation = ""; candidate = null; notice = null }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { invitation = ""; candidate = null; error = resources.getString(pairingError(e)) }
             finally { busy = false }
-            if (connected) { roots = null; choosingRoots = true; refreshRoots() }
         } }) { Text(stringResource(R.string.lan_connect)) } },
         dismissButton = { TextButton(enabled = !busy, onClick = { candidate = null; invitation = "" }) { Text(stringResource(R.string.cancel)) } }) }
-    if (choosingRoots) AlertDialog(modifier = Modifier.semantics { testTagsAsResourceId = true }, onDismissRequest = { if (!busy) choosingRoots = false }, title = { Text(stringResource(R.string.lan_choose_roots)) },
-        text = { Column(Modifier.heightIn(max = 350.dp).verticalScroll(rememberScrollState())) {
-            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("lan_roots_loading"))
-            rootsError?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("lan_roots_error")) }
-            if (!busy && rootsError == null && roots?.isEmpty() == true) Text(stringResource(R.string.lan_no_roots), Modifier.testTag("lan_no_roots"))
-            val list = roots.orEmpty()
-            for (root in list) SettingItem(
-                title = root.optString("name") + if (list.count { it.optString("name") == root.optString("name") } > 1) " · " + root.getString("rootId").take(8) else "",
-                summary = if (!root.optBoolean("available")) stringResource(R.string.lan_offline) else null,
-                enabled = !busy && rootsError == null,
-                onClick = { editing = mappings.firstOrNull { it.getString("rootId") == root.getString("rootId") } ?: root; choosingRoots = false })
-        } }, confirmButton = { TextButton(enabled = !busy && !status.running, onClick = { scope.launch { refreshRoots() } }, modifier = Modifier.testTag("lan_refresh_roots")) { Text(stringResource(R.string.lan_refresh_roots)) } },
-        dismissButton = { TextButton(enabled = !busy, onClick = { choosingRoots = false }) { Text(stringResource(R.string.cancel)) } })
-    editing?.let { root -> LanMappingDialog(lan, root, onDismiss = { editing = null }, onError = { error = it }) }
-    forget?.let { m -> AlertDialog(onDismissRequest = { forget = null }, title = { Text(stringResource(R.string.lan_forget)) }, text = { Text(stringResource(R.string.lan_forget_confirm)) },
-        confirmButton = { TextButton(onClick = { runCatching { lan.forget(m.getString("rootId"), m.getString("peerId")) }.onFailure { e -> error = e.message ?: e.javaClass.simpleName }; forget = null }) { Text(stringResource(R.string.confirm)) } },
-        dismissButton = { TextButton(onClick = { forget = null }) { Text(stringResource(R.string.cancel)) } }) }
-    forgetPeer?.let { peer -> AlertDialog(onDismissRequest={ forgetPeer=null },title={ Text(stringResource(R.string.sync_peer_forget)) },
-        text={ Text(stringResource(R.string.sync_peer_forget_help)) },confirmButton={ TextButton(onClick={ runCatching { lan.forgetPeer(peer.getString("peerId")) }.onFailure { e -> error = e.message ?: e.javaClass.simpleName }; forgetPeer=null }) { Text(stringResource(R.string.confirm)) } },
-        dismissButton={ TextButton(onClick={ forgetPeer=null }) { Text(stringResource(R.string.cancel)) } }) }
+
+    if (creatingFolder) {
+        NewMeshFolderDialog(
+            lan = lan,
+            onDismiss = { creatingFolder = false },
+            onError = { error = it },
+        )
+    }
+
+    pendingClearFolder?.let { folder ->
+        AlertDialog(
+            onDismissRequest = { pendingClearFolder = null },
+            title = { Text(stringResource(R.string.mesh_folder_clear_title)) },
+            text = { Text(stringResource(R.string.mesh_folder_clear_confirm, folder.name)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val cid = folder.collectionId
+                    pendingClearFolder = null
+                    scope.launch {
+                        busy = true
+                        try { lan.clearLocalFolder(cid) }
+                        catch (e: CancellationException) { throw e }
+                        catch (_: LanMappingBusyException) { error = resources.getString(R.string.lan_mapping_busy) }
+                        catch (e: Exception) { error = e.message ?: e.javaClass.simpleName }
+                        finally { busy = false }
+                    }
+                }) { Text(stringResource(R.string.confirm)) }
+            },
+            dismissButton = { TextButton(onClick = { pendingClearFolder = null }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+
+    pendingRevokeDevice?.let { device ->
+        AlertDialog(
+            onDismissRequest = { pendingRevokeDevice = null },
+            title = { Text(stringResource(R.string.mesh_device_revoke_title)) },
+            text = { Text(stringResource(R.string.mesh_device_revoke_confirm, device.name, device.shortId)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val id = device.deviceId
+                    pendingRevokeDevice = null
+                    scope.launch {
+                        busy = true
+                        try { lan.revokeDevices(listOf(id)) }
+                        catch (e: CancellationException) { throw e }
+                        catch (e: Exception) { error = e.message ?: e.javaClass.simpleName }
+                        finally { busy = false }
+                    }
+                }) { Text(stringResource(R.string.mesh_device_revoke)) }
+            },
+            dismissButton = { TextButton(onClick = { pendingRevokeDevice = null }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+
+    if (bulkCleaningDevices) {
+        BulkRevokeDevicesDialog(
+            devices = nonSelfDevices,
+            nowMs = nowMs,
+            onDismiss = { bulkCleaningDevices = false },
+            onConfirm = { ids ->
+                bulkCleaningDevices = false
+                scope.launch {
+                    busy = true
+                    try { lan.revokeDevices(ids) }
+                    catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { error = e.message ?: e.javaClass.simpleName }
+                    finally { busy = false }
+                }
+            },
+        )
+    }
+
     if (managingExcludedWifis) {
         LanExcludedWifiDialog(
             lan = lan,
@@ -681,63 +776,466 @@ private fun fileChangeLabel(value: String)=stringResource(when(value) {
 })
 
 @Composable
-private fun LanMappingDialog(lan: LanSyncService, root: JSONObject, onDismiss: () -> Unit, onError: (String) -> Unit) {
-    val status by lan.status.collectAsStateWithLifecycle()
-    val schedule by lan.schedule.collectAsStateWithLifecycle()
-    val syncing = status.running || schedule.running
+private fun formatLastActive(updatedAtMs: Long, nowMs: Long): String {
+    if (updatedAtMs <= 0L) return stringResource(R.string.mesh_device_last_active_unknown)
+    val diff = (nowMs - updatedAtMs).coerceAtLeast(0L)
+    return when {
+        diff < 60_000L -> stringResource(R.string.mesh_device_last_active_just_now)
+        diff < 3_600_000L -> stringResource(R.string.mesh_device_last_active_minutes, (diff / 60_000L).toInt())
+        diff < 86_400_000L -> stringResource(R.string.mesh_device_last_active_hours, (diff / 3_600_000L).toInt())
+        else -> java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date(updatedAtMs))
+    }
+}
+
+@Composable
+private fun SmallTagChip(
+    text: String,
+    containerColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.surfaceVariant,
+    contentColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurfaceVariant,
+) {
+    Surface(shape = RoundedCornerShape(999.dp), color = containerColor) {
+        Text(
+            text = text,
+            color = contentColor,
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MeshDeviceCard(
+    device: MeshDeviceItem,
+    liveRoute: LanConnectionRoute?,
+    nowMs: Long,
+    enabled: Boolean,
+    onRecheck: (() -> Unit)?,
+    onRevoke: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        tonalElevation = 1.dp,
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    device.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                SmallTagChip(if (device.platform == "android") "Android" else "Windows")
+                if (device.isSelf) {
+                    SmallTagChip(
+                        text = stringResource(R.string.mesh_device_self_badge),
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
+                if (device.isDuplicateName) {
+                    SmallTagChip(
+                        text = stringResource(R.string.mesh_device_id_label, device.shortId),
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                }
+                if (liveRoute is LanConnectionRoute.Connected) {
+                    SmallTagChip(
+                        text = stringResource(if (liveRoute.viaLan) R.string.sync_route_lan else R.string.sync_route_external),
+                        containerColor = if (liveRoute.viaLan) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.tertiaryContainer,
+                        contentColor = if (liveRoute.viaLan) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onTertiaryContainer,
+                    )
+                } else if (liveRoute is LanConnectionRoute.Offline) {
+                    SmallTagChip(
+                        text = stringResource(R.string.sync_route_offline),
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                }
+            }
+
+            val metaParts = buildList {
+                add(stringResource(R.string.mesh_device_id_label, device.shortId))
+                if (device.peer != null) {
+                    add(formatPeerEndpoints(device.peer, liveRoute))
+                }
+                if (!device.isSelf) {
+                    val authLabel = when {
+                        device.source == "mesh" && device.introducedBy.isNotEmpty() -> stringResource(R.string.sync_peer_mesh_by, device.introducedBy)
+                        device.source == "mesh" -> stringResource(R.string.sync_peer_mesh_auto)
+                        else -> stringResource(R.string.sync_peer_direct_paired)
+                    }
+                    add(authLabel)
+                    add(stringResource(R.string.mesh_device_last_active, formatLastActive(device.updatedAt, nowMs)))
+                }
+            }
+            Text(
+                metaParts.joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            if (device.folders.isEmpty()) {
+                Text(
+                    stringResource(R.string.mesh_device_no_folders),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    for (tag in device.folders) {
+                        SmallTagChip(
+                            text = if (tag.available) tag.name else "${tag.name} (${stringResource(R.string.lan_offline)})",
+                        )
+                    }
+                }
+            }
+
+            if (onRecheck != null || onRevoke != null) {
+                FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (onRecheck != null) {
+                        OutlinedButton(
+                            enabled = enabled && liveRoute !is LanConnectionRoute.Checking,
+                            onClick = onRecheck,
+                        ) {
+                            Text(stringResource(R.string.sync_recheck_connection))
+                        }
+                    }
+                    if (onRevoke != null) {
+                        OutlinedButton(
+                            enabled = enabled,
+                            onClick = onRevoke,
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                            modifier = Modifier.testTag("mesh_device_revoke_${device.deviceId}"),
+                        ) {
+                            Text(stringResource(R.string.mesh_device_revoke))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MeshFolderCard(
+    folder: MeshFolderItem,
+    enabled: Boolean,
+    onPickPath: () -> Unit,
+    onClearPath: () -> Unit,
+    onDirectionChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        tonalElevation = 1.dp,
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    folder.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (folder.conflictCount > 0) {
+                    SmallTagChip(
+                        text = stringResource(R.string.mesh_folder_conflict_badge, folder.conflictCount),
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                } else if (folder.localBound) {
+                    SmallTagChip(
+                        text = stringResource(R.string.mesh_folder_bound_badge),
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                } else {
+                    SmallTagChip(text = stringResource(R.string.mesh_folder_unassigned_badge))
+                }
+            }
+
+            if (folder.devices.isNotEmpty()) {
+                FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        stringResource(R.string.mesh_folder_bound_devices),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    for (dev in folder.devices) {
+                        val label = if (dev.isSelf) stringResource(R.string.mesh_device_self_badge) else dev.deviceName
+                        SmallTagChip(if (dev.available) label else "$label (${stringResource(R.string.lan_offline)})")
+                    }
+                }
+            }
+
+            val localUri = folder.localFolder?.optString("treeUri").orEmpty()
+            Text(
+                text = if (folder.localBound && localUri.isNotEmpty()) {
+                    stringResource(R.string.mesh_folder_local_path, targetLabel(Uri.parse(localUri)))
+                } else {
+                    stringResource(R.string.mesh_folder_local_path_unset)
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            if (folder.localBound) {
+                FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = folder.direction == FileReconciliation.DIRECTION_SEND_RECEIVE,
+                        enabled = enabled,
+                        onClick = { onDirectionChange(FileReconciliation.DIRECTION_SEND_RECEIVE) },
+                        label = { Text(stringResource(R.string.sync_direction_send_receive)) },
+                    )
+                    FilterChip(
+                        selected = folder.direction == FileReconciliation.DIRECTION_SEND_ONLY,
+                        enabled = enabled,
+                        onClick = { onDirectionChange(FileReconciliation.DIRECTION_SEND_ONLY) },
+                        label = { Text(stringResource(R.string.sync_direction_send_only)) },
+                    )
+                    FilterChip(
+                        selected = folder.direction == FileReconciliation.DIRECTION_RECEIVE_ONLY,
+                        enabled = enabled,
+                        onClick = { onDirectionChange(FileReconciliation.DIRECTION_RECEIVE_ONLY) },
+                        label = { Text(stringResource(R.string.sync_direction_receive_only)) },
+                    )
+                }
+                FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        enabled = enabled,
+                        onClick = onPickPath,
+                        modifier = Modifier.testTag("mesh_folder_change_${folder.collectionId}"),
+                    ) {
+                        Text(stringResource(R.string.mesh_folder_change_path))
+                    }
+                    OutlinedButton(
+                        enabled = enabled,
+                        onClick = onClearPath,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.testTag("mesh_folder_clear_${folder.collectionId}"),
+                    ) {
+                        Text(stringResource(R.string.mesh_folder_clear_path))
+                    }
+                }
+            } else {
+                FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        enabled = enabled,
+                        onClick = onPickPath,
+                        modifier = Modifier.testTag("mesh_folder_bind_${folder.collectionId}"),
+                    ) {
+                        Text(stringResource(R.string.mesh_folder_pick_path))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NewMeshFolderDialog(
+    lan: LanSyncService,
+    onDismiss: () -> Unit,
+    onError: (String) -> Unit,
+) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val resources = LocalResources.current
-    var path by remember { mutableStateOf("") }
-    var children by remember { mutableStateOf<List<String>>(emptyList()) }
-    var selection by remember { mutableStateOf(root.optJSONArray("selection")?.let { a -> List(a.length()) { a.getString(it) }.toSet() } ?: emptySet()) }
-    var target by remember { mutableStateOf(root.optString("treeUri").takeIf { LanMappingTargets.isCurrent(root) && it.isNotEmpty() }?.let(Uri::parse)) }
+    var name by remember { mutableStateOf("") }
+    var target by remember { mutableStateOf<Uri?>(null) }
     var busy by remember { mutableStateOf(false) }
-    var estimate by remember { mutableStateOf<String?>(null) }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { if (it != null) target = it }
     val audioPermission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed -> if (allowed) picker.launch(target) else onError(resources.getString(R.string.permission_needed)) }
-    val peerId=root.optString("peerId").ifEmpty { lan.store.selectedPeerId() }
-    LaunchedEffect(path,peerId) { busy = true; try { children = lan.directories(root.getString("rootId"), path,peerId) } catch (e: CancellationException) { throw e } catch (e: Exception) { onError(e.message.orEmpty()) } finally { busy = false } }
-    fun select(value: String) {
-        selection = if (value in selection) selection - value else selection.filterNot { value.isEmpty() || it.startsWith("$value/") || it.isEmpty() || value.startsWith("$it/") }.toSet() + value
-        estimate = null
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            target = uri
+            if (name.isBlank()) {
+                val label = targetLabel(uri)
+                name = MeshFolderCatalog.deriveLocalFolderName(label, label)
+            }
+        }
     }
-    AlertDialog(modifier = Modifier.semantics { testTagsAsResourceId = true }, onDismissRequest = { if (!busy) onDismiss() }, title = { Text(root.getString("name")) },
-        text = { Column(Modifier.heightIn(max = 490.dp).verticalScroll(rememberScrollState())) {
-            SettingSummary(stringResource(R.string.lan_folders_hint))
-            SettingCheckbox(title = stringResource(R.string.lan_whole_root), checked = "" in selection, onChange = { select("") }, enabled = !busy)
-            Text("/${path}")
-            if (path.isNotEmpty()) TextButton(onClick = { path = path.substringBeforeLast('/', "") }, enabled = !busy) { Text("← ..") }
-            for (child in children) {
-                val rel = if (path.isEmpty()) child else "$path/$child"
-                Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    Checkbox(checked = selection.any { it.isEmpty() || rel == it || rel.startsWith("$it/") }, onCheckedChange = { select(rel) }, enabled = !busy)
-                    SettingItem(title = child, enabled = !busy, modifier = Modifier.weight(1f), onClick = { path = rel })
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        if (allowed) picker.launch(target) else onError(resources.getString(R.string.permission_needed))
+    }
+
+    AlertDialog(
+        modifier = Modifier.semantics { testTagsAsResourceId = true },
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text(stringResource(R.string.mesh_folder_new_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text(stringResource(R.string.mesh_folder_name_label)) },
+                    singleLine = true,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth().testTag("mesh_new_folder_name"),
+                )
+                OutlinedButton(
+                    enabled = !busy,
+                    onClick = {
+                        if (ContextCompat.checkSelfPermission(context, audioPermission) == PackageManager.PERMISSION_GRANTED) {
+                            picker.launch(target)
+                        } else {
+                            permission.launch(audioPermission)
+                        }
+                    },
+                    modifier = Modifier.testTag("mesh_new_folder_pick"),
+                ) {
+                    Text(stringResource(R.string.mesh_folder_pick_path))
+                }
+                target?.let {
+                    Text(
+                        stringResource(R.string.mesh_folder_local_path, targetLabel(it)),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !busy && target != null && MeshFolderCatalog.tryNormalizeName(name) != null,
+                modifier = Modifier.testTag("mesh_new_folder_save"),
+                onClick = {
+                    scope.launch {
+                        busy = true
+                        try {
+                            lan.bindLocalFolder(name, target!!)
+                            onDismiss()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: LanMappingBusyException) {
+                            onError(resources.getString(R.string.lan_mapping_busy))
+                        } catch (e: Exception) {
+                            onError(e.message ?: e.javaClass.simpleName)
+                        } finally {
+                            busy = false
+                        }
+                    }
+                },
+            ) {
+                Text(stringResource(R.string.mesh_folder_save_and_sync))
+            }
+        },
+        dismissButton = {
+            TextButton(enabled = !busy, onClick = onDismiss) {
+                Text(stringResource(R.string.cancel))
+            }
+        },
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BulkRevokeDevicesDialog(
+    devices: List<MeshDeviceItem>,
+    nowMs: Long,
+    onDismiss: () -> Unit,
+    onConfirm: (List<String>) -> Unit,
+) {
+    var selected by remember { mutableStateOf(emptySet<String>()) }
+    AlertDialog(
+        modifier = Modifier.semantics { testTagsAsResourceId = true },
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.mesh_devices_bulk_cleanup_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    stringResource(R.string.mesh_devices_bulk_cleanup_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { selected = devices.map { it.deviceId }.toSet() }) {
+                        Text(stringResource(R.string.mesh_devices_bulk_select_all))
+                    }
+                    TextButton(onClick = { selected = devices.filter { it.folders.isEmpty() }.map { it.deviceId }.toSet() }) {
+                        Text(stringResource(R.string.mesh_devices_bulk_select_unbound))
+                    }
+                    TextButton(onClick = { selected = emptySet() }) {
+                        Text(stringResource(R.string.mesh_devices_bulk_clear))
+                    }
+                }
+                Column(
+                    Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    for (dev in devices) {
+                        val checked = dev.deviceId in selected
+                        val meta = "${if (dev.platform == "android") "Android" else "Windows"} · " +
+                            "${stringResource(R.string.mesh_device_id_label, dev.shortId)} · " +
+                            "${stringResource(R.string.mesh_device_last_active, formatLastActive(dev.updatedAt, nowMs))} · " +
+                            stringResource(R.string.mesh_device_folder_count, dev.folders.size)
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .toggleable(value = checked, onValueChange = {
+                                    selected = if (it) selected + dev.deviceId else selected - dev.deviceId
+                                })
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(checked = checked, onCheckedChange = null)
+                            Column(Modifier.padding(start = 8.dp).weight(1f)) {
+                                Text(dev.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
                 }
             }
-            Text(selection.joinToString("\n") { it.ifEmpty { "/" } })
-            OutlinedButton(enabled = !busy && selection.isNotEmpty(), onClick = { scope.launch {
-                busy = true; try { val plan = lan.estimate(root.getString("rootId"), selection,peerId); estimate = resources.getString(R.string.lan_estimate_format, plan.getInt("total"), plan.getLong("bytes")) }
-                catch (e: CancellationException) { throw e }
-                catch (e: Exception) { onError(e.message.orEmpty()) } finally { busy = false }
-            } }) { Text(stringResource(R.string.lan_estimate)) }
-            estimate?.let { Text(it) }
-            SettingItem(title = stringResource(R.string.lan_target), summary = target?.let(::targetLabel), enabled = !busy, onClick = {
-                if (ContextCompat.checkSelfPermission(context, audioPermission) == PackageManager.PERMISSION_GRANTED) picker.launch(target) else permission.launch(audioPermission)
-            }, modifier = Modifier.testTag("lan_pick_target"))
-            target?.let { SettingSummary(stringResource(R.string.lan_target_direct, targetLabel(it))) }
-            if (syncing) SettingSummary(stringResource(R.string.lan_mapping_busy), Modifier.testTag("lan_mapping_busy"))
-            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        } },
-        confirmButton = { TextButton(enabled = !busy && !syncing && selection.isNotEmpty() && target != null, modifier = Modifier.testTag("lan_save_mapping"), onClick = { scope.launch {
-            busy = true
-            try { lan.saveMapping(root, selection, target!!); onDismiss() }
-            catch (e: CancellationException) { throw e }
-            catch (e: LanMappingBusyException) { onError(resources.getString(R.string.lan_mapping_busy)) }
-            catch (e: Exception) { onError(e.message.orEmpty()) }
-            finally { busy = false }
-        } }) { Text(stringResource(R.string.save)) } }, dismissButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text(stringResource(R.string.cancel)) } })
+        },
+        confirmButton = {
+            TextButton(
+                enabled = selected.isNotEmpty(),
+                onClick = { onConfirm(selected.toList()) },
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+            ) {
+                Text(stringResource(R.string.mesh_devices_bulk_confirm, selected.size))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+        },
+    )
 }
 
 private fun targetLabel(uri: Uri): String = runCatching {

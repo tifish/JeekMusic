@@ -20,8 +20,6 @@ internal static class LanSyncSettings
         public required CheckBox EnabledSwitch { get; init; }
         public required TextBlock ServiceProblemText { get; init; }
         public required Control PairingSubCard { get; init; }
-        public required IReadOnlyList<Control> LegacyDeviceCards { get; init; }
-        public required Control SharedFoldersContent { get; init; }
         public required Control ExternalAddressExpander { get; init; }
         public required Control NetworkDiagnosticsExpander { get; init; }
         public required Control FileBackupsExpander { get; init; }
@@ -35,12 +33,6 @@ internal static class LanSyncSettings
         var activity = Note("");
         var problem = ErrorNote(service.Problem);
         var firewall = Note("");
-        var sharing = new TextBlock { FontWeight = FontWeight.Medium };
-        var guidance = Note("");
-        var folders = new StackPanel { Spacing = 4 };
-        var foldersCard = SubCard(folders);
-        foldersCard.IsVisible = false;
-        var addFolders = Action(L.T("前往曲库添加音乐文件夹"), () => c.Window.Select(L.T("曲库")));
         CheckBox? enabledSwitch = null;
         Button? inviteButton = null;
         bool refreshing = false;
@@ -56,7 +48,6 @@ internal static class LanSyncSettings
             var lastOp = status["lastOperation"]?.GetValue<string>()?.Trim() ?? "";
             var activityParts = new List<string> { L.T("已传输") + " " + status["bytesServed"] + " bytes" };
             if (lastOp.Length > 0) activityParts.Add(lastOp);
-            activityParts.Add(status["devices"]!.AsArray().Count + " " + L.T("已配对设备"));
             activity.Text = string.Join(" · ", activityParts);
             SetFeedback(problem, service.Problem);
             var fw = status["firewall"]!;
@@ -69,29 +60,6 @@ internal static class LanSyncSettings
                 "policy_blocked" => "组织策略禁止本地入站规则，请联系管理员。",
                 _ => "防火墙未就绪。点击修复；若仍失败，请检查管理员权限、系统策略或第三方防火墙。"
             });
-            sharing.Text = L.T("已共享音乐文件夹") + ": " + status["sharedFolderCount"]!.GetValue<int>();
-            guidance.Text = service.Port == 0
-                ? L.T("局域网服务已关闭。开启后会自动共享所有已添加的音乐文件夹。")
-                : status["libraryFolderCount"]!.GetValue<int>() == 0
-                    ? L.T("尚未添加音乐文件夹。请前往曲库添加，其他设备刷新共享文件夹即可看到，无需重新配对。")
-                    : L.T("已添加的音乐文件夹会自动共享，新增文件夹也会自动纳入。网络中已开启同步的设备均可直接浏览和同步。");
-            folders.Children.Clear();
-            foreach (var folder in c.App.Db.Folders())
-            {
-                var available = folder.Available && Directory.Exists(folder.Root);
-                var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
-                row.Children.Add(new TextBlock
-                {
-                    Text = folder.DisplayName + " — " + folder.Root,
-                    FontSize = 12.5,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    VerticalAlignment = VerticalAlignment.Center,
-                });
-                if (!available) row.Children.Add(Col(Badge(L.T("离线")), 1));
-                folders.Children.Add(row);
-            }
-            foldersCard.IsVisible = folders.Children.Count > 0;
-            addFolders.IsVisible = status["libraryFolderCount"]!.GetValue<int>() == 0;
             if (inviteButton is not null) inviteButton.IsEnabled = service.Port != 0;
             refreshing = true;
             try { if (enabledSwitch is not null) enabledSwitch.IsChecked = service.Port != 0 || service.Starting; }
@@ -371,39 +339,6 @@ internal static class LanSyncSettings
             ClearInvitation();
         };
 
-        // ── 已配对局域网设备（凭证列表） ──
-        var legacyDeviceCards = new List<Control>();
-        foreach (var device in diagnostics["devices"]!.AsArray())
-        {
-            var id = device!["id"]!.GetValue<string>();
-            var devName = device["name"]!.GetValue<string>();
-            var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
-            header.Children.Add(new TextBlock
-            {
-                Text = devName + " · " + id[..Math.Min(8, id.Length)],
-                FontWeight = FontWeight.SemiBold,
-                VerticalAlignment = VerticalAlignment.Center,
-            });
-            header.Children.Add(Col(DangerAction(L.T("撤销设备") + " — " + devName, () => { service.Revoke(id); c.Window.Build(); }), 1));
-            legacyDeviceCards.Add(SubCard(
-                header,
-                Note(L.T("同步凭证长期有效，直到手动撤销或重新配对。"))));
-        }
-
-        // ── 共享音乐文件夹内容 ──
-        var sharedFoldersContent = new StackPanel
-        {
-            Spacing = 8,
-            Children =
-            {
-                sharing,
-                guidance,
-                foldersCard,
-                ActionRow(addFolders),
-                Note(L.T("手机同步时完整核验所选内容，可检测大小和修改时间均未变化的文件。首次核验大目录可能较慢；连接失败时检查服务、网络及防火墙状态。")),
-            },
-        };
-
         // ── 总览状态头 ──
         var statusTop = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
         statusTop.Children.Add(new TextBlock { Text = L.T("局域网音乐同步"), FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center });
@@ -418,8 +353,6 @@ internal static class LanSyncSettings
             EnabledSwitch = enabledSwitch,
             ServiceProblemText = problem,
             PairingSubCard = pairingSubCard,
-            LegacyDeviceCards = legacyDeviceCards,
-            SharedFoldersContent = sharedFoldersContent,
             ExternalAddressExpander = externalExpander,
             NetworkDiagnosticsExpander = networkExpander,
             FileBackupsExpander = backupsExpander,

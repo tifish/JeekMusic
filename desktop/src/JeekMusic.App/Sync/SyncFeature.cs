@@ -36,6 +36,7 @@ public sealed partial class SyncFeature : IFeature
     public string Status { get; private set; } = L.T("等待曲库");
     public event Action? Changed;
     internal string DeviceId => Str(_device?["id"]);
+    internal string DeviceName => Str(_device?["name"]) is { Length: > 0 } n ? n : Environment.MachineName;
 
     public void Start(AppServices app, Shell shell)
     {
@@ -458,6 +459,7 @@ public sealed partial class SyncFeature : IFeature
             {
                 _device["name"] = name.Text.Trim();
                 File.WriteAllText(AppPaths.Device, _device.ToJsonString());
+                _app.GroupSync.UpdateSelfDirectoryEntry();
                 _lastWritten.Clear();
                 Schedule();
             }
@@ -469,7 +471,7 @@ public sealed partial class SyncFeature : IFeature
 
         var overviewCard = Card(
             L.T("同步总览与本机"),
-            L.T("所有参与同步的设备默认共享同一套歌单、标签、歌词偏移、学习数据与曲库，采用对等网状直连，无需同步组。接入网络中任意一台设备即可自动获得全网其他设备的授权与连接能力，下方可选择开启与哪些设备的同步。"),
+            L.T("接入同一 Mesh 后，全网设备共享设备与同步目录列表；文件夹按名称匹配、各设备自选本地路径，指定路径即自动互相同步，同时自动同步歌单、标签、歌词偏移、封面与学习数据。"),
             SubCard(
                 lanView.ServiceStatusHeader,
                 groupView.StatusText,
@@ -487,36 +489,26 @@ public sealed partial class SyncFeature : IFeature
         // ── 2. 设备配对 ──
         var pairingCard = Card(
             L.T("设备配对"),
-            L.T("配对设备可访问并双向同步全部已登记曲库及管理学习。配对即拥有全部同步权限，旧设备无需重新配对；可随时撤销设备。凭证长期有效。"),
+            L.T("配对任意一台设备即可加入同一 Mesh 网络，自动同步设备与目录列表；凭证长期有效，可随时在下方设备列表彻底移除并吊销。"),
             lanView.PairingSubCard,
             groupView.PairSubCard);
         panel.Children.Add(pairingCard);
 
-        // ── 3. 已授权设备 ──
+        // ── 3. Mesh 网络设备 ──
         var devicesChildren = new List<Control?>();
-        if (groupView.PeerCards.Count > 0)
-        {
-            foreach (var card in groupView.PeerCards) devicesChildren.Add(card);
-        }
-        else if (lanView.LegacyDeviceCards.Count == 0)
-        {
-            devicesChildren.Add(Note(L.T("暂未接入其他设备。在上方“设备配对”中生成二维码，或粘贴另一台 PC 的邀请码即可加入同步网络。")));
-        }
-        if (lanView.LegacyDeviceCards.Count > 0)
-        {
-            if (groupView.PeerCards.Count > 0) devicesChildren.Add(Divider());
-            devicesChildren.Add(new TextBlock { Text = L.T("已配对凭证设备"), FontWeight = FontWeight.SemiBold, FontSize = 13 });
-            foreach (var card in lanView.LegacyDeviceCards) devicesChildren.Add(card);
-        }
-        panel.Children.Add(Card(L.T("已授权的网络设备"), null, devicesChildren.ToArray()));
+        if (groupView.BulkCleanupButton is not null)
+            devicesChildren.Add(ActionRow(groupView.BulkCleanupButton));
+        foreach (var card in groupView.PeerCards) devicesChildren.Add(card);
+        panel.Children.Add(Card(
+            L.T("Mesh 网络设备"),
+            L.T("展示全网所有设备（含本机、Windows 电脑与 Android 手机）及各设备已绑定的同步目录；同名设备通过设备 ID 与最近活跃时间区分。移除并吊销会向全网同步吊销记录，防止旧设备复活。"),
+            devicesChildren.ToArray()));
 
-        // ── 4. 共享音乐文件夹与曲库文件对等同步 ──
+        // ── 4. 同步目录列表 ──
         var collectionContent = CollectionSyncSettings.BuildContent(c, panel);
         panel.Children.Add(Card(
-            L.T("共享音乐文件夹"),
-            L.T("手机选择音乐文件夹及直接保存目录。按双方确认的内容基线双向同步；单边修改/删除自动传播，真实冲突才需要选择。配对即可使用全部同步能力。开启服务自动共享全部曲库；取消同步不删除音乐。"),
-            lanView.SharedFoldersContent,
-            collectionContent is not null ? Divider() : null,
+            L.T("同步目录列表"),
+            L.T("全网按目录名共享同步目录，每台设备可独立指定、更改或清除本机路径，指定后自动互相同步；当全网无设备绑定某目录名时自动隐藏。本地路径绝不跨设备泄露。"),
             collectionContent));
 
         // ── 5. 30 天内被覆盖的播放列表（按需显示） ──

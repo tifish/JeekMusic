@@ -23,15 +23,15 @@
   - `scale`：可选 DPI 缩放倍率（`0.5`–`3.0`，默认窗口当前 `RenderScaling`）。
 
 - `sync_peers`：
-  - `list`：返回最多 32 个脱敏对端，包含 `source`（`paired` / `mesh`）、`introducedBy`、`authorized`、`syncEnabled`、端点及最近状态（绝不输出 `token` 或 `meshKey`）。
-  - `pair(invitation)`：配对并接入网状网络，自动采纳网络密钥并引入全网目录中的其他 PC（新引入设备自动授权且默认 `syncEnabled=false`，直连配对默认 `syncEnabled=true`）。
-  - `set_sync(peerId, enabled)`：开启或关闭与指定设备的同步；打开自动引入设备的开关后首次连接自动完成 `mesh_challenge` + `mesh_auth` 换取持久凭证，无需再次扫码。
-  - `sync(peerId?)`：立即对指定对端或全部已开启同步的对端执行 `mesh_gossip`、CRDT 个人数据增量拉推及学习数据同步。
+  - `list`：返回最多 32 个脱敏对端 `peers` 及完整 Mesh 设备目录 `devices`（含本机、Windows 与 Android，含 `shortId`、`isDuplicateName`、`updatedAt`、`folders` 等；绝不输出 `token`、`meshKey` 或本地路径）。
+  - `pair(invitation)`：配对并接入网状网络，自动采纳网络密钥、设备目录与逻辑目录清单（新引入设备自动授权且默认 `syncEnabled=true`）。
+  - `set_sync(peerId, enabled)`：显式开启或关闭与指定设备的同步。
+  - `sync(peerId?)`：立即对指定对端或全部已开启同步的对端执行 `mesh_gossip`（含 `folderCatalog`）、CRDT 个人数据增量拉推及学习数据同步。
   - `forget(peerId)`：移除本机出站连接记录（不删音乐）。
-  - `revoke(deviceId)`：撤销设备并向全网广播撤销墓碑。
-- `sync_mesh`：`status` / `sync(peerId?)`（默认始终启用，无全局 `pause`/`resume` 开关；按对端控制请使用 `sync_peers.set_sync`），返回对等网状状态（`mode="mesh"`, `deviceId`, `meshId`, `head`, `registers`, `peerCount`, `syncEnabledPeerCount`, `revokedCount`, `clockAheadMs`, `peers`）。
-- `sync_collections`：`list` 返回本机自动共享的 `localRoots`、各对端缓存的 `remoteRoots` 和本地 `bindings`；`roots(peerId)` 实时读取指定对端的共享曲库；`bind(peerId, rootId/collectionId, folderId)` 将对端共享目录绑定到本机曲库（同一本机目录允许关联共享同一 `collectionId` 的多台对端）；`unbind(mappingId)` 解绑已暂停映射。
-- 已移除旧 `sync_groups` 工具及旧同步组 `GroupJournal`/`GroupReplica` 实现；LAN capabilities 公布 `meshSyncProtocol=1`、`meshAuthProtocol=1`、`deviceId`、`platform`、`pin`。
+  - `revoke(deviceId)`：彻底移除并吊销设备，写入 `revoked` 墓碑并清理目录与 `folderCatalog`，随后向全网传播防止复活。
+- `sync_mesh`：`status` / `sync(peerId?)`（默认始终启用），返回对等网状状态（含 `meshFolderProtocol=1`、`meshFolderCount`、`peers` 等）。
+- `sync_collections`：`list` 返回本机 `localRoots`、缓存 `remoteRoots`、全网汇总的 `meshFolders`、脱敏 `folderCatalog` 和本地 `bindings`；`roots(peerId)` 实时读取指定对端的共享曲库；`bind_folder(name, path)` 将逻辑目录名绑定到本机目录并自动触发同步；`clear_folder(collectionId)` 清除本机路径绑定（不删文件）；`bind(peerId, rootId/collectionId, folderId)` 与 `unbind(mappingId)` 保持向后兼容（`collectionId` 支持 32–64 字符含 `fn_` 前缀）。
+- 已移除旧 `sync_groups` 工具及旧同步组 `GroupJournal`/`GroupReplica` 实现；LAN capabilities 公布 `meshSyncProtocol=1`、`meshFolderProtocol=1`、`meshAuthProtocol=1`、`deviceId`、`platform`、`pin`。
 
 ## Syncthing 兼容增强与局域网自动发现
 

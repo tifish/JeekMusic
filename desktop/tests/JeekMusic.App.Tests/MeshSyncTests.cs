@@ -22,7 +22,7 @@ public sealed class MeshSyncTests
     }
 
     [Fact]
-    public void PeerStoreProtectsMeshKeyIntroducesMeshPeersDisabledByDefaultAndPropagatesRevocation()
+    public void PeerStoreProtectsMeshKeyAutoEnablesMeshPeersMergesFolderCatalogAndPropagatesRevocation()
     {
         var dir = Path.Combine(Path.GetTempPath(), "jeek-mesh-store-" + Guid.NewGuid().ToString("N"));
         var storePath = Path.Combine(dir, "sync-peers.json");
@@ -51,7 +51,7 @@ public sealed class MeshSyncTests
             });
             Assert.Contains(peerB, store.SyncEnabledPeerIds());
 
-            // Mesh gossip introduces PC-C: automatically authorized, but syncEnabled=false until user enables it.
+            // Mesh gossip introduces PC-C: Rule 2 auto-enables sync and merges folderCatalog without leaking paths.
             var pinC = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
             var remoteDir = new JsonObject
             {
@@ -65,27 +65,46 @@ public sealed class MeshSyncTests
                     ["updatedAt"] = 1_700_000_000_000L,
                 },
             };
-            store.MergeMeshDirectory(remoteDir, null, "pc-a-000000000000", "OfficePC", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+            var remoteCatalog = new JsonObject
+            {
+                ["pc-c-000000000000"] = new JsonObject
+                {
+                    ["updatedAt"] = 1_700_000_000_000L,
+                    ["folders"] = new JsonArray(new JsonObject
+                    {
+                        ["name"] = "Classical",
+                        ["rootId"] = "11111111111111111111111111111111",
+                        ["available"] = true,
+                        ["localPath"] = "D:\\Private\\Classical",
+                    }),
+                },
+            };
+            store.MergeMeshDirectory(remoteDir, null, "pc-a-000000000000", "OfficePC", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", remoteCatalog);
 
             var list = store.List().OfType<JsonObject>().ToArray();
             var entryC = Assert.Single(list, p => p["remoteDeviceId"]?.GetValue<string>() == "pc-c-000000000000");
             Assert.Equal("mesh", entryC["source"]!.GetValue<string>());
             Assert.Equal("OfficePC", entryC["introducedBy"]!.GetValue<string>());
             Assert.True(entryC["authorized"]!.GetValue<bool>());
-            Assert.False(entryC["syncEnabled"]!.GetValue<bool>());
+            Assert.True(entryC["syncEnabled"]!.GetValue<bool>());
             Assert.False(entryC["hasToken"]!.GetValue<bool>());
-            Assert.DoesNotContain(entryC["peerId"]!.GetValue<string>(), store.SyncEnabledPeerIds());
-
-            // User enables sync with PC-C.
-            store.SetSyncEnabled(entryC["peerId"]!.GetValue<string>(), true);
             Assert.Contains(entryC["peerId"]!.GetValue<string>(), store.SyncEnabledPeerIds());
 
-            // Revocation propagates and removes PC-C.
+            var cat = store.MeshFolderCatalogSnapshot();
+            Assert.NotNull(cat["pc-c-000000000000"]);
+            Assert.DoesNotContain("Private", cat.ToJsonString(), StringComparison.OrdinalIgnoreCase);
+
+            // Explicit disable still works for MCP/tests.
+            store.SetSyncEnabled(entryC["peerId"]!.GetValue<string>(), false);
+            Assert.DoesNotContain(entryC["peerId"]!.GetValue<string>(), store.SyncEnabledPeerIds());
+
+            // Revocation propagates and removes PC-C from peers, directory, AND folderCatalog.
             var remoteRevoked = new JsonObject { ["pc-c-000000000000"] = 1_700_000_500_000L };
             var newlyRevoked = store.MergeMeshDirectory(null, remoteRevoked, "pc-a-000000000000", "OfficePC", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
             Assert.Contains("pc-c-000000000000", newlyRevoked);
             Assert.True(store.IsRevoked("pc-c-000000000000"));
             Assert.DoesNotContain(store.List().OfType<JsonObject>(), p => p["remoteDeviceId"]?.GetValue<string>() == "pc-c-000000000000");
+            Assert.Null(store.MeshFolderCatalogSnapshot()["pc-c-000000000000"]);
         }
         finally
         {
@@ -108,6 +127,85 @@ public sealed class MeshSyncTests
         var peerActions = peers["inputSchema"]!["properties"]!["action"]!["enum"]!.AsArray().Select(v => v!.GetValue<string>()).ToArray();
         Assert.Contains("set_sync", peerActions);
         Assert.Contains("revoke", peerActions);
+
+        var collections = Assert.Single(catalog, t => t!["name"]!.GetValue<string>() == "sync_collections")!;
+        var collectionActions = collections["inputSchema"]!["properties"]!["action"]!["enum"]!.AsArray().Select(v => v!.GetValue<string>()).ToArray();
+        Assert.Contains("bind_folder", collectionActions);
+        Assert.Contains("clear_folder", collectionActions);
+        Assert.Equal(64, collections["inputSchema"]!["properties"]!["collectionId"]!["maxLength"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public void PeerStoreMigratesLegacyMeshPeersToAutoSyncAndRevocationBeatsFutureClockSkew()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "jeek-mesh-mig-" + Guid.NewGuid().ToString("N"));
+        var storePath = Path.Combine(dir, "sync-peers.json");
+        try
+        {
+            Directory.CreateDirectory(dir);
+            var pinB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+            var futureTs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 120_000L;
+            File.WriteAllText(storePath, new JsonObject
+            {
+                ["peers"] = new JsonObject
+                {
+                    [pinB] = new JsonObject
+                    {
+                        ["pin"] = pinB,
+                        ["remoteDeviceId"] = "pc-b-000000000000",
+                        ["name"] = "LegacyMeshPC",
+                        ["source"] = "mesh",
+                        ["syncEnabled"] = false,
+                    },
+                },
+                ["mesh"] = new JsonObject
+                {
+                    ["directory"] = new JsonObject
+                    {
+                        ["vm-phone-dup-001"] = new JsonObject
+                        {
+                            ["deviceId"] = "vm-phone-dup-001",
+                            ["name"] = "TestPhone",
+                            ["platform"] = "android",
+                            ["updatedAt"] = futureTs,
+                        },
+                    },
+                    ["revoked"] = new JsonObject(),
+                },
+            }.ToJsonString());
+
+            var store = new LanPeerStore(storePath);
+            // Rule 2 migration: legacy mesh peer with syncEnabled=false auto-upgrades to true.
+            Assert.Contains(pinB, store.SyncEnabledPeerIds());
+
+            // Revocation must exceed future-skewed updatedAt so gossip cannot resurrect the device.
+            store.RecordRevocation("vm-phone-dup-001", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            var (dirAfter, revAfter) = store.MeshDirectorySnapshot();
+            Assert.Null(dirAfter["vm-phone-dup-001"]);
+            Assert.True(revAfter["vm-phone-dup-001"]!.GetValue<long>() > futureTs);
+
+            // Incoming gossip carrying the old futureTs entry cannot resurrect it.
+            store.MergeMeshDirectory(
+                new JsonObject
+                {
+                    ["vm-phone-dup-001"] = new JsonObject
+                    {
+                        ["deviceId"] = "vm-phone-dup-001",
+                        ["name"] = "TestPhone",
+                        ["platform"] = "android",
+                        ["updatedAt"] = futureTs,
+                    },
+                },
+                null,
+                "pc-a-000000000000",
+                "LegacyMeshPC",
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+            Assert.Null(store.MeshDirectorySnapshot().Directory["vm-phone-dup-001"]);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
     }
 
     [Fact]

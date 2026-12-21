@@ -153,6 +153,7 @@ public sealed partial class WindowsReplicaService
             if (action is "pause" or "cancel")
             {
                 mapping["paused"] = true;
+                if (action == "pause") mapping["userPaused"] = true;
                 mapping["state"] = action == "cancel" ? "cancelled" : "paused";
                 store.Put("mapping", mappingId, mapping);
                 if (running.TryGetValue(mappingId, out var source)) source.Cancel();
@@ -161,6 +162,7 @@ public sealed partial class WindowsReplicaService
             {
                 if (S(mapping["state"]) == "unbound") throw new ArgumentException("Mapping is unbound");
                 mapping["paused"] = false;
+                mapping["userPaused"] = false;
                 mapping["state"] = "scheduled";
                 mapping["retryAt"] = 0L;
                 store.Put("mapping", mappingId, mapping);
@@ -187,6 +189,234 @@ public sealed partial class WindowsReplicaService
                 if (S(row["peerId"]) == peerId && running.TryGetValue(id, out var source))
                     source.Cancel();
             }
+        }
+    }
+
+    internal void RemoveForDevice(string deviceIdOrPeerId)
+    {
+        if (string.IsNullOrEmpty(deviceIdOrPeerId)) return;
+        bool changed = false;
+        lock (controlGate)
+        {
+            foreach (var (id, row) in store.Page("mapping"))
+            {
+                if (S(row["peerId"]) != deviceIdOrPeerId && S(row["remoteDeviceId"]) != deviceIdOrPeerId) continue;
+                if (running.TryGetValue(id, out var source)) source.Cancel();
+                if (S(row["state"]) != "unbound")
+                {
+                    row["paused"] = true;
+                    row["state"] = "unbound";
+                    store.Put("mapping", id, row);
+                    changed = true;
+                }
+            }
+        }
+        if (changed) Changed?.Invoke();
+    }
+
+    internal void UpdateLocalCollectionId(string localRootId, string newCollectionId)
+    {
+        if (string.IsNullOrEmpty(localRootId) || string.IsNullOrEmpty(newCollectionId)) return;
+        bool changed = false;
+        lock (controlGate)
+        {
+            foreach (var (id, row) in store.Page("mapping"))
+            {
+                if (S(row["localRootId"]) == localRootId && S(row["collectionId"]) != newCollectionId)
+                {
+                    row["collectionId"] = newCollectionId;
+                    store.Put("mapping", id, row);
+                    changed = true;
+                }
+            }
+        }
+        if (changed) Changed?.Invoke();
+    }
+
+    internal void UnbindCollection(string collectionId)
+    {
+        if (string.IsNullOrEmpty(collectionId)) return;
+        bool changed = false;
+        lock (controlGate)
+        {
+            var matching = store.Page("mapping")
+                .Where(r => S(r.Value["collectionId"]) == collectionId && S(r.Value["state"]) != "unbound")
+                .ToArray();
+            foreach (var (id, _) in matching)
+            {
+                if (running.TryGetValue(id, out var source)) source.Cancel();
+                if (store.Count("pending:" + id) > 0)
+                    throw new LanFileDeferred("confirm_transactions_before_unbind");
+            }
+            foreach (var (id, row) in matching)
+            {
+                row["paused"] = true;
+                row["state"] = "unbound";
+                store.Put("mapping", id, row);
+                changed = true;
+            }
+        }
+        if (changed) Changed?.Invoke();
+    }
+
+    public async Task SynchronizeCollection(string collectionId, CancellationToken cancellation = default)
+    {
+        var ids = store.Page("mapping")
+            .Where(r => S(r.Value["collectionId"]) == collectionId
+                && S(r.Value["state"]) != "unbound"
+                && r.Value["paused"]?.GetValue<bool>() != true
+                && app.GroupSync.IsPeerSyncEnabled(S(r.Value["peerId"])))
+            .Select(r => r.Key)
+            .ToArray();
+        foreach (var id in ids)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            await Synchronize(id, cancellation);
+        }
+    }
+
+    internal void ReconcileAutoBindings()
+    {
+        if (lifetime.IsCancellationRequested) return;
+        var localFolders = app.GroupSync.LocalBoundFoldersSnapshot();
+        var localByCollection = localFolders.ToDictionary(f => f.CollectionId, StringComparer.Ordinal);
+        var catalog = app.GroupSync.FolderCatalogSnapshot();
+        var peerList = app.GroupSync.Peers().OfType<JsonObject>()
+            .Where(p => p["syncEnabled"]?.GetValue<bool>() != false)
+            .ToArray();
+
+        var desiredKeys = new HashSet<(string PeerId, string CollectionId)>();
+        var toTrigger = new List<string>();
+        bool changed = false;
+
+        lock (controlGate)
+        {
+            var existingMappings = store.Page("mapping").ToList();
+            var activeCount = existingMappings.Count(r => S(r.Value["state"]) != "unbound");
+
+            foreach (var peer in peerList)
+            {
+                var peerId = S(peer["peerId"]);
+                var remoteDeviceId = S(peer["remoteDeviceId"]);
+                if (peerId.Length == 0 || remoteDeviceId.Length == 0) continue;
+                var remoteFolders = catalog[remoteDeviceId]?["folders"] as JsonArray;
+                if (remoteFolders is null) continue;
+
+                foreach (var rf in remoteFolders.OfType<JsonObject>())
+                {
+                    var collectionId = S(rf["collectionId"]);
+                    var remoteRootId = S(rf["rootId"]);
+                    if (collectionId.Length == 0 || !MeshFolderCatalog.IsValidRootId(remoteRootId)) continue;
+                    if (!localByCollection.TryGetValue(collectionId, out var local)) continue;
+                    if (!local.Available || !Directory.Exists(local.RootPath)) continue;
+
+                    desiredKeys.Add((peerId, collectionId));
+
+                    var existing = existingMappings.FirstOrDefault(r =>
+                        S(r.Value["state"]) != "unbound"
+                        && S(r.Value["peerId"]) == peerId
+                        && S(r.Value["collectionId"]) == collectionId);
+
+                    if (existing.Value is not null)
+                    {
+                        var row = existing.Value;
+                        var sameRoot = S(row["rootId"]) == remoteRootId;
+                        var sameLocal = Path.TrimEndingDirectorySeparator(Path.GetFullPath(S(row["localRoot"])))
+                            .Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(local.RootPath)), StringComparison.OrdinalIgnoreCase);
+                        if (sameRoot && sameLocal)
+                        {
+                            if (row["paused"]?.GetValue<bool>() == true && row["userPaused"]?.GetValue<bool>() != true)
+                            {
+                                row["paused"] = false;
+                                row["state"] = "scheduled";
+                                row["retryAt"] = 0L;
+                                store.Put("mapping", existing.Key, row);
+                                changed = true;
+                                toTrigger.Add(existing.Key);
+                            }
+                            continue;
+                        }
+                        if (running.ContainsKey(existing.Key) || store.Count("pending:" + existing.Key) > 0)
+                            continue;
+                        row["paused"] = true;
+                        row["state"] = "unbound";
+                        store.Put("mapping", existing.Key, row);
+                        activeCount--;
+                        changed = true;
+                    }
+
+                    if (activeCount >= 16) continue;
+                    bool overlapsUnrelated = existingMappings.Any(r =>
+                    {
+                        if (S(r.Value["state"]) == "unbound") return false;
+                        var samePeer = S(r.Value["peerId"]) == peerId;
+                        var sameCollection = S(r.Value["collectionId"]) == collectionId;
+                        var exactSame = Path.TrimEndingDirectorySeparator(Path.GetFullPath(local.RootPath))
+                            .Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(S(r.Value["localRoot"]))), StringComparison.OrdinalIgnoreCase);
+                        if (samePeer && (S(r.Value["rootId"]) == remoteRootId || Overlaps(local.RootPath, S(r.Value["localRoot"]))))
+                            return true;
+                        return !samePeer && Overlaps(local.RootPath, S(r.Value["localRoot"])) && !(exactSame && sameCollection);
+                    });
+                    if (overlapsUnrelated) continue;
+
+                    try
+                    {
+                        var pin = LanFileMutation.PinRoot(local.RootPath);
+                        using var handle = pin.Handle;
+                        var localRootId = local.RootId.Length > 0 ? local.RootId : app.LanSync.EnsureRootIdentity(local.FolderId);
+                        var id = Id();
+                        var mapping = new JsonObject
+                        {
+                            ["mappingId"] = id,
+                            ["collectionId"] = collectionId,
+                            ["name"] = local.Name,
+                            ["rootId"] = remoteRootId,
+                            ["folderId"] = local.FolderId,
+                            ["folderIdentity"] = local.FolderIdentity,
+                            ["localRoot"] = local.RootPath,
+                            ["localRootId"] = localRootId,
+                            ["nativeIdentity"] = pin.Identity,
+                            ["peerId"] = peerId,
+                            ["peerName"] = peer["name"]?.DeepClone() ?? peerId[..Math.Min(8, peerId.Length)],
+                            ["remoteDeviceId"] = remoteDeviceId,
+                            ["pin"] = app.GroupSync.PeerConnection(peerId)["pin"]?.DeepClone() ?? "",
+                            ["state"] = "scheduled",
+                            ["paused"] = false,
+                            ["autoBound"] = true,
+                            ["cursor"] = "",
+                        };
+                        store.Put("mapping", id, mapping);
+                        existingMappings.Add((id, mapping));
+                        activeCount++;
+                        changed = true;
+                        toTrigger.Add(id);
+                    }
+                    catch (Exception e)
+                    {
+                        Log.Warn("sync", $"Auto-bind replica failed for '{local.Name}' with peer {peerId}", e);
+                    }
+                }
+            }
+
+            // Retire auto-bound mappings whose local binding was removed or peer no longer advertises that folder.
+            foreach (var (id, row) in existingMappings)
+            {
+                if (S(row["state"]) == "unbound" || row["autoBound"]?.GetValue<bool>() != true) continue;
+                var pair = (S(row["peerId"]), S(row["collectionId"]));
+                if (desiredKeys.Contains(pair)) continue;
+                if (running.ContainsKey(id) || store.Count("pending:" + id) > 0) continue;
+                row["paused"] = true;
+                row["state"] = "unbound";
+                store.Put("mapping", id, row);
+                changed = true;
+            }
+        }
+
+        if (changed) Changed?.Invoke();
+        foreach (var id in toTrigger)
+        {
+            var mappingId = id;
+            _ = Task.Run(() => Synchronize(mappingId));
         }
     }
 

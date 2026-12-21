@@ -58,12 +58,15 @@ class GroupSyncService @Inject constructor(
                 .ifEmpty { peerId }
             val remoteName = peerObj.optString("name", peerId.take(8))
 
-            // 1. Mesh directory & revocation gossip (discovers all other PCs in the mesh).
+            // 1. Mesh directory, folder catalog & revocation gossip (discovers all devices and folders in the mesh).
+            val localId = sync.lanDeviceId()
+            val localName = sync.deviceName.ifBlank { Build.MODEL }
+            store.upsertLocalFolderCatalog(localId)
             val meshId = store.meshIdentity().meshId
-            val (directory, revoked) = store.meshDirectorySnapshot()
+            val (directory, revoked, folderCatalog) = store.meshStateSnapshot()
             val selfEntry = JSONObject()
-                .put("deviceId", sync.lanDeviceId())
-                .put("name", Build.MODEL)
+                .put("deviceId", localId)
+                .put("name", localName)
                 .put("platform", "android")
                 .put("pin", "")
                 .put("lanEndpoints", JSONArray())
@@ -72,17 +75,28 @@ class GroupSyncService @Inject constructor(
                 "mesh_gossip",
                 JSONObject()
                     .put("meshSyncProtocol", 1)
+                    .put("meshFolderProtocol", MeshFolderCatalog.PROTOCOL_VERSION)
                     .put("meshId", meshId)
                     .put("self", selfEntry)
                     .put("directory", directory)
-                    .put("revoked", revoked),
+                    .put("revoked", revoked)
+                    .put("folderCatalog", folderCatalog),
             )
+            val remoteCatalog = gossipReply.optJSONObject("folderCatalog")
             store.mergeMeshDirectory(
                 gossipReply.optJSONObject("directory"),
                 gossipReply.optJSONObject("revoked"),
-                sync.lanDeviceId(),
+                localId,
                 remoteName,
+                remoteCatalog,
             )
+            if (remoteCatalog?.optJSONObject(remoteDeviceId) == null) {
+                runCatching {
+                    val rootsArr = client.call("roots").optJSONArray("roots") ?: JSONArray()
+                    val rootsList = List(rootsArr.length()) { rootsArr.getJSONObject(it) }
+                    store.upsertFallbackRemoteFolderCatalog(remoteDeviceId, rootsList)
+                }
+            }
 
             // 2. Peer-to-peer CRDT pull & push using per-remoteDeviceId cursors.
             // Upgrade to the unfiltered stream independently of the legacy peer cursor.

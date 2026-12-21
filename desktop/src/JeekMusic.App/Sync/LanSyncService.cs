@@ -1035,7 +1035,7 @@ public sealed partial class LanSyncService : IDisposable
                 Notify();
                 (lanEndpoints, externalEndpoint) = BuildAdvertisedEndpointsLocked();
             }
-            _app.GroupSync.OnPeerAuthenticatedInbound(id, name, platform, remotePin, remoteEndpoint, defaultSyncEnabled: false, source: "mesh");
+            _app.GroupSync.OnPeerAuthenticatedInbound(id, name, platform, remotePin, remoteEndpoint, defaultSyncEnabled: true, source: "mesh");
             var bundle = _app.GroupSync.BuildMeshPairingBundle(includeKey: false);
             return new JsonObject
             {
@@ -1043,12 +1043,13 @@ public sealed partial class LanSyncService : IDisposable
                 ["protocol"] = 4,
                 ["deviceId"] = _app.GroupSync.LocalDeviceId,
                 ["pin"] = Fingerprint,
-                ["name"] = Environment.MachineName,
+                ["name"] = _app.GroupSync.LocalDeviceName,
                 ["lanEndpoints"] = lanEndpoints,
                 ["externalEndpoint"] = externalEndpoint,
                 ["meshId"] = bundle["meshId"]?.DeepClone(),
                 ["meshDirectory"] = bundle["meshDirectory"]?.DeepClone(),
                 ["meshRevoked"] = bundle["meshRevoked"]?.DeepClone(),
+                ["meshFolderCatalog"] = bundle["meshFolderCatalog"]?.DeepClone(),
             };
         }
         if (op == "pair")
@@ -1083,13 +1084,14 @@ public sealed partial class LanSyncService : IDisposable
                 ["protocol"] = 4,
                 ["deviceId"] = _app.GroupSync.LocalDeviceId,
                 ["pin"] = Fingerprint,
-                ["name"] = Environment.MachineName,
+                ["name"] = _app.GroupSync.LocalDeviceName,
                 ["lanEndpoints"] = lanEndpoints,
                 ["externalEndpoint"] = externalEndpoint,
                 ["meshId"] = bundle["meshId"]?.DeepClone(),
                 ["meshKey"] = bundle["meshKey"]?.DeepClone(),
                 ["meshDirectory"] = bundle["meshDirectory"]?.DeepClone(),
                 ["meshRevoked"] = bundle["meshRevoked"]?.DeepClone(),
+                ["meshFolderCatalog"] = bundle["meshFolderCatalog"]?.DeepClone(),
             };
         }
         cancel.ThrowIfCancellationRequested();
@@ -1110,6 +1112,7 @@ public sealed partial class LanSyncService : IDisposable
                     ["platform"] = "windows",
                     ["pin"] = Fingerprint,
                     ["meshSyncProtocol"] = 1,
+                    ["meshFolderProtocol"] = 1,
                     ["artistCoverProtocol"] = 1,
                     ["folderCoverProtocol"] = 1,
                     ["meshAuthProtocol"] = 1,
@@ -1162,9 +1165,19 @@ public sealed partial class LanSyncService : IDisposable
             var folders = _app.Db.Folders();
             JsonArray roots;
             lock (_gate) roots = BuildRootsArrayLocked(folders, enabledOnly: true);
+            var boundRoots = new JsonArray();
             foreach (var row in roots.OfType<JsonObject>())
-                row["collectionId"] = _app.GroupSync.CollectionIdForRoot(row["rootId"]!.ToString());
-            return new JsonObject { ["roots"] = roots };
+            {
+                var itemRootId = row["rootId"]!.ToString();
+                var folderId = row["folderId"]?.GetValue<long>() ?? 0L;
+                var folder = folders.FirstOrDefault(f => f.Id == folderId);
+                if (folder is not null && !_app.GroupSync.IsFolderBoundToMesh(folder.Identity)) continue;
+                if (folder is not null && _app.GroupSync.MeshDisplayNameForFolder(folder) is { Length: > 0 } meshName)
+                    row["name"] = meshName;
+                row["collectionId"] = _app.GroupSync.CollectionIdForRoot(itemRootId);
+                boundRoots.Add(row.DeepClone());
+            }
+            return new JsonObject { ["roots"] = boundRoots };
         }
         if (op == "state")
         {

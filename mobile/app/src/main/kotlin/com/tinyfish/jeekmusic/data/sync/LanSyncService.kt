@@ -13,6 +13,7 @@ import com.jeektools.sync.DiscoveredLanServer
 import com.jeektools.sync.LanServerIdentity
 import com.jeektools.sync.MeshTrust
 import com.tinyfish.jeekmusic.R
+import com.tinyfish.jeekmusic.data.cover.CoverStore
 import com.tinyfish.jeekmusic.data.db.JeekDatabase
 import com.tinyfish.jeekmusic.data.db.LibraryFolderEntity
 import com.tinyfish.jeekmusic.data.library.*
@@ -51,6 +52,7 @@ class LanSyncService @Inject constructor(
     internal val localFileIndex: com.tinyfish.jeekmusic.data.scanner.LocalFileIndex,
     private val library: LibraryRepository,
     private val scanner: LibraryScanner,
+    private val coverStore: dagger.Lazy<CoverStore>,
     internal val db: JeekDatabase,
     private val playing: PlayingFiles,
     internal val sync: SyncService,
@@ -1025,15 +1027,23 @@ class LanSyncService @Inject constructor(
     } }
     private suspend fun refresh(m: JSONObject, paths: List<String>) {
         if (paths.isEmpty()) return
-        val volume = context.getSystemService(StorageManager::class.java).storageVolumes.singleOrNull { it.mediaStoreVolumeName == m.getString("volume") }?.directory ?: error("Storage offline")
-        val absolute = paths.map { File(volume, m.getString("relative") + it).path }
+        val volumeName = m.getString("volume")
+        val baseRelative = m.getString("relative")
+        val volume = context.getSystemService(StorageManager::class.java).storageVolumes.singleOrNull { it.mediaStoreVolumeName == volumeName }?.directory ?: error("Storage offline")
+        val absolute = paths.map { File(volume, baseRelative + it).path }
         withTimeout(60_000) {
             suspendCancellableCoroutine { continuation ->
                 val remaining = java.util.concurrent.atomic.AtomicInteger(absolute.size)
                 MediaScannerConnection.scanFile(context, absolute.toTypedArray(), null) { _, _ -> if (remaining.decrementAndGet() == 0 && continuation.isActive) continuation.resume(Unit) }
             }
         }
-        scanner.refreshFiles(paths.map { m.getString("volume") + ":" + m.getString("relative") + it }.toSet())
+        val (imagePaths, otherPaths) = paths.partition { CoverStore.isCoverImageFileName(it.substringAfterLast('/')) }
+        if (otherPaths.isNotEmpty()) {
+            scanner.refreshFiles(otherPaths.map { "$volumeName:$baseRelative$it" }.toSet())
+        }
+        if (imagePaths.isNotEmpty()) {
+            coverStore.get().invalidateCoverImages(volumeName, imagePaths.map { baseRelative + it })
+        }
     }
 
     companion object {

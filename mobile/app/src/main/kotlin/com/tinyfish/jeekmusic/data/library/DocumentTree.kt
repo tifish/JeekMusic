@@ -10,6 +10,8 @@ import com.tinyfish.jeekmusic.data.db.LibraryFolderEntity
 import com.tinyfish.jeekmusic.data.scanner.SafPaths
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -37,6 +39,7 @@ class DocumentTree @Inject constructor(
     }
 
     internal val resolver get() = context.contentResolver
+    private val inFlightLists = ConcurrentHashMap<String, CompletableFuture<ListResult>>()
 
     internal fun changed(documentId: String) {
         val path=com.tinyfish.jeekmusic.data.scanner.SafPaths.fromTreeDocumentId(documentId) ?: return
@@ -51,6 +54,13 @@ class DocumentTree @Inject constructor(
         }
 
     internal fun listDetailed(folder: LibraryFolderEntity, relativePath: String): ListResult {
+        val key = "${folder.treeUri}|${directoryDocumentId(folder, relativePath)}"
+        return mergeInFlight(inFlightLists, key, onError = { ListResult.Failed }) {
+            listDetailedUncached(folder, relativePath)
+        }
+    }
+
+    private fun listDetailedUncached(folder: LibraryFolderEntity, relativePath: String): ListResult {
         val safResult = try {
             val treeUri = Uri.parse(folder.treeUri)
             val children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, directoryDocumentId(folder, relativePath))
@@ -313,6 +323,36 @@ class DocumentTree @Inject constructor(
 
     companion object {
         private const val TAG = "DocumentTree"
+
+        /** 合并同一目录的并发 SAF/文件枚举，避免多线程同时枚举同一大目录。 */
+        internal fun <K : Any, V> mergeInFlight(
+            inFlight: ConcurrentHashMap<K, CompletableFuture<V>>,
+            key: K,
+            onError: () -> V,
+            action: () -> V,
+        ): V {
+            val created = CompletableFuture<V>()
+            val existing = inFlight.putIfAbsent(key, created)
+            if (existing != null) {
+                return try {
+                    existing.get()
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    onError()
+                } catch (_: Throwable) {
+                    onError()
+                }
+            }
+            var outcome: V? = null
+            return try {
+                action().also { outcome = it }
+            } catch (_: Throwable) {
+                onError().also { outcome = it }
+            } finally {
+                inFlight.remove(key, created)
+                created.complete(outcome ?: onError())
+            }
+        }
 
         /** App 在每个音乐文件夹根下的目录：备份、在线封面、在线歌词。 */
         const val APP_DIR = ".jeekmusic"

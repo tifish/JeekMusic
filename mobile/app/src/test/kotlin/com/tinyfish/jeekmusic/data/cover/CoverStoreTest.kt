@@ -8,6 +8,8 @@ import com.tinyfish.jeekmusic.data.library.DocumentTree
 import java.io.File
 import java.lang.reflect.Proxy
 import java.security.MessageDigest
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -109,6 +111,15 @@ class CoverStoreTest {
                     val albumKey = args[0] as String
                     all.filter { it.albumKey == albumKey }.map { it.id }
                 }
+                "inDirectory" -> {
+                    val folderId = args[0] as Long
+                    val relPath = args[1] as String
+                    all.filter { it.folderId == folderId && it.relativePath == relPath }
+                }
+                "allInFolder" -> {
+                    val folderId = args[0] as Long
+                    all.filter { it.folderId == folderId }
+                }
                 else -> throw UnsupportedOperationException("Unexpected TrackDao method: ${method.name}")
             }
         }
@@ -134,6 +145,7 @@ class CoverStoreTest {
                     val id = args[0] as Long
                     foldersProvider().firstOrNull { it.id == id }
                 }
+                "all" -> foldersProvider()
                 else -> throw UnsupportedOperationException("Unexpected FolderDao method: ${method.name}")
             }
         }
@@ -398,26 +410,353 @@ class CoverStoreTest {
     }
 
     @Test
-    fun tableInvalidation_evictsTrackKeyCacheAndNegativePresence() {
+    fun unrelatedTrackTableInvalidation_preservesTrackKeysListingsAndNegativeCache() = runBlocking {
+        val f = folder()
+        val t = track(30L, album = "Old", albumKey = "a:old|art", relativePath = "Music/Sub/")
+        val byIdCalls = AtomicInteger(0)
+        val listCalls = AtomicInteger(0)
+        val store = CoverStore(
+            cacheRoot = temp.newFolder("cache-track-inv-preserve"),
+            trackDao = fakeTrackDao({ listOf(t) }, byIdCounter = byIdCalls),
+            folderDao = fakeFolderDao({ listOf(f) }),
+            listDirectory = { _, _ ->
+                listCalls.incrementAndGet()
+                DocumentTree.ListResult.Ok(emptyList())
+            },
+            readEmbedded = { CoverLookup.Missing },
+        )
+
+        assertNull(store.cachedFileById(30L, false))
+        assertEquals(1, byIdCalls.get())
+        val initialListCalls = listCalls.get()
+        assertTrue(initialListCalls >= 1)
+
+        // 模拟非封面相关字段（如播放统计、内嵌歌词标记、文件大小）触发 track 表 Room 失效：
+        // 不应清空 trackCacheKeys、目录缓存或负缓存。
+        store.onTablesInvalidated(setOf("track"))
+
+        assertNull(store.cachedFileById(30L, false))
+        assertEquals(1, byIdCalls.get())
+        assertEquals(initialListCalls, listCalls.get())
+    }
+
+    @Test
+    fun libraryFolderInvalidation_andExplicitTrackKeyInvalidation_evictStaleAlbumMapping() = runBlocking {
         var currentTrack = track(30L, album = "Old", albumKey = "a:old|art")
         var coverAvailable = false
         val store = CoverStore(
-            cacheRoot = temp.newFolder("cache-table-inv"),
+            cacheRoot = temp.newFolder("cache-folder-inv"),
             trackDao = fakeTrackDao({ listOf(currentTrack) }),
             folderDao = fakeFolderDao({ listOf(folder()) }),
             readEmbedded = { if (coverAvailable) CoverLookup.Found("new-art".toByteArray()) else CoverLookup.Missing },
         )
 
-        assertNull(store.cachedFileByIdBlocking(30L, false))
+        assertNull(store.cachedFileById(30L, false))
 
-        // 曲目归属专辑变更并触发 Room track 表失效
+        // 1. library_folder 变更会清空键缓存与负缓存
         currentTrack = track(30L, album = "New", albumKey = "a:new|art")
         coverAvailable = true
-        store.onTablesInvalidated(setOf("track"))
+        store.onTablesInvalidated(setOf("library_folder"))
 
-        val file = store.cachedFileByIdBlocking(30L, false)
+        val file = store.cachedFileById(30L, false)
         assertNotNull(file)
         assertArrayEquals("new-art".toByteArray(), file!!.readBytes())
+
+        // 2. 艺术家/归属重建后显式 invalidateTrackKeys() 同样让新归属生效
+        currentTrack = track(30L, album = "Rebuilt", albumKey = "a:rebuilt|art")
+        store.invalidateTrackKeys()
+        val rebuilt = store.cachedFileById(30L, false)
+        assertNotNull(rebuilt)
+        assertArrayEquals("new-art".toByteArray(), rebuilt!!.readBytes())
+    }
+
+    @Test
+    fun concurrentColdLoadsInSameDirectory_mergeDirectoryListingCalls() = runBlocking {
+        val f = folder()
+        val tracks = (1L..16L).map { id ->
+            track(
+                id = id,
+                name = "Song$id.mp3",
+                album = "Album$id",
+                albumKey = "a:album$id|artist$id",
+                relativePath = "Music/BigDir/",
+            )
+        }
+        val dirListCount = AtomicInteger(0)
+        val hiddenListCount = AtomicInteger(0)
+        val dirEntered = CountDownLatch(1)
+        val dirRelease = CountDownLatch(1)
+        val dirChildren = tracks.map { t ->
+            DocumentTree.Child("doc:${t.id}", "SONG${t.id}.JPG", isDirectory = false)
+        }
+
+        val store = CoverStore(
+            cacheRoot = temp.newFolder("cache-merge-dir"),
+            trackDao = fakeTrackDao({ tracks }),
+            folderDao = fakeFolderDao({ listOf(f) }),
+            listDirectory = { _, rel ->
+                when (rel) {
+                    "Music/BigDir/" -> {
+                        dirListCount.incrementAndGet()
+                        dirEntered.countDown()
+                        dirRelease.await(2, TimeUnit.SECONDS)
+                        DocumentTree.ListResult.Ok(dirChildren)
+                    }
+                    "Music/.jeekmusic/covers/" -> {
+                        hiddenListCount.incrementAndGet()
+                        DocumentTree.ListResult.Ok(emptyList())
+                    }
+                    else -> DocumentTree.ListResult.NotFound
+                }
+            },
+            readDocument = { _, docId ->
+                DocumentTree.ReadResult.Ok("sidecar-$docId".toByteArray())
+            },
+            readEmbedded = { CoverLookup.Missing },
+            coldExtractionConcurrency = 8,
+        )
+
+        withTimeout(10_000L) {
+            val jobs = tracks.map { t ->
+                async(Dispatchers.IO) { store.cachedFileById(t.id, large = false) }
+            }
+            assertTrue(dirEntered.await(2, TimeUnit.SECONDS))
+            Thread.sleep(60)
+            dirRelease.countDown()
+            val files = jobs.awaitAll()
+            assertTrue(files.all { it != null && it.exists() })
+            tracks.forEachIndexed { idx, t ->
+                assertArrayEquals("sidecar-doc:${t.id}".toByteArray(), files[idx]!!.readBytes())
+            }
+        }
+
+        assertEquals(1, dirListCount.get())
+        assertEquals(1, hiddenListCount.get())
+    }
+
+    @Test
+    fun documentTreeMergeInFlight_coalescesConcurrentCallsForSameKey() {
+        val inFlight = ConcurrentHashMap<String, CompletableFuture<DocumentTree.ListResult>>()
+        val calls = AtomicInteger(0)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val pool = Executors.newFixedThreadPool(8)
+        try {
+            val futures = (1..8).map {
+                pool.submit<DocumentTree.ListResult> {
+                    DocumentTree.mergeInFlight(inFlight, "same-dir", onError = { DocumentTree.ListResult.Failed }) {
+                        calls.incrementAndGet()
+                        entered.countDown()
+                        release.await(2, TimeUnit.SECONDS)
+                        DocumentTree.ListResult.Ok(listOf(DocumentTree.Child("id1", "cover.jpg", false)))
+                    }
+                }
+            }
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            Thread.sleep(40)
+            release.countDown()
+            val results = futures.map { it.get(5, TimeUnit.SECONDS) }
+            assertEquals(1, calls.get())
+            assertTrue(results.all { it is DocumentTree.ListResult.Ok && it.children.size == 1 })
+            assertTrue(inFlight.isEmpty())
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun indexedDirectoryListing_resolvesCaseInsensitivelyAndSkipsDirectoriesForFiles() {
+        val listing = IndexedDirectoryListing(
+            listOf(
+                DocumentTree.Child("doc:dir", "Cover.JPG", isDirectory = true),
+                DocumentTree.Child("doc:file", "COVER.jpg", isDirectory = false),
+                DocumentTree.Child("doc:hidden1", "Artist - Album.JPG", isDirectory = false),
+            ),
+        )
+
+        assertEquals("doc:dir", listing.find("cover.jpg")?.documentId)
+        assertEquals("doc:file", listing.findFile("cover.jpg")?.documentId)
+        assertEquals("doc:hidden1", listing.find("artist - album.jpg")?.documentId)
+        assertEquals(listOf("doc:hidden1"), listing.findAll(listOf("ARTIST - ALBUM.jpg")).map { it.documentId })
+        assertNull(listing.findFile("missing.jpg"))
+    }
+
+    @Test
+    fun coldExtraction_respectsConcurrencyLimit_andCacheHitsBypassSemaphore() = runBlocking {
+        val f = folder()
+        val cachedTrack = track(100L, name = "Cached.mp3", album = "CachedAlb", albumKey = "a:cached|art")
+        val coldTracks = (1L..10L).map { id ->
+            track(id = id, name = "Cold$id.mp3", album = "ColdAlb$id", albumKey = "a:cold$id|art")
+        }
+        val all = listOf(cachedTrack) + coldTracks
+        val active = AtomicInteger(0)
+        val maxActive = AtomicInteger(0)
+        val twoActive = CountDownLatch(2)
+        val releaseCold = CountDownLatch(1)
+
+        val store = CoverStore(
+            cacheRoot = temp.newFolder("cache-semaphore"),
+            trackDao = fakeTrackDao({ all }),
+            folderDao = fakeFolderDao({ listOf(f) }),
+            readEmbedded = { t ->
+                if (t.id == cachedTrack.id) {
+                    CoverLookup.Found("cached-hit".toByteArray())
+                } else {
+                    val now = active.incrementAndGet()
+                    maxActive.accumulateAndGet(now, ::maxOf)
+                    twoActive.countDown()
+                    try {
+                        releaseCold.await(5, TimeUnit.SECONDS)
+                    } finally {
+                        active.decrementAndGet()
+                    }
+                    CoverLookup.Found("cold-${t.id}".toByteArray())
+                }
+            },
+            coldExtractionConcurrency = 2,
+        )
+
+        // 先预热 cachedTrack
+        assertNotNull(store.cachedFileById(cachedTrack.id, large = false))
+
+        try {
+            withTimeout(10_000L) {
+                val coldJobs = coldTracks.map { t ->
+                    async(Dispatchers.IO) { store.cachedFileById(t.id, large = false) }
+                }
+                assertTrue(twoActive.await(2, TimeUnit.SECONDS))
+                // 即使冷提取信号量已占满，已缓存的歌曲仍应立即命中返回
+                val fastHit = withTimeout(1_000L) { store.cachedFileById(cachedTrack.id, large = false) }
+                assertNotNull(fastHit)
+                assertArrayEquals("cached-hit".toByteArray(), fastHit!!.readBytes())
+
+                releaseCold.countDown()
+                val results = coldJobs.awaitAll()
+                assertTrue(results.all { it != null && it.exists() })
+            }
+        } finally {
+            releaseCold.countDown()
+        }
+
+        assertEquals(2, maxActive.get())
+    }
+
+    @Test
+    fun invalidateTracks_onlyEvictsAffectedTrackKeysAndDirectories() = runBlocking {
+        val f = folder()
+        val trackA = track(1L, name = "A.mp3", album = "AlbA", albumKey = "a:alba|art", relativePath = "Music/DirA/")
+        val trackB = track(2L, name = "B.mp3", album = "AlbB", albumKey = "a:albb|art", relativePath = "Music/DirB/")
+        val byIdCalls = AtomicInteger(0)
+        val dirALists = AtomicInteger(0)
+        val dirBLists = AtomicInteger(0)
+
+        val store = CoverStore(
+            cacheRoot = temp.newFolder("cache-scoped-inv"),
+            trackDao = fakeTrackDao({ listOf(trackA, trackB) }, byIdCounter = byIdCalls),
+            folderDao = fakeFolderDao({ listOf(f) }),
+            listDirectory = { _, rel ->
+                when (rel) {
+                    "Music/DirA/" -> {
+                        dirALists.incrementAndGet()
+                        DocumentTree.ListResult.Ok(emptyList())
+                    }
+                    "Music/DirB/" -> {
+                        dirBLists.incrementAndGet()
+                        DocumentTree.ListResult.Ok(emptyList())
+                    }
+                    else -> DocumentTree.ListResult.Ok(emptyList())
+                }
+            },
+            readEmbedded = { CoverLookup.Missing },
+        )
+
+        assertNull(store.cachedFileById(trackA.id, false))
+        assertNull(store.cachedFileById(trackB.id, false))
+        assertEquals(2, byIdCalls.get())
+        assertEquals(1, dirALists.get())
+        assertEquals(1, dirBLists.get())
+
+        // 仅失效 DirA 中的 trackA
+        store.invalidateTracks(updated = listOf(trackA), added = emptyList())
+
+        // 未受影响的 trackB 仍走快速内存命中，不触发 DB 点查也不重列 DirB
+        assertNull(store.cachedFileById(trackB.id, false))
+        assertEquals(2, byIdCalls.get())
+        assertEquals(1, dirBLists.get())
+
+        // 受影响的 trackA 会重新查库并重列 DirA
+        assertNull(store.cachedFileById(trackA.id, false))
+        assertEquals(3, byIdCalls.get())
+        assertEquals(2, dirALists.get())
+    }
+
+    @Test
+    fun invalidateCoverImages_clearsNegativeCacheAndBumpsVersions_forFolderSidecarAndHiddenCovers() = runBlocking {
+        val f = folder()
+        val tFolder1 = track(1L, name = "F1.mp3", album = "FolderAlb", albumKey = "a:folder|art", relativePath = "Music/DirFolder/")
+        val tFolderSibling = track(2L, name = "F2.mp3", album = "FolderAlb", albumKey = "a:folder|art", relativePath = "Music/Other/")
+        val tSidecarTarget = track(3L, name = "Alpha.mp3", album = "SideAlbA", albumKey = "a:sidea|art", relativePath = "Music/DirSide/")
+        val tSidecarOther = track(4L, name = "Beta.mp3", album = "SideAlbB", albumKey = "a:sideb|art", relativePath = "Music/DirSide/")
+        val tHidden = track(5L, name = "H1.mp3", album = "HiddenAlb", albumKey = "a:hidden|art", relativePath = "Music/DirHidden/", artistDisplay = "Singer")
+        val all = listOf(tFolder1, tFolderSibling, tSidecarTarget, tSidecarOther, tHidden)
+
+        val dirFiles = ConcurrentHashMap<String, List<DocumentTree.Child>>()
+        val docBytes = ConcurrentHashMap<String, ByteArray>()
+        val bumped = mutableListOf<Long>()
+
+        val store = CoverStore(
+            cacheRoot = temp.newFolder("cache-sync-images"),
+            trackDao = fakeTrackDao({ all }),
+            folderDao = fakeFolderDao({ listOf(f) }),
+            listDirectory = { _, rel -> DocumentTree.ListResult.Ok(dirFiles[rel].orEmpty()) },
+            readDocument = { _, docId ->
+                docBytes[docId]?.let { DocumentTree.ReadResult.Ok(it) } ?: DocumentTree.ReadResult.NotFound
+            },
+            readEmbedded = { CoverLookup.Missing },
+            onArtworkVersionsBump = { bumped += it },
+        )
+
+        // 先让所有歌曲写入 .none2 负缓存
+        for (t in all) assertNull(store.cachedFileById(t.id, false))
+
+        // 1. 单独同步目录封面 cover.jpg -> 清除同目录歌曲及同专辑兄弟的负缓存并刷新
+        dirFiles["Music/DirFolder/"] = listOf(DocumentTree.Child("doc:folder-cover", "cover.jpg", false))
+        docBytes["doc:folder-cover"] = "folder-img".toByteArray()
+        store.invalidateCoverImages("external_primary", listOf("Music/DirFolder/cover.jpg"))
+        assertTrue(1L in bumped)
+        assertTrue(2L in bumped)
+        assertArrayEquals("folder-img".toByteArray(), store.cachedFileById(1L, false)!!.readBytes())
+        assertArrayEquals("folder-img".toByteArray(), store.cachedFileById(2L, false)!!.readBytes())
+
+        // 2. 单独同步同名图片 Alpha.webp -> 仅失效 Alpha.mp3，不影响同目录 Beta.mp3
+        bumped.clear()
+        dirFiles["Music/DirSide/"] = listOf(DocumentTree.Child("doc:alpha-side", "Alpha.webp", false))
+        docBytes["doc:alpha-side"] = "alpha-img".toByteArray()
+        store.invalidateCoverImages("external_primary", listOf("Music/DirSide/Alpha.webp"))
+        assertEquals(listOf(3L), bumped.distinct())
+        assertArrayEquals("alpha-img".toByteArray(), store.cachedFileById(3L, false)!!.readBytes())
+        assertNull(store.cachedFileById(4L, false))
+
+        // 3. 单独同步隐藏目录封面 -> 精确匹配隐藏目录文件名并清除负缓存
+        bumped.clear()
+        val hiddenName = CoverStore.hiddenNames(tHidden).first()
+        dirFiles["Music/.jeekmusic/covers/"] = listOf(DocumentTree.Child("doc:hidden-img", hiddenName, false))
+        docBytes["doc:hidden-img"] = "hidden-img".toByteArray()
+        store.invalidateCoverImages("external_primary", listOf("Music/.jeekmusic/covers/$hiddenName"))
+        assertTrue(5L in bumped)
+        assertArrayEquals("hidden-img".toByteArray(), store.cachedFileById(5L, false)!!.readBytes())
+
+        // 4. 更新已有封面图片内容 -> 清除旧 jpg 缓存并加载新图
+        bumped.clear()
+        docBytes["doc:folder-cover"] = "folder-img-v2".toByteArray()
+        store.invalidateCoverImages("external_primary", listOf("Music/DirFolder/cover.jpg"))
+        assertTrue(1L in bumped)
+        assertArrayEquals("folder-img-v2".toByteArray(), store.cachedFileById(1L, false)!!.readBytes())
+
+        // 5. 非图片文件不触发任何失效或刷新
+        bumped.clear()
+        store.invalidateCoverImages("external_primary", listOf("Music/DirFolder/notes.txt", "Music/DirSide/Alpha.lrc"))
+        assertTrue(bumped.isEmpty())
     }
 
     @Test

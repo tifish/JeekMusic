@@ -26,12 +26,15 @@ import com.tinyfish.jeekmusic.di.ApplicationScope
 import com.tinyfish.jeekmusic.playback.ArtworkVersions
 import com.tinyfish.jeekmusic.playback.NativeFfmpegAudio
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -61,6 +64,49 @@ internal sealed interface CoverLookup {
     data object TransientFailure : CoverLookup
 }
 
+/** 预建大小写归一化索引的目录子项快照，消除封面查找中的线性文件名扫描。 */
+internal class IndexedDirectoryListing(val children: List<DocumentTree.Child>) {
+    private val byLowerName: Map<String, DocumentTree.Child>
+    private val filesByLowerName: Map<String, DocumentTree.Child>
+
+    init {
+        if (children.isEmpty()) {
+            byLowerName = emptyMap()
+            filesByLowerName = emptyMap()
+        } else {
+            val all = HashMap<String, DocumentTree.Child>(children.size * 2)
+            val files = HashMap<String, DocumentTree.Child>(children.size * 2)
+            for (child in children) {
+                val lower = child.name.lowercase(Locale.ROOT)
+                all.putIfAbsent(lower, child)
+                if (!child.isDirectory) files.putIfAbsent(lower, child)
+            }
+            byLowerName = all
+            filesByLowerName = files
+        }
+    }
+
+    fun find(name: String): DocumentTree.Child? = byLowerName[name.lowercase(Locale.ROOT)]
+
+    fun findFile(name: String): DocumentTree.Child? = filesByLowerName[name.lowercase(Locale.ROOT)]
+
+    fun findAll(names: Collection<String>): List<DocumentTree.Child> {
+        if (children.isEmpty() || names.isEmpty()) return emptyList()
+        val targets = names.mapTo(HashSet(names.size * 2)) { it.lowercase(Locale.ROOT) }
+        return children.filter { it.name.lowercase(Locale.ROOT) in targets }
+    }
+
+    companion object {
+        val EMPTY = IndexedDirectoryListing(emptyList())
+    }
+}
+
+private sealed interface IndexedListResult {
+    data class Ok(val listing: IndexedDirectoryListing) : IndexedListResult
+    data object NotFound : IndexedListResult
+    data object Failed : IndexedListResult
+}
+
 /**
  * 封面的查找、缓存和保存（需求 C-1～C-3，docs/design.md §7.4）。
  *
@@ -87,6 +133,7 @@ class CoverStore private constructor(
     private val scaleAndWrite: (ByteArray, Int, File) -> Boolean?,
     private val onArtworkVersionsBump: (Collection<Long>) -> Unit,
     trackKeyCacheEnabled: Boolean = false,
+    coldExtractionConcurrency: Int = DEFAULT_COLD_EXTRACTION_CONCURRENCY,
 ) {
     @Inject constructor(
         @ApplicationContext context: Context,
@@ -151,6 +198,7 @@ class CoverStore private constructor(
         },
         onArtworkVersionsBump: (Collection<Long>) -> Unit = {},
         trackKeyCacheEnabled: Boolean = true,
+        coldExtractionConcurrency: Int = DEFAULT_COLD_EXTRACTION_CONCURRENCY,
     ) : this(
         context = null,
         trackDao = trackDao,
@@ -166,6 +214,7 @@ class CoverStore private constructor(
         scaleAndWrite = scaleAndWrite,
         onArtworkVersionsBump = onArtworkVersionsBump,
         trackKeyCacheEnabled = trackKeyCacheEnabled,
+        coldExtractionConcurrency = coldExtractionConcurrency,
     )
 
     // 旧版本只看一首歌就缓存"没有封面"，同专辑其他文件里的封面会被漏掉：换个目录重建缓存
@@ -183,11 +232,13 @@ class CoverStore private constructor(
         }
     }
     private val locks = ConcurrentHashMap<String, Mutex>()
+    /** 限制并发冷提取数量，避免多首不同专辑歌曲同时冷加载时争抢 SAF/TagLib/解码资源导致集体延迟出图。 */
+    private val coldExtractionSemaphore = Semaphore(coldExtractionConcurrency.coerceAtLeast(1))
 
     /** 内存中的封面存在状态缓存（"$cacheKey:$size" -> 是否有图），避免热点路径反复加锁与磁盘 stat。 */
     private val presence = ConcurrentHashMap<String, Boolean>()
 
-    /** trackId -> cacheKey 缓存，供 ArtworkProvider 命中正/负缓存时跳过 SQLite 点查。 */
+    /** trackId -> cacheKey 缓存，供封面快速路径命中正/负缓存时跳过 SQLite 点查。 */
     private val trackCacheKeys = BoundedLruCache<Long, String>(1024)
     private val trackKeyCacheReady = AtomicBoolean(trackKeyCacheEnabled)
     private val trackGeneration = AtomicLong(0)
@@ -195,14 +246,25 @@ class CoverStore private constructor(
     /** folderId -> LibraryFolderEntity 缓存，减少封面查找时反复查询 library_folder 表。 */
     private val folderCache = ConcurrentHashMap<Long, LibraryFolderEntity>()
 
-    /** 目录的子文件列表；只有一个大目录时每次都列一遍很慢。本 App 写入封面或库变更后使目录失效。 */
-    private val listings = BoundedLruCache<String, List<DocumentTree.Child>>(32)
+    private class InFlightListing(
+        val deferred: CompletableDeferred<IndexedListResult>,
+        val invalidated: AtomicBoolean = AtomicBoolean(false),
+    )
+
+    private val listingLock = Any()
+    private val listingGeneration = AtomicLong(0)
+    private val inFlightListings = HashMap<String, InFlightListing>()
+
+    /** 目录的大小写归一化文件名索引；只有一个大目录时每次都列一遍很慢。本 App 写入封面或受影响变更后精确失效。 */
+    private val listings = BoundedLruCache<String, IndexedDirectoryListing>(64)
 
     init {
         if (db != null && appScope != null) {
             appScope.launch(Dispatchers.IO) {
+                // 仅监听 library_folder 表变更；track 表的非封面字段更新（大小、内嵌歌词标记、修改时间精度、
+                // MediaStore ID、播放统计等）不再触发全量缓存清空，封面相关变更由扫描/编辑/文件操作精确失效。
                 db.invalidationTracker.addObserver(
-                    object : InvalidationTracker.Observer(arrayOf("track", "library_folder")) {
+                    object : InvalidationTracker.Observer(arrayOf("library_folder")) {
                         override fun onInvalidated(tables: Set<String>) = onTablesInvalidated(tables)
                     },
                 )
@@ -212,13 +274,13 @@ class CoverStore private constructor(
     }
 
     internal fun onTablesInvalidated(tables: Set<String>) {
-        if ("track" in tables || "library_folder" in tables) {
+        if ("library_folder" in tables) {
+            folderCache.clear()
             trackGeneration.incrementAndGet()
             trackCacheKeys.evictAll()
-            listings.evictAll()
+            clearAllListings()
             presence.entries.removeIf { !it.value }
         }
-        if ("library_folder" in tables) folderCache.clear()
     }
 
     private suspend fun cachedFolder(id: Long): LibraryFolderEntity? =
@@ -304,19 +366,23 @@ class CoverStore private constructor(
         }
         locks.getOrPut(key) { Mutex() }.withLock {
             if (!file.exists() && !none.exists()) {
-                when (val lookup = albumImageLookupDirect(track)) {
-                    is CoverLookup.Found -> {
-                        // 写缓存失败（存储空间满）返回 null，不记"没有封面"；
-                        // 仅当图片本身不可解码（false）且另一尺寸无有效缓存时才记无封面。
-                        if (scaleAndWrite(lookup.bytes, size, file) == false && !otherFile.exists()) {
-                            runCatching { none.createNewFile() }
+                coldExtractionSemaphore.withPermit {
+                    if (!file.exists() && !none.exists()) {
+                        when (val lookup = albumImageLookupDirect(track)) {
+                            is CoverLookup.Found -> {
+                                // 写缓存失败（存储空间满）返回 null，不记"没有封面"；
+                                // 仅当图片本身不可解码（false）且另一尺寸无有效缓存时才记无封面。
+                                if (scaleAndWrite(lookup.bytes, size, file) == false && !otherFile.exists()) {
+                                    runCatching { none.createNewFile() }
+                                }
+                            }
+                            CoverLookup.Missing -> {
+                                if (!otherFile.exists()) runCatching { none.createNewFile() }
+                            }
+                            CoverLookup.TransientFailure -> {
+                                // 权限/MediaStore/SAF/I/O 瞬态失败绝不写入永久负缓存，等待后续自动恢复
+                            }
                         }
-                    }
-                    CoverLookup.Missing -> {
-                        if (!otherFile.exists()) runCatching { none.createNewFile() }
-                    }
-                    CoverLookup.TransientFailure -> {
-                        // 权限/MediaStore/SAF/I/O 瞬态失败绝不写入永久负缓存，等待后续自动恢复
                     }
                 }
             }
@@ -390,7 +456,7 @@ class CoverStore private constructor(
     fun effectiveMode(mode: CoverSaveMode): CoverSaveMode =
         if (mode == CoverSaveMode.EMBED && !canEmbed()) CoverSaveMode.HIDDEN_FOLDER else mode
 
-    private fun ownImageLookup(folder: LibraryFolderEntity?, track: TrackEntity): CoverLookup {
+    private suspend fun ownImageLookup(folder: LibraryFolderEntity?, track: TrackEntity): CoverLookup {
         var sawFailure = false
         if (folder != null) {
             when (val hidden = hiddenCoverLookup(folder, track)) {
@@ -411,41 +477,37 @@ class CoverStore private constructor(
         }
     }
 
-    private fun hiddenCoverLookup(folder: LibraryFolderEntity, track: TrackEntity): CoverLookup {
-        val children = when (val listed = listingResult(folder, coversPath(folder))) {
-            is DocumentTree.ListResult.Ok -> listed.children
-            DocumentTree.ListResult.NotFound -> return CoverLookup.Missing
-            DocumentTree.ListResult.Failed -> return CoverLookup.TransientFailure
+    private suspend fun hiddenCoverLookup(folder: LibraryFolderEntity, track: TrackEntity): CoverLookup {
+        val listing = when (val listed = listingResult(folder, coversPath(folder))) {
+            is IndexedListResult.Ok -> listed.listing
+            IndexedListResult.NotFound -> return CoverLookup.Missing
+            IndexedListResult.Failed -> return CoverLookup.TransientFailure
         }
-        val child = hiddenNames(track).firstNotNullOfOrNull { name ->
-            children.firstOrNull { it.name.equals(name, ignoreCase = true) }
-        } ?: return CoverLookup.Missing
+        val child = hiddenNames(track).firstNotNullOfOrNull { name -> listing.find(name) }
+            ?: return CoverLookup.Missing
         return readCoverDocument(folder, child.documentId)
     }
 
-    private fun sidecarLookup(folder: LibraryFolderEntity, track: TrackEntity): CoverLookup {
-        val children = when (val listed = listingResult(folder, track.relativePath)) {
-            is DocumentTree.ListResult.Ok -> listed.children
-            DocumentTree.ListResult.NotFound -> return CoverLookup.Missing
-            DocumentTree.ListResult.Failed -> return CoverLookup.TransientFailure
+    private suspend fun sidecarLookup(folder: LibraryFolderEntity, track: TrackEntity): CoverLookup {
+        val listing = when (val listed = listingResult(folder, track.relativePath)) {
+            is IndexedListResult.Ok -> listed.listing
+            IndexedListResult.NotFound -> return CoverLookup.Missing
+            IndexedListResult.Failed -> return CoverLookup.TransientFailure
         }
         val base = track.fileName.substringBeforeLast('.')
-        val child = IMAGE_EXTENSIONS.firstNotNullOfOrNull { ext ->
-            children.firstOrNull { !it.isDirectory && it.name.equals("$base.$ext", ignoreCase = true) }
-        } ?: return CoverLookup.Missing
+        val child = IMAGE_EXTENSIONS.firstNotNullOfOrNull { ext -> listing.findFile("$base.$ext") }
+            ?: return CoverLookup.Missing
         return readCoverDocument(folder, child.documentId)
     }
 
-    private fun folderImageLookup(folder: LibraryFolderEntity, track: TrackEntity): CoverLookup {
-        val children = when (val listed = listingResult(folder, track.relativePath)) {
-            is DocumentTree.ListResult.Ok -> listed.children
-            DocumentTree.ListResult.NotFound -> return CoverLookup.Missing
-            DocumentTree.ListResult.Failed -> return CoverLookup.TransientFailure
+    private suspend fun folderImageLookup(folder: LibraryFolderEntity, track: TrackEntity): CoverLookup {
+        val listing = when (val listed = listingResult(folder, track.relativePath)) {
+            is IndexedListResult.Ok -> listed.listing
+            IndexedListResult.NotFound -> return CoverLookup.Missing
+            IndexedListResult.Failed -> return CoverLookup.TransientFailure
         }
-        val files = children.filter { !it.isDirectory }
-        val best = COVER_NAMES.firstNotNullOfOrNull { name ->
-            files.firstOrNull { it.name.equals(name, ignoreCase = true) }
-        } ?: return CoverLookup.Missing
+        val best = COVER_NAMES.firstNotNullOfOrNull { name -> listing.findFile(name) }
+            ?: return CoverLookup.Missing
         return readCoverDocument(folder, best.documentId)
     }
 
@@ -456,37 +518,75 @@ class CoverStore private constructor(
             DocumentTree.ReadResult.Failed -> CoverLookup.TransientFailure
         }
 
-    private fun sidecar(folder: LibraryFolderEntity, track: TrackEntity): ByteArray? =
+    private suspend fun sidecar(folder: LibraryFolderEntity, track: TrackEntity): ByteArray? =
         (sidecarLookup(folder, track) as? CoverLookup.Found)?.bytes
 
-    private fun hiddenFile(folder: LibraryFolderEntity, track: TrackEntity): DocumentTree.Child? {
-        val children = listing(folder, coversPath(folder)).takeIf { it.isNotEmpty() } ?: return null
-        return hiddenNames(track).firstNotNullOfOrNull { name -> children.firstOrNull { it.name.equals(name, ignoreCase = true) } }
+    private suspend fun hiddenFile(folder: LibraryFolderEntity, track: TrackEntity): DocumentTree.Child? {
+        val listing = listing(folder, coversPath(folder))
+        if (listing.children.isEmpty()) return null
+        return hiddenNames(track).firstNotNullOfOrNull { name -> listing.find(name) }
     }
 
-    private fun sidecarFile(folder: LibraryFolderEntity, track: TrackEntity): DocumentTree.Child? {
+    private suspend fun sidecarFile(folder: LibraryFolderEntity, track: TrackEntity): DocumentTree.Child? {
         val base = track.fileName.substringBeforeLast('.')
-        val children = listing(folder, track.relativePath)
-        return IMAGE_EXTENSIONS.firstNotNullOfOrNull { ext -> children.firstOrNull { !it.isDirectory && it.name.equals("$base.$ext", ignoreCase = true) } }
+        val listing = listing(folder, track.relativePath)
+        return IMAGE_EXTENSIONS.firstNotNullOfOrNull { ext -> listing.findFile("$base.$ext") }
     }
 
     private fun embeddedCover(track: TrackEntity): ByteArray? = (readEmbedded(track) as? CoverLookup.Found)?.bytes
 
-    /** 文件改名、移动后（[com.tinyfish.jeekmusic.data.library.FileOperations]）目录列表都作废。 */
+    /** 文件改名、移动后（[com.tinyfish.jeekmusic.data.library.FileOperations]）目录列表与曲目键缓存都作废。 */
     fun invalidateListings() {
-        listings.evictAll()
+        trackGeneration.incrementAndGet()
+        trackCacheKeys.evictAll()
+        clearAllListings()
         folderCache.clear()
         presence.entries.removeIf { !it.value }
     }
 
+    /** 艺术家/归属规则重建后（如 [com.tinyfish.jeekmusic.data.scanner.LibraryScanner.rebuildArtists]），仅清理曲目键与负缓存。 */
+    fun invalidateTrackKeys() {
+        trackGeneration.incrementAndGet()
+        trackCacheKeys.evictAll()
+        presence.entries.removeIf { !it.value }
+    }
+
+    /** 曲目从数据库删除后移除对应 trackId 的键缓存，不影响其他曲目。 */
+    fun invalidateRemovedTrackIds(trackIds: Collection<Long>) {
+        if (trackIds.isEmpty()) return
+        trackGeneration.incrementAndGet()
+        for (id in trackIds) trackCacheKeys.remove(id)
+    }
+
     /**
-     * 扫描/同步新增或修改曲目后失效受影响缓存：
+     * 扫描/同步新增或修改曲目后精确失效受影响缓存：
+     * - 仅移除受影响曲目的 trackCacheKeys 与所在目录缓存，不影响其他未变更目录；
      * - 修改过的曲目：清掉旧图与负缓存，保证同步/编辑后的新内嵌封面立即生效；
      * - 新增曲目：清掉对应专辑的负缓存（例如同专辑首曲原本无封面，后续同步来的同专辑歌曲带封面）。
      */
     suspend fun invalidateTracks(updated: List<TrackEntity>, added: List<TrackEntity>) = withContext(Dispatchers.IO) {
         if (updated.isEmpty() && added.isEmpty()) return@withContext
-        listings.evictAll()
+        trackGeneration.incrementAndGet()
+        val affectedFolders = HashSet<Long>()
+        val affectedDirs = HashSet<Pair<Long, String>>()
+        for (track in updated) {
+            trackCacheKeys.remove(track.id)
+            affectedFolders += track.folderId
+            affectedDirs += track.folderId to track.relativePath
+        }
+        for (track in added) {
+            trackCacheKeys.remove(track.id)
+            affectedFolders += track.folderId
+            affectedDirs += track.folderId to track.relativePath
+        }
+        for ((folderId, relPath) in affectedDirs) {
+            invalidateDirectory(directoryKey(folderId, relPath))
+        }
+        for (folderId in affectedFolders) {
+            cachedFolder(folderId)?.let { folder ->
+                invalidateDirectory(directoryKey(folder.id, coversPath(folder)))
+            }
+        }
         val updatedKeys = HashSet<String>()
         val bumpIds = LinkedHashSet<Long>()
         for (track in updated.distinctBy { cacheKey(it) }) {
@@ -521,32 +621,155 @@ class CoverStore private constructor(
         if (bumpIds.isNotEmpty()) onArtworkVersionsBump(bumpIds)
     }
 
+    /**
+     * 单独同步（新增/更新/删除）封面图片文件时，失效对应目录索引及受影响歌曲的正/负封面缓存并触发界面刷新。
+     *
+     * [imageRelativePaths] 为卷内相对路径（如 `"Music/Album/cover.jpg"`、`"Music/Sub/Song.png"`、
+     * `"Music/.jeekmusic/covers/Artist - Album.jpg"`）。
+     */
+    suspend fun invalidateCoverImages(
+        volumeName: String,
+        imageRelativePaths: Collection<String>,
+    ) = withContext(Dispatchers.IO) {
+        val imagePaths = imageRelativePaths
+            .map { it.trimStart('/') }
+            .filter { isCoverImageFileName(it.substringAfterLast('/')) }
+        if (imagePaths.isEmpty()) return@withContext
+
+        val folders = folderDao.all().filter { it.volumeName.equals(volumeName, ignoreCase = true) }
+        if (folders.isEmpty()) return@withContext
+
+        val folderTracksCache = HashMap<Long, List<TrackEntity>>()
+        val dirTracksCache = HashMap<Pair<Long, String>, List<TrackEntity>>()
+        val affectedTracks = LinkedHashMap<Long, TrackEntity>()
+
+        for (relPath in imagePaths) {
+            val fileName = relPath.substringAfterLast('/')
+            val dirRel = relPath.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
+            val matchedFolders = folders.filter { folder ->
+                folder.relativePath.isEmpty() || dirRel.startsWith(folder.relativePath, ignoreCase = true)
+            }
+            for (folder in matchedFolders) {
+                invalidateDirectory(directoryKey(folder.id, dirRel))
+                val isHiddenCoversDir = dirRel.equals(coversPath(folder), ignoreCase = true)
+                if (isHiddenCoversDir) {
+                    val allInFolder = folderTracksCache.getOrPut(folder.id) { trackDao.allInFolder(folder.id) }
+                    for (track in allInFolder) {
+                        if (hiddenNames(track).any { it.equals(fileName, ignoreCase = true) }) {
+                            affectedTracks[track.id] = track
+                        }
+                    }
+                } else {
+                    val dirTracks = dirTracksCache.getOrPut(folder.id to dirRel) {
+                        trackDao.inDirectory(folder.id, dirRel)
+                    }
+                    if (fileName.lowercase(Locale.ROOT) in COVER_NAMES_SET) {
+                        for (track in dirTracks) affectedTracks[track.id] = track
+                    } else {
+                        val base = fileName.substringBeforeLast('.')
+                        for (track in dirTracks) {
+                            if (track.fileName.substringBeforeLast('.').equals(base, ignoreCase = true)) {
+                                affectedTracks[track.id] = track
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (affectedTracks.isEmpty()) return@withContext
+
+        val bumpIds = LinkedHashSet<Long>()
+        for (track in affectedTracks.values.distinctBy { cacheKey(it) }) {
+            val key = cacheKey(track)
+            locks.getOrPut(key) { Mutex() }.withLock {
+                deleteNoneMarkers(key)
+                for (size in listOf(SMALL_PX, LARGE_PX)) {
+                    File(cacheDir, "${key}_$size.jpg").delete()
+                    presence.remove("$key:$size")
+                }
+            }
+            bumpIds += coverGroupIds(track)
+        }
+        if (bumpIds.isNotEmpty()) onArtworkVersionsBump(bumpIds)
+    }
+
     private fun deleteNoneMarkers(key: String): Boolean {
         val removedCurrent = File(cacheDir, "$key$NONE_SUFFIX").delete()
         val removedLegacy = File(cacheDir, "$key$LEGACY_NONE_SUFFIX").delete()
         return removedCurrent || removedLegacy
     }
 
-    private fun listingResult(folder: LibraryFolderEntity, relativePath: String): DocumentTree.ListResult {
-        val key = "${folder.id}:$relativePath"
-        listings.get(key)?.let { return DocumentTree.ListResult.Ok(it) }
-        return when (val result = listDirectory(folder, relativePath)) {
-            is DocumentTree.ListResult.Ok -> {
-                listings.put(key, result.children)
-                result
-            }
-            DocumentTree.ListResult.NotFound -> {
-                listings.put(key, emptyList())
-                result
-            }
-            DocumentTree.ListResult.Failed -> result
+    private fun directoryKey(folderId: Long, relativePath: String): String =
+        "$folderId:${relativePath.lowercase(Locale.ROOT)}"
+
+    private fun invalidateDirectory(key: String) {
+        synchronized(listingLock) {
+            inFlightListings.remove(key)?.invalidated?.set(true)
+            listings.remove(key)
         }
     }
 
-    private fun listing(folder: LibraryFolderEntity, relativePath: String): List<DocumentTree.Child> =
+    private fun clearAllListings() {
+        synchronized(listingLock) {
+            listingGeneration.incrementAndGet()
+            inFlightListings.values.forEach { it.invalidated.set(true) }
+            inFlightListings.clear()
+            listings.evictAll()
+        }
+    }
+
+    private suspend fun listingResult(folder: LibraryFolderEntity, relativePath: String): IndexedListResult {
+        val key = directoryKey(folder.id, relativePath)
+        var existing: InFlightListing? = null
+        var created: InFlightListing? = null
+        var gen = 0L
+        synchronized(listingLock) {
+            listings.get(key)?.let { return IndexedListResult.Ok(it) }
+            val running = inFlightListings[key]
+            if (running != null) {
+                existing = running
+            } else {
+                val next = InFlightListing(CompletableDeferred())
+                inFlightListings[key] = next
+                created = next
+                gen = listingGeneration.get()
+            }
+        }
+        existing?.let { return it.deferred.await() }
+
+        val leader = created!!
+        var outcome: IndexedListResult = IndexedListResult.Failed
+        return try {
+            outcome = when (val result = listDirectory(folder, relativePath)) {
+                is DocumentTree.ListResult.Ok -> IndexedListResult.Ok(IndexedDirectoryListing(result.children))
+                DocumentTree.ListResult.NotFound -> IndexedListResult.NotFound
+                DocumentTree.ListResult.Failed -> IndexedListResult.Failed
+            }
+            outcome
+        } catch (_: Throwable) {
+            IndexedListResult.Failed.also { outcome = it }
+        } finally {
+            synchronized(listingLock) {
+                if (inFlightListings[key] === leader) {
+                    inFlightListings.remove(key)
+                }
+                if (!leader.invalidated.get() && listingGeneration.get() == gen) {
+                    when (val finalOutcome = outcome) {
+                        is IndexedListResult.Ok -> listings.put(key, finalOutcome.listing)
+                        IndexedListResult.NotFound -> listings.put(key, IndexedDirectoryListing.EMPTY)
+                        IndexedListResult.Failed -> {}
+                    }
+                }
+            }
+            leader.deferred.complete(outcome)
+        }
+    }
+
+    private suspend fun listing(folder: LibraryFolderEntity, relativePath: String): IndexedDirectoryListing =
         when (val result = listingResult(folder, relativePath)) {
-            is DocumentTree.ListResult.Ok -> result.children
-            DocumentTree.ListResult.NotFound, DocumentTree.ListResult.Failed -> emptyList()
+            is IndexedListResult.Ok -> result.listing
+            IndexedListResult.NotFound, IndexedListResult.Failed -> IndexedDirectoryListing.EMPTY
         }
 
     /**
@@ -622,19 +845,19 @@ class CoverStore private constructor(
         val docTree = tree ?: return false
         val dirId = DocumentTree.directoryDocumentId(folder, track.relativePath)
         val name = track.fileName.substringBeforeLast('.') + ".jpg"
-        return docTree.writeFile(folder, dirId, name, jpeg).also { listings.remove("${folder.id}:${track.relativePath}") }
+        return docTree.writeFile(folder, dirId, name, jpeg).also { invalidateDirectory(directoryKey(folder.id, track.relativePath)) }
     }
 
     private fun writeHidden(folder: LibraryFolderEntity, track: TrackEntity, jpeg: ByteArray): Boolean {
         val docTree = tree ?: return false
         val dirId = docTree.appDirectory(folder, COVERS_DIR) ?: return false
-        return docTree.writeFile(folder, dirId, hiddenNames(track).first(), jpeg).also { listings.remove("${folder.id}:${coversPath(folder)}") }
+        return docTree.writeFile(folder, dirId, hiddenNames(track).first(), jpeg).also { invalidateDirectory(directoryKey(folder.id, coversPath(folder))) }
     }
 
-    private fun deleteSidecar(folder: LibraryFolderEntity, track: TrackEntity) {
+    private suspend fun deleteSidecar(folder: LibraryFolderEntity, track: TrackEntity) {
         val docTree = tree ?: return
         sidecarFile(folder, track)?.let { docTree.delete(folder, it.documentId) }
-        listings.remove("${folder.id}:${track.relativePath}")
+        invalidateDirectory(directoryKey(folder.id, track.relativePath))
     }
 
     /**
@@ -671,7 +894,7 @@ class CoverStore private constructor(
             if (!allDone || isStopped()) continue
             val folder = folders[key.first] ?: continue
             tree?.delete(folder, hiddenFiles.getValue(key).documentId)
-            listings.remove("${folder.id}:${coversPath(folder)}")
+            invalidateDirectory(directoryKey(folder.id, coversPath(folder)))
         }
         // 显示的还是同一张图，但来源变了：清掉缓存重新找，免得缓存和文件对不上
         changed.distinctBy { cacheKey(it) }.forEach { invalidate(it) }
@@ -699,12 +922,11 @@ class CoverStore private constructor(
         return ids + track.id
     }
 
-    private fun deleteHidden(folder: LibraryFolderEntity, track: TrackEntity) {
+    private suspend fun deleteHidden(folder: LibraryFolderEntity, track: TrackEntity) {
         val docTree = tree ?: return
-        val children = listing(folder, coversPath(folder))
-        val names = hiddenNames(track)
-        children.filter { c -> names.any { it.equals(c.name, ignoreCase = true) } }.forEach { docTree.delete(folder, it.documentId) }
-        listings.remove("${folder.id}:${coversPath(folder)}")
+        val listing = listing(folder, coversPath(folder))
+        listing.findAll(hiddenNames(track)).forEach { docTree.delete(folder, it.documentId) }
+        invalidateDirectory(directoryKey(folder.id, coversPath(folder)))
     }
 
     private suspend fun replaceCache(track: TrackEntity, jpeg: ByteArray) {
@@ -729,14 +951,23 @@ class CoverStore private constructor(
         private const val LEGACY_NONE_SUFFIX = ".none"
         private const val NONE_SUFFIX = ".none2"
         private const val NONE_MIGRATION_MARKER = ".none2_migrated"
+        internal const val DEFAULT_COLD_EXTRACTION_CONCURRENCY = 4
 
         /** 找同专辑封面时最多看几个文件：专辑一般不会更大，避免误把几百首归成一张"专辑"时逐个读文件。 */
         private const val MAX_ALBUM_FILES = 50
         const val COVERS_DIR = "covers"
 
         private val IMAGE_EXTENSIONS = listOf("jpg", "jpeg", "png", "webp")
+        private val IMAGE_EXTENSIONS_SET = IMAGE_EXTENSIONS.toHashSet()
         private val COVER_NAMES = listOf("cover", "folder", "front", "albumart", "album").flatMap { base -> IMAGE_EXTENSIONS.map { "$base.$it" } }
+        private val COVER_NAMES_SET = COVER_NAMES.toHashSet()
         private val ILLEGAL = Regex("""[\\/:*?"<>|\x00-\x1f]""")
+
+        fun isCoverImageFileName(fileName: String): Boolean {
+            val dot = fileName.lastIndexOf('.')
+            if (dot <= 0 || dot == fileName.lastIndex) return false
+            return fileName.substring(dot + 1).lowercase(Locale.ROOT) in IMAGE_EXTENSIONS_SET
+        }
 
         private fun coversPath(folder: LibraryFolderEntity) = DocumentTree.appPath(folder, COVERS_DIR)
 

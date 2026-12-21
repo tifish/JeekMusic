@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.tinyfish.jeekmusic.R
+import com.tinyfish.jeekmusic.data.cover.ArtworkRequest
 import com.tinyfish.jeekmusic.ui.theme.activeSurface
 import com.tinyfish.jeekmusic.data.db.TrackEntity
 import com.tinyfish.jeekmusic.playback.MediaItemMapper
@@ -97,9 +98,15 @@ fun Artwork(uri: Uri?, size: Dp, modifier: Modifier = Modifier, cornerRadius: Dp
         val seed = remember(uri) { uri?.pathSegments?.getOrNull(1)?.hashCode() ?: 0 }
         RecordSleeve(Modifier.fillMaxSize(), centered = true, seed = seed)
         if (uri != null) {
-            // 换过封面的歌曲在 URI 上加版本号，只有这些封面会重新加载（需求 C-3）
+            // App 内歌曲封面通过挂起式 ArtworkFetcher 直连 CoverStore（绕过 ArtworkProvider 的同步阻塞）；
+            // 文件夹自定义本地图片等非 track URI 仍走默认 Coil Fetcher。
+            // 换过封面的歌曲版本号递增，只有受影响的封面缓存键变化并重新加载（需求 C-3）。
             val versions = ArtworkVersions.versions.collectAsState()
-            val model by remember(uri) { derivedStateOf { ArtworkVersions.withVersion(uri, versions.value) } }
+            val model by remember(uri) {
+                derivedStateOf {
+                    ArtworkRequest.fromUri(uri, versions.value) ?: ArtworkVersions.withVersion(uri, versions.value)
+                }
+            }
             AsyncImage(
                 model = model,
                 contentDescription = null,

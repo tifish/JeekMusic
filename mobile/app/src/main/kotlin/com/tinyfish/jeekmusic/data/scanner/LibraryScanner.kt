@@ -126,7 +126,7 @@ class LibraryScanner @Inject constructor(
     suspend fun refreshEditedTags(id: Long, fileKey: String, uri: android.net.Uri) = mutex.withLock {
         val config = settings.current().scan
         val tags = checkNotNull(tagReader.read(uri, config.legacyCharset))
-        db.withTransaction {
+        val updatedEntity = db.withTransaction {
             val track = checkNotNull(trackDao.byId(id))
             check(track.trackKey == fileKey && track.cueTrackNo == null)
             val audio = MediaStoreAudio(
@@ -138,7 +138,9 @@ class LibraryScanner @Inject constructor(
             writeArtistLinks(listOf(id to built.artists))
             artistDao.deleteOrphans()
             artistDao.updateTrackCounts()
+            built.entity
         }
+        coverStore.get().invalidateTracks(updated = listOf(updatedEntity), added = emptyList())
     }
 
     suspend fun refreshFiles(fileKeys: Set<String>): ScanResult = scan(full = true, recheckCue = true, onlyFiles = fileKeys)
@@ -205,9 +207,7 @@ class LibraryScanner @Inject constructor(
         var updated = 0
 
         try {
-            // 5-7. 分批解析和写入；整轨文件可能展开成多条 CUE 虚拟歌曲
-            val updatedTracks = ArrayList<com.tinyfish.jeekmusic.data.db.TrackEntity>()
-            val addedTracks = ArrayList<com.tinyfish.jeekmusic.data.db.TrackEntity>()
+            // 5-7. 分批解析和写入；整轨文件可能展开成多条 CUE 虚拟歌曲；每批提交后立即分批失效受影响封面
             for (chunk in toParse.chunked(BATCH_SIZE)) {
                 val built = coroutineScope {
                     chunk.map { (audio, folder) ->
@@ -236,6 +236,8 @@ class LibraryScanner @Inject constructor(
                         }
                     }.awaitAll().flatten()
                 }
+                var batchUpdated = emptyList<com.tinyfish.jeekmusic.data.db.TrackEntity>()
+                var batchAdded = emptyList<com.tinyfish.jeekmusic.data.db.TrackEntity>()
                 db.withTransaction {
                     val (updates, inserts) = built.partition { it.entity.id != 0L }
                     val updatedEntities = updates.map { it.entity }
@@ -244,10 +246,13 @@ class LibraryScanner @Inject constructor(
                     val withIds = updates.map { it.entity.id to it.artists } +
                         inserts.mapIndexed { i, b -> insertedIds[i] to b.artists }
                     writeArtistLinks(withIds)
-                    updatedTracks += updatedEntities
-                    inserts.forEachIndexed { i, b -> addedTracks += b.entity.copy(id = insertedIds[i]) }
+                    batchUpdated = updatedEntities
+                    batchAdded = inserts.mapIndexed { i, b -> b.entity.copy(id = insertedIds[i]) }
                     added += inserts.size
                     updated += updates.size
+                }
+                if (batchUpdated.isNotEmpty() || batchAdded.isNotEmpty()) {
+                    coverStore.get().invalidateTracks(batchUpdated, batchAdded)
                 }
             }
 
@@ -262,12 +267,14 @@ class LibraryScanner @Inject constructor(
                     artistDao.deleteOrphans()
                     artistDao.updateTrackCounts()
                 }
+                if (toDelete.isNotEmpty()) {
+                    coverStore.get().invalidateRemovedTrackIds(toDelete)
+                }
             }
             if (onlyFiles == null) settings.setUnsupportedFileCount(unsupported)
 
             val result = ScanResult(added, updated, removedIds.size, unsupported, System.currentTimeMillis() - start)
             if (added + updated > 0) {
-                coverStore.get().invalidateTracks(updatedTracks, addedTracks)
                 analysisScheduler.get().schedule()
                 onlineFetch.get().scheduleAuto()
             }
@@ -292,6 +299,7 @@ class LibraryScanner @Inject constructor(
             artistDao.deleteOrphans()
             artistDao.updateTrackCounts()
         }
+        coverStore.get().invalidateTrackKeys()
     }
 
     private suspend fun writeArtistLinks(tracks: List<Pair<Long, List<String>>>) {

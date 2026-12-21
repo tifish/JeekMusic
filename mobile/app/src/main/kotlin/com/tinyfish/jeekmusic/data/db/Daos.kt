@@ -170,6 +170,9 @@ interface TrackDao {
     @Query("SELECT * FROM track WHERE folder_id = :folderId AND relative_path = :relativePath")
     fun observeInDirectory(folderId: Long, relativePath: String): Flow<List<TrackEntity>>
 
+    @Query("SELECT * FROM track WHERE folder_id = :folderId AND relative_path = :relativePath")
+    suspend fun inDirectory(folderId: Long, relativePath: String): List<TrackEntity>
+
     @Query("SELECT * FROM track WHERE folder_id = :folderId")
     suspend fun allInFolder(folderId: Long): List<TrackEntity>
 

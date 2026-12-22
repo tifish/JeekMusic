@@ -67,4 +67,4 @@ Windows 开发版本可双击根目录 `build-and-run.cmd` 编译并启动 `bin/
 
 ## 许可证
 
-[MIT](LICENSE)
+[Apache-2.0](LICENSE)

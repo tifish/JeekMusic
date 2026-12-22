@@ -67,4 +67,4 @@ For Windows development builds, double-click `build-and-run.cmd` in the reposito
 
 ## License
 
-[MIT](LICENSE)
+[Apache-2.0](LICENSE)

@@ -233,6 +233,41 @@ public sealed partial class CoverService
 
     public async Task<bool> HasCoverAsync(Track t) => await CachedFileAsync(t, large: false) is not null;
 
+    /// <summary>检查本地是否已有封面；命中负缓存时绕过负缓存重新检查磁盘，避免新放入本地封面后仍误判缺失。</summary>
+    public async Task<bool> HasCoverFreshAsync(Track t, CancellationToken ct = default)
+    {
+        var key = CacheKey(t);
+        var file = CachePath(key, SmallPx);
+        if (!_missingKeys.ContainsKey(key) && File.Exists(file)) return true;
+        var gate = GateFor(key);
+        await gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (!_missingKeys.ContainsKey(key) && File.Exists(file)) return true;
+            var none = Path.Combine(_cacheDir, key + ".none");
+            var wasMissing = _missingKeys.ContainsKey(key) || File.Exists(none);
+            var found = await Task.Run(() =>
+            {
+                var bytes = AlbumImage(t);
+                var scaled = bytes is null ? null : CoverImages.Scaled(bytes, SmallPx);
+                ct.ThrowIfCancellationRequested();
+                if (scaled is null)
+                {
+                    if (!File.Exists(none)) TryWrite(none, []);
+                    MarkMissing(key);
+                    return false;
+                }
+                try { File.Delete(none); } catch (IOException) { }
+                TryWrite(file, scaled);
+                _missingKeys.TryRemove(key, out _);
+                return true;
+            }, ct).ConfigureAwait(false);
+            if (found && wasMissing) Forget(t, key);
+            return found;
+        }
+        finally { gate.Release(); }
+    }
+
     // ── 查找 ──
 
     /// <summary>同专辑的歌（<paramref name="t"/> 排第一）；没有专辑时只有它自己。CUE 整轨的各首共用一个文件，只保留一首。</summary>

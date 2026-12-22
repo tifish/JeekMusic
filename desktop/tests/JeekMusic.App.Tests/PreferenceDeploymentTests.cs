@@ -112,7 +112,7 @@ public sealed partial class PreferenceDeploymentTests
         Assert.Equal("insufficient_material",S(t.LearningStatus()["state"])); Assert.Empty(app.Db.TagOverrides()); Assert.Empty(app.Preferences.Store.Current(Dataset,"answer"));
         t.StartLearning(); t.Cancel();
         for(int i=0;i<200 && t.LearningStatus()["running"]!.GetValue<bool>();i++) await Task.Delay(10);
-        Assert.False(t.LearningStatus()["running"]!.GetValue<bool>()); Assert.False(Dimensions.Any(t.Enabled));
+        Assert.False(t.LearningStatus()["running"]!.GetValue<bool>()); Assert.DoesNotContain(Dimensions,t.Enabled);
     });
     [Fact] public Task PersistedCrashRecoveryResumesOnceAndStopsAtTheRegisteredRetryLimit()=>Run(async app=> {
         var t=app.Preferences.Training; var s=app.Preferences.Store;

@@ -219,6 +219,8 @@ public sealed class ResourceBatchTests
         Assert.False(await feature.Fetch(track, DownloadKind.Lyrics, CancellationToken.None));
         Assert.True(File.Exists(lrcPath));
         Assert.Equal(before, File.ReadAllBytes(path));
+        // Prime negative cover cache before dropping cover.jpg so local cover discovery must bypass stale miss state.
+        Assert.Null(await feature.Covers.CachedFileAsync(track, large: false));
         using var bitmap = new SKBitmap(8, 8); bitmap.Erase(SKColors.Teal);
         using var image = SKImage.FromBitmap(bitmap); using var jpeg = image.Encode(SKEncodedImageFormat.Jpeg, 90);
         File.WriteAllBytes(Path.Combine(Path.GetDirectoryName(path)!, "cover.jpg"), jpeg.ToArray());
@@ -226,7 +228,8 @@ public sealed class ResourceBatchTests
         var job = feature.Batches.Reserve(album, DownloadKind.Covers, "track_ids", "fixture");
         await feature.Batches.Run(job);
         Assert.Equal(1, job.Total); Assert.Equal(1, job.Done); Assert.Equal(0, job.Failed);
-        Assert.Null(h.App.Db.CoverMissAt(track.TrackKey));
+        Assert.Null(h.App.Db.CoverMissAt(Covers.CoverService.CoverKey(track)));
+        Assert.NotNull(await feature.Covers.CachedFileAsync(track, large: false));
         Assert.Equal(mode, h.App.Settings.Current.CoverSaveMode);
         if (mode == CoverSaveMode.HiddenFolder) Assert.Equal(before, File.ReadAllBytes(path));
         if (mode == CoverSaveMode.Sidecar) Assert.All(album, t => Assert.True(File.Exists(Path.ChangeExtension(h.App.Library.PathOf(t)!, ".jpg"))));

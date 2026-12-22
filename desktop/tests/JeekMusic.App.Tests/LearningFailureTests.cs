@@ -46,7 +46,7 @@ public sealed partial class PreferenceDeploymentTests
         var status=t.Status("VOICE"); Assert.Equal("decode_length",S(status["failure"]?["code"])); Assert.Equal("decode_length",S(status["learning"]?["failure"]?["code"])); Assert.False(status["learning"]!["running"]!.GetValue<bool>());
         var tools=new McpTools(app); var reply=await tools.CallAsync("preference_training",new() { ["action"]="status",["dimension"]="VOICE" }); Assert.Equal("decode_length",S(reply["failure"]?["code"]));
         using var phone=new PreferenceStore(":memory:","failure-phone"); phone.AcceptPage("pc",store.Page(0));
-        Assert.Equal("decode_length",S(phone.Current(Dataset,"model").Single(e=>S(e["entityId"])=="job:VOICE")["payload"]?["failure"]?["code"])); Assert.Empty(app.Db.TagOverrides()); Assert.False(Dimensions.Any(t.Enabled));
+        Assert.Equal("decode_length",S(phone.Current(Dataset,"model").Single(e=>S(e["entityId"])=="job:VOICE")["payload"]?["failure"]?["code"])); Assert.Empty(app.Db.TagOverrides()); Assert.DoesNotContain(Dimensions,t.Enabled);
     });
     [Fact] public Task HistoricalFailureWithoutEvidenceExplicitlyReportsUnknown()=>Run(app=> {
         app.Preferences.Store.Append(Dataset,"job:VOICE","model",new JsonObject { ["dimension"]="VOICE",["category"]="job",["state"]="failed" });

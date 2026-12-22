@@ -48,7 +48,7 @@ public sealed class LanRootPolicyTests
         }
         Assert.Null(roots["legacy"]!["folderIdentity"]);
         Assert.Equal(3, roots.Count(p => p.Value!["enabled"]!.GetValue<bool>()));
-        Assert.Single(roots.Where(p => p.Key != "revoked" && p.Value!["folderIdentity"]?.GetValue<string>() == "c"));
+        Assert.Single(roots, p => p.Key != "revoked" && p.Value!["folderIdentity"]?.GetValue<string>() == "c");
     }
 
     [Fact]
@@ -59,7 +59,7 @@ public sealed class LanRootPolicyTests
         Assert.True(roots["old"]!["revoked"]!.GetValue<bool>());
         Assert.False(roots["old"]!["enabled"]!.GetValue<bool>());
         Assert.Equal("old-identity", roots["old"]!["folderIdentity"]!.GetValue<string>());
-        var replacement = Assert.Single(roots.Where(p => p.Key != "old"));
+        var replacement = Assert.Single(roots, p => p.Key != "old");
         Assert.Equal("new-identity", replacement.Value!["folderIdentity"]!.GetValue<string>());
         // Restoring a record with an already revoked identity must also get a new namespace.
         Assert.True(LanSyncService.ReconcileRegisteredRoots(roots, [Folder(1, "old-identity")], shareAll: true));

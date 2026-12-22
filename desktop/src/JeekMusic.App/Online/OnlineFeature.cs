@@ -139,7 +139,7 @@ public sealed partial class OnlineFeature : IFeature
         const long retry = 7L * 86400000;
         if (kind == DownloadKind.Covers)
         {
-            if (await Covers.HasCoverAsync(t)) return await FillAlbum(t, ct);
+            if (await Covers.HasCoverFreshAsync(t, ct)) return await FillAlbum(t, ct);
             if (string.IsNullOrWhiteSpace(t.ArtistDisplay)) return false;
             ct.ThrowIfCancellationRequested();
             var key = CoverService.CoverKey(t);

@@ -205,4 +205,245 @@ public sealed class WindowsReplicaTests
         }
         finally { Directory.Delete(directory, true); }
     }
+
+    [Fact] public void SingleConflictChoicePropagatesToPeerWithSwappedVersionsAndDefersWhilePeerSyncs()
+    {
+        var dirA = Path.Combine(Path.GetTempPath(), "jeek-replica-prop-a-" + Guid.NewGuid().ToString("N"));
+        var dirB = Path.Combine(Path.GetTempPath(), "jeek-replica-prop-b-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            const string rootA = "66e9364f93a1495db1f3a21ddd95a77f";
+            const string rootB = "e8b0d6096b50429999367db020f27b1b";
+            const string verA = "m2:372174123:1511422804000000000";
+            const string verB = "m2:372522766:1511422804000000000";
+            const string path = "Album/Track 01.flac";
+
+            using var storeA = new WindowsReplicaStore(dirA);
+            using var storeB = new WindowsReplicaStore(dirB);
+            storeA.Put("mapping", "mapA", new JsonObject { ["mappingId"] = "mapA", ["localRootId"] = rootA, ["rootId"] = rootB, ["state"] = "reconciling", ["paused"] = false });
+            storeB.Put("mapping", "mapB", new JsonObject { ["mappingId"] = "mapB", ["localRootId"] = rootB, ["rootId"] = rootA, ["state"] = "waiting", ["paused"] = false, ["lastError"] = "unconfirmed_files", ["failures"] = 10, ["retryAt"] = 9_999_999_999_999L });
+
+            // Peer A chooses Peer B's version (rootB) locally.
+            storeA.Put("conflict:mapA", path, new JsonObject
+            {
+                ["id"] = new string('a', 64),
+                ["path"] = path,
+                ["localReplicaId"] = rootA,
+                ["remoteReplicaId"] = rootB,
+                ["localVersion"] = verA,
+                ["remoteVersion"] = verB,
+                ["choice"] = rootB,
+                ["choiceSource"] = "local",
+                ["chosenAt"] = 1_797_947_400_000L,
+            });
+            // Peer B has the mirrored unchosen conflict (local=rootB/verB, remote=rootA/verA).
+            storeB.Put("conflict:mapB", path, new JsonObject
+            {
+                ["id"] = new string('b', 64),
+                ["path"] = path,
+                ["localReplicaId"] = rootB,
+                ["remoteReplicaId"] = rootA,
+                ["localVersion"] = verB,
+                ["remoteVersion"] = verA,
+                ["choice"] = null,
+            });
+
+            Assert.Equal(1, WindowsReplicaService.CountUnresolvedConflicts(storeB, "mapB"));
+
+            var outgoing = WindowsReplicaService.BuildOutgoingConflictChoices(storeA, "mapA", 0, 100, out var hasMore);
+            Assert.False(hasMore);
+            var payload = new JsonArray(outgoing.Select(x => (JsonNode)x.DeepClone()).ToArray());
+
+            var (applied, staged, allChosen) = WindowsReplicaService.ApplyIncomingConflictChoices(
+                storeB, "mapB", "device-a", payload, peerActive: true, nowMsOverride: 1_797_947_401_000L);
+            Assert.Equal(1, applied);
+            Assert.Equal(0, staged);
+            Assert.True(allChosen);
+            Assert.Equal(0, WindowsReplicaService.CountUnresolvedConflicts(storeB, "mapB"));
+
+            var rowB = storeB.Read("conflict:mapB", path)!;
+            Assert.Equal(rootB, rowB["choice"]!.GetValue<string>());
+            Assert.Equal("peer", rowB["choiceSource"]!.GetValue<string>());
+            Assert.Equal("device-a", rowB["chosenByDeviceId"]!.GetValue<string>());
+
+            var mapB = storeB.Read("mapping", "mapB")!;
+            Assert.Equal("peer_resolving_conflict", mapB["lastError"]!.GetValue<string>());
+            Assert.Equal(0, mapB["failures"]!.GetValue<long>());
+            Assert.Equal(1_797_947_431_000L, mapB["retryAt"]!.GetValue<long>());
+
+            // Peer-resolving backoff stays short (30s) rather than escalating to 15 min.
+            var (peerFailures, peerDelay) = WindowsReplicaService.ComputeRetryBackoff(previousFailures: 8, madeProgress: false, code: "peer_resolving_conflict");
+            Assert.Equal(0, peerFailures);
+            Assert.Equal(30_000L, peerDelay);
+        }
+        finally
+        {
+            Directory.Delete(dirA, true);
+            Directory.Delete(dirB, true);
+        }
+    }
+
+    [Fact] public void BatchConflictChoicesPaginateRespectFirstChoiceSkipStaleSupportDeletionAndStageUnscanned()
+    {
+        var dirA = Path.Combine(Path.GetTempPath(), "jeek-replica-batch-a-" + Guid.NewGuid().ToString("N"));
+        var dirB = Path.Combine(Path.GetTempPath(), "jeek-replica-batch-b-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            const string rootA = "11111111111111111111111111111111";
+            const string rootB = "22222222222222222222222222222222";
+
+            using var storeA = new WindowsReplicaStore(dirA);
+            using var storeB = new WindowsReplicaStore(dirB);
+            storeA.Put("mapping", "mapA", new JsonObject { ["mappingId"] = "mapA", ["localRootId"] = rootA, ["rootId"] = rootB, ["state"] = "waiting", ["paused"] = false });
+            storeB.Put("mapping", "mapB", new JsonObject { ["mappingId"] = "mapB", ["localRootId"] = rootB, ["rootId"] = rootA, ["state"] = "waiting", ["paused"] = false, ["lastError"] = "unconfirmed_files", ["failures"] = 6, ["retryAt"] = 9_999_999_999_999L });
+
+            var batchA = new List<(string, string, JsonObject)>();
+            var batchB = new List<(string, string, JsonObject)>();
+            for (int i = 0; i < 60; i++)
+            {
+                var path = $"Album/Track-{i:D3}.flac";
+                var verA = $"m2:{1000 + i}:1700000000000000000";
+                var verB = $"m2:{2000 + i}:1700000000000000000";
+                batchA.Add(("conflict:mapA", path, new JsonObject
+                {
+                    ["id"] = i.ToString("D64"),
+                    ["path"] = path,
+                    ["localReplicaId"] = rootA,
+                    ["remoteReplicaId"] = rootB,
+                    ["localVersion"] = verA,
+                    ["remoteVersion"] = verB,
+                    ["choice"] = rootB,
+                    ["choiceSource"] = "local",
+                }));
+                if (i < 55)
+                {
+                    // Track-000 already chose opposite locally on B; Track-001 has a stale version on B.
+                    batchB.Add(("conflict:mapB", path, new JsonObject
+                    {
+                        ["id"] = (i + 1000).ToString("D64"),
+                        ["path"] = path,
+                        ["localReplicaId"] = rootB,
+                        ["remoteReplicaId"] = rootA,
+                        ["localVersion"] = i == 1 ? "m2:9999:1700000000000000000" : verB,
+                        ["remoteVersion"] = verA,
+                        ["choice"] = i == 0 ? rootA : null,
+                        ["choiceSource"] = i == 0 ? "local" : null,
+                    }));
+                }
+            }
+            // Add a deletion conflict (localVersion=null on A, choosing deletion rootA).
+            batchA.Add(("conflict:mapA", "Album/Deleted.flac", new JsonObject
+            {
+                ["id"] = new string('d', 64),
+                ["path"] = "Album/Deleted.flac",
+                ["localReplicaId"] = rootA,
+                ["remoteReplicaId"] = rootB,
+                ["localVersion"] = null,
+                ["remoteVersion"] = "m2:5555:1700000000000000000",
+                ["choice"] = rootA,
+                ["choiceSource"] = "local",
+            }));
+            batchB.Add(("conflict:mapB", "Album/Deleted.flac", new JsonObject
+            {
+                ["id"] = new string('e', 64),
+                ["path"] = "Album/Deleted.flac",
+                ["localReplicaId"] = rootB,
+                ["remoteReplicaId"] = rootA,
+                ["localVersion"] = "m2:5555:1700000000000000000",
+                ["remoteVersion"] = null,
+                ["choice"] = null,
+            }));
+
+            storeA.PutBatch(batchA);
+            storeB.PutBatch(batchB);
+
+            // Paginate outgoing choices in pages of 25 and apply to B when peer A is NOT active.
+            int offset = 0, totalApplied = 0, totalStaged = 0;
+            while (true)
+            {
+                var page = WindowsReplicaService.BuildOutgoingConflictChoices(storeA, "mapA", offset, 25, out var hasMore);
+                var arr = new JsonArray(page.Select(x => (JsonNode)x.DeepClone()).ToArray());
+                var (applied, staged, _) = WindowsReplicaService.ApplyIncomingConflictChoices(storeB, "mapB", "device-a", arr, peerActive: false);
+                totalApplied += applied;
+                totalStaged += staged;
+                offset += page.Count;
+                if (!hasMore) break;
+            }
+
+            Assert.Equal(61, offset);
+            // 55 - 2 (already chosen + stale) + 1 (deletion) = 54 applied; 5 unscanned (55..59) staged.
+            Assert.Equal(54, totalApplied);
+            Assert.Equal(5, totalStaged);
+            // Track-000 preserved its original opposite choice (rootA).
+            Assert.Equal(rootA, storeB.Read("conflict:mapB", "Album/Track-000.flac")!["choice"]!.GetValue<string>());
+            // Track-001 stayed unchosen because its localVersion did not match.
+            Assert.Null(storeB.Read("conflict:mapB", "Album/Track-001.flac")!["choice"]);
+            // Track-002 adopted rootB from peer.
+            Assert.Equal(rootB, storeB.Read("conflict:mapB", "Album/Track-002.flac")!["choice"]!.GetValue<string>());
+            // Deletion conflict adopted rootA (delete local on B).
+            Assert.Equal(rootA, storeB.Read("conflict:mapB", "Album/Deleted.flac")!["choice"]!.GetValue<string>());
+            // Since peer A was not active, B cleared backoff so B can execute the choices immediately.
+            var mapB = storeB.Read("mapping", "mapB")!;
+            Assert.Equal(0, mapB["failures"]!.GetValue<long>());
+            Assert.Equal(0, mapB["retryAt"]!.GetValue<long>());
+            Assert.Equal("", mapB["lastError"]!.GetValue<string>());
+
+            // Unscanned Track-055 was staged in peer_choice and is consumed only on exact version match.
+            Assert.Null(WindowsReplicaService.ConsumeMatchingPeerChoice(storeB, "mapB", "Album/Track-055.flac", JsonValue.Create("m2:wrong:1"), JsonValue.Create("m2:1055:1700000000000000000")));
+            var consumed = WindowsReplicaService.ConsumeMatchingPeerChoice(storeB, "mapB", "Album/Track-055.flac", JsonValue.Create("m2:2055:1700000000000000000"), JsonValue.Create("m2:1055:1700000000000000000"));
+            Assert.NotNull(consumed);
+            Assert.Equal(rootB, consumed!["choice"]!.GetValue<string>());
+            Assert.Null(WindowsReplicaService.ConsumeMatchingPeerChoice(storeB, "mapB", "Album/Track-055.flac", JsonValue.Create("m2:2055:1700000000000000000"), JsonValue.Create("m2:1055:1700000000000000000")));
+        }
+        finally
+        {
+            Directory.Delete(dirA, true);
+            Directory.Delete(dirB, true);
+        }
+    }
+
+    [Fact] public void ClearConvergedConflictRemovesConflictImmediatelyAndTriggersSyncOnLastClear()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "jeek-replica-clear-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var store = new WindowsReplicaStore(dir);
+            store.Put("mapping", "map1", new JsonObject
+            {
+                ["mappingId"] = "map1",
+                ["localRootId"] = "rootLocal",
+                ["rootId"] = "rootRemote",
+                ["state"] = "waiting",
+                ["paused"] = false,
+                ["lastError"] = "peer_resolving_conflict",
+                ["failures"] = 4,
+                ["retryAt"] = 9_999_999_999_999L,
+            });
+            store.Put("conflict:map1", "a.flac", new JsonObject { ["id"] = new string('1', 64), ["path"] = "a.flac", ["choice"] = "rootLocal", ["choiceSource"] = "peer" });
+            store.Put("conflict:map1", "b.flac", new JsonObject { ["id"] = new string('2', 64), ["path"] = "b.flac", ["choice"] = "rootLocal", ["choiceSource"] = "peer" });
+            store.Put("peer_choice:map1", "a.flac", new JsonObject { ["path"] = "a.flac", ["choice"] = "rootLocal" });
+
+            var first = WindowsReplicaService.ClearConvergedConflictForMapping(store, "map1", "a.flac");
+            Assert.Equal(1, first.Cleared);
+            Assert.False(first.TriggerSync);
+            Assert.Equal(1, store.Count("conflict:map1"));
+            Assert.Null(store.Read("peer_choice:map1", "a.flac"));
+
+            // Repeated clear on already-cleared path is idempotent no-op.
+            var duplicate = WindowsReplicaService.ClearConvergedConflictForMapping(store, "map1", "a.flac");
+            Assert.Equal(0, duplicate.Cleared);
+            Assert.False(duplicate.TriggerSync);
+
+            // Clearing the final conflict resets backoff/error and requests a cursor-commit sync.
+            var last = WindowsReplicaService.ClearConvergedConflictForMapping(store, "map1", "b.flac");
+            Assert.Equal(1, last.Cleared);
+            Assert.True(last.TriggerSync);
+            Assert.Equal(0, store.Count("conflict:map1"));
+            var map = store.Read("mapping", "map1")!;
+            Assert.Equal(0, map["failures"]!.GetValue<long>());
+            Assert.Equal(0, map["retryAt"]!.GetValue<long>());
+            Assert.Equal("", map["lastError"]!.GetValue<string>());
+        }
+        finally { Directory.Delete(dir, true); }
+    }
 }

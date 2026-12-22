@@ -586,6 +586,22 @@ public sealed partial class GroupSyncService
         if (operation == "mesh_folder_art")
             return AutomaticFolderArt(request, authorization);
 
+        if (operation == "mesh_conflict_choices")
+        {
+            authorization(() => { });
+            return app.WindowsReplicas?.HandleConflictChoices(actor, request)
+                ?? new JsonObject
+                {
+                    ["meshSyncProtocol"] = 1,
+                    ["mappingFound"] = false,
+                    ["mappingActive"] = false,
+                    ["mappingPaused"] = false,
+                    ["choices"] = new JsonArray(),
+                    ["next"] = 0,
+                    ["hasMore"] = false,
+                };
+        }
+
         if (operation == "mesh_pull")
         {
             var afterSeq = Integer(request, "afterSeq", 0);
@@ -720,6 +736,15 @@ public sealed partial class GroupSyncService
                 }
             }
             catch (Exception e) when (e is IOException or ArgumentException) { }
+
+            if (caps["replicaConflictSyncProtocol"]?.GetValue<int>() >= 1 && app.WindowsReplicas is not null)
+            {
+                try
+                {
+                    await app.WindowsReplicas.SyncConflictChoicesWithPeerAsync(client, peerId, remoteDeviceId, cancellation);
+                }
+                catch (Exception e) when (e is IOException or ArgumentException) { }
+            }
 
             // 3. Peer-to-peer CRDT register pull & push.
             // A peer upgraded from a filtered stream must also receive choices before its old cursor.

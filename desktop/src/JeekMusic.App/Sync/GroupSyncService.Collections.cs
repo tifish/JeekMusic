@@ -593,6 +593,7 @@ public sealed partial class GroupSyncService
         {
             var mappings = replicaMappings.GetValueOrDefault(collectionId, []);
             var totalConflicts = mappings.Sum(m => N(m["conflicts"]));
+            var unresolvedConflicts = mappings.Sum(m => m.ContainsKey("unresolvedConflicts") ? N(m["unresolvedConflicts"]) : N(m["conflicts"]));
             var totalPending = mappings.Sum(m => N(m["pendingTransactions"]));
             var phase = "unassigned";
             var lastError = "";
@@ -605,7 +606,8 @@ public sealed partial class GroupSyncService
                 if (!local.Available) phase = "offline";
                 else if (mappings.Length == 0) phase = devices.Count > 1 ? "ready" : "local_only";
                 else if (mappings.Any(m => S(m["state"]) is "reconciling" or "scanning" or "binding")) phase = "syncing";
-                else if (totalConflicts > 0) phase = "conflict";
+                else if (unresolvedConflicts > 0) phase = "conflict";
+                else if (totalConflicts > 0) phase = mappings.All(m => S(m["state"]) == "paused") ? "paused" : "syncing";
                 else if (mappings.Any(m => S(m["state"]) == "waiting")) phase = "waiting";
                 else if (mappings.All(m => S(m["state"]) == "paused")) phase = "paused";
                 else phase = "idle";
@@ -667,6 +669,7 @@ public sealed partial class GroupSyncService
                 ["phase"] = phase,
                 ["lastError"] = lastError,
                 ["conflicts"] = totalConflicts,
+                ["unresolvedConflicts"] = unresolvedConflicts,
                 ["pendingTransactions"] = totalPending,
                 ["devices"] = devArr,
                 ["mappings"] = mapArr,

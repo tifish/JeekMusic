@@ -879,5 +879,7 @@
   "批量指定同步冲突": "Batch resolve sync conflicts",
   "确定将当前全部未处理的同步冲突统一采用「{0}」？手机下次同步时将重新校验双方版本后执行（原有版本会保留同步备份）。": "Apply \"{0}\" to all currently unresolved sync conflicts? The phone will recheck both versions on its next sync before applying (sync backups are kept).",
   "已批量指定 {0} 个冲突采用「{1}」，等待手机同步执行。": "Queued \"{1}\" for {0} conflict(s); waiting for phone sync.",
-  "共 {0} 个冲突，已跳过 {1} 个已变化或已选择的条目。": "Total {0} conflict(s); skipped {1} changed or already-chosen item(s)."
+  "共 {0} 个冲突，已跳过 {1} 个已变化或已选择的条目。": "Total {0} conflict(s); skipped {1} changed or already-chosen item(s).",
+  "对端正在同步已指定的冲突文件": "Peer is syncing the selected conflict files",
+  "对端已指定": "selected on peer"
 }

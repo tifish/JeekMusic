@@ -157,7 +157,13 @@ public sealed partial class LanSyncService
                         case "file_baseline":result=store.BaselineRow(scope,RequireString(a,"path"));break;
                         case "file_probe": { var probePath=RequireString(a,"path");store.PathAllowed(scope,probePath);result=await store.Probe(root,probePath,token,scope);break; }
                         case "file_verify":result=await store.Verify(scope,root,RequireString(a,"path"),a,token);break;
-                        case "file_ack":if(!a.ContainsKey("remoteVersion"))throw new ArgumentException("Metadata acknowledgement required");result=await store.Ack(scope,root,a,token,Guard);break;
+                        case "file_ack": {
+                            if(!a.ContainsKey("remoteVersion"))throw new ArgumentException("Metadata acknowledgement required");
+                            result=await store.Ack(scope,root,a,token,Guard);
+                            try { _app.WindowsReplicas?.OnPeerFileConverged(auth.Device,rootId,RequireString(a,"path"),a["remoteVersion"]?.GetValue<string>(),a["localVersion"]?.GetValue<string>()); }
+                            catch(Exception e) when(e is IOException or ArgumentException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException) { }
+                            break;
+                        }
                         case "file_begin":if(!a.ContainsKey("expectedVersion"))throw new ArgumentException("Metadata precondition required");result=store.Begin(scope,a);break;
                         case "file_chunk":await WaitTransferBudgetAsync(auth.Device,Math.Min(262144,(a["data"]?.GetValue<string>().Length??0)*3/4),token);result=await store.Chunk(scope,a,token);break;
                         case "file_audio_layout":result=await store.AudioLayout(scope,root,RequireString(a,"path"),a,token);break;

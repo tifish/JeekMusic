@@ -79,15 +79,19 @@ public sealed partial class WindowsReplicaService
         }
         if(remoteBatch.Count>0)store.PutBatch(remoteBatch);
         store.Clear("delta:"+id);
+        var peerResolving=await ExchangeConflictChoicesAsync(client,mapping,token,checkCapability:true,localActiveOverride:true);
+        touch?.Invoke();
         var paths=new HashSet<string>(local.Select(r=>r.Path),StringComparer.Ordinal);
         var pendingPaths=new HashSet<string>(StringComparer.Ordinal);
+        var conflictPaths=new HashSet<string>(StringComparer.Ordinal);
         var chosenConflictPaths=new HashSet<string>(StringComparer.Ordinal);
         foreach(var row in Rows("remote:"+id))paths.Add(row.Key);
         foreach(var row in Rows("pending:"+id)) { paths.Add(row.Key);pendingPaths.Add(row.Key); }
-        foreach(var row in Rows("conflict:"+id)) { paths.Add(row.Key);if(row.Value["choice"] is not null)chosenConflictPaths.Add(row.Key); }
+        foreach(var row in Rows("conflict:"+id)) { paths.Add(row.Key);conflictPaths.Add(row.Key);if(row.Value["choice"] is not null)chosenConflictPaths.Add(row.Key); }
+        foreach(var row in Rows(PeerChoicePrefix+id)) { paths.Add(row.Key);chosenConflictPaths.Add(row.Key); }
         if(paths.Count>200000)throw new LanFileDeferred("client_snapshot_budget");
         LanFiles.CheckCollisions(paths);
-        var failed=false;long changed=0;long nextProgress=0;long nextNotify=0;string? lastRecordedError=null;
+        var failed=false;var onlyPeerResolving=true;long changed=0;long nextProgress=0;long nextNotify=0;string? lastRecordedError=null;
         // Audio and other dependencies land before CUE descriptors; within each tier, resume checkpoints and resolved conflicts first.
         var localByPath=local.ToDictionary(e=>e.Path,StringComparer.Ordinal);
         int Order(string path)
@@ -105,10 +109,10 @@ public sealed partial class WindowsReplicaService
                 if(Environment.TickCount64>=nextProgress) { Update(id,row=> { row["state"]="reconciling";row["currentPath"]=path; });nextProgress=Environment.TickCount64+250; }
                 try
                 {
-                    if(await Reconcile(mapping,folder.Root,path,localByPath,Call,token,touch,onProgress))
+                    if(await Reconcile(mapping,folder.Root,path,localByPath,Call,peerResolving,token,touch,onProgress))
                     {
                         changed++;onProgress?.Invoke();
-                        if(chosenConflictPaths.Contains(path) && Environment.TickCount64>=nextNotify)
+                        if((chosenConflictPaths.Contains(path) || conflictPaths.Contains(path)) && Environment.TickCount64>=nextNotify)
                         {
                             nextNotify=Environment.TickCount64+1000;
                             Changed?.Invoke();
@@ -119,6 +123,7 @@ public sealed partial class WindowsReplicaService
                 {
                     failed=true;
                     var errReason=exception is LanFileConflict conflict?conflict.Reason:((LanFileDeferred)exception).Reason;
+                    if(errReason!="peer_resolving_conflict")onlyPeerResolving=false;
                     if(errReason!=lastRecordedError)
                     {
                         lastRecordedError=errReason;
@@ -133,11 +138,16 @@ public sealed partial class WindowsReplicaService
             if(refresh.Length>0 && await app.Library.RefreshSyncedFilesAsync(N(mapping["folderId"]),refresh.Select(r=>r.Path).Distinct().ToArray()))files.Refreshed(refresh.Select(r=>r.Id).ToArray());
             Update(id,row=> { row["lastActions"]=changed;row["currentPath"]=""; });
         }
-        if(failed || store.Count("pending:"+id)>0 || store.Count("conflict:"+id)>0)throw new LanFileDeferred("unconfirmed_files");
+        if(failed || store.Count("pending:"+id)>0 || store.Count("conflict:"+id)>0)
+        {
+            if(peerResolving && onlyPeerResolving && store.Count("pending:"+id)==0 && CountUnresolvedConflicts(store,id)==0)
+                throw new LanFileDeferred("peer_resolving_conflict");
+            throw new LanFileDeferred("unconfirmed_files");
+        }
         token.ThrowIfCancellationRequested();await Call("file_delta_commit",new() { ["cursor"]=cursor });
         Update(id,row=>row["cursor"]=cursor);
     }
-    async Task<bool> Reconcile(JsonObject mapping,string root,string path,IReadOnlyDictionary<string,LanFiles.Entry> localManifest,Func<string,JsonObject?,Task<JsonObject>> call,CancellationToken token,Action? touch=null,Action? onProgress=null)
+    async Task<bool> Reconcile(JsonObject mapping,string root,string path,IReadOnlyDictionary<string,LanFiles.Entry> localManifest,Func<string,JsonObject?,Task<JsonObject>> call,bool peerResolving,CancellationToken token,Action? touch=null,Action? onProgress=null)
     {
         var id=S(mapping["mappingId"]);var localScope=S(mapping["localScope"]);
         var local=FileMetadata.Observe(root,path,true);
@@ -161,7 +171,13 @@ public sealed partial class WindowsReplicaService
         var direction=S(mapping["direction"]) is { Length:>0 } dir?dir:FileReconciliation.DirectionSendReceive;
         var decision=FileReconciliation.Decide(Baseline(Effective(baseline)),State(local),State(remote),newestWins:true,direction:direction);
         if(decision.Action=="none" && store.Read("landing:"+id,path) is not null)decision=new("ack");
-        if(decision.Action=="none") { store.Delete("conflict:"+id,path);return pending is not null; }
+        if(decision.Action=="none")
+        {
+            var hadConflict=store.Read("conflict:"+id,path) is not null;
+            if(hadConflict)store.Delete("conflict:"+id,path);
+            store.Delete(PeerChoicePrefix+id,path);
+            return pending is not null || hadConflict;
+        }
         // Recheck both files immediately before creating the immutable transaction intent.
         local=FileMetadata.Observe(root,path,true);remote=await call("file_probe",new() { ["path"]=path });baseline=await call("file_baseline",new() { ["path"]=path });
         decision=FileReconciliation.Decide(Baseline(Effective(baseline)),State(local),State(remote),newestWins:true,direction:direction);
@@ -170,8 +186,33 @@ public sealed partial class WindowsReplicaService
         bool resolve=decision.Reason is "newer_file_mtime" or "newer_edit_time" || store.Read("landing:"+id,path) is not null;
         if(decision.Action=="conflict")
         {
+            if((issue is null || issue["choice"] is null) && ConsumeMatchingPeerChoice(store,id,path,local["metadataVersion"],remote["metadataVersion"]) is { } staged)
+            {
+                var conflictId=Digest(id+"\n"+path+"\n"+S(baseline["version"])+"\n"+FileMetadata.Token(local)+"\n"+FileMetadata.Token(remote));
+                issue=new JsonObject
+                {
+                    ["id"]=conflictId,
+                    ["mappingId"]=id,
+                    ["path"]=path,
+                    ["localReplicaId"]=S(mapping["localRootId"]),
+                    ["remoteReplicaId"]=S(mapping["rootId"]),
+                    ["localDeviceId"]=app.GroupSync.LocalDeviceId,
+                    ["remoteDeviceId"]=S(mapping["remoteDeviceId"]).Length>0?S(mapping["remoteDeviceId"]):S(mapping["peerId"]),
+                    ["localVersion"]=local["metadataVersion"]?.DeepClone(),
+                    ["remoteVersion"]=remote["metadataVersion"]?.DeepClone(),
+                    ["baselineVersion"]=S(baseline["version"]),
+                    ["reason"]=decision.Reason,
+                    ["choice"]=staged["choice"]?.DeepClone(),
+                    ["choiceSource"]="peer",
+                    ["chosenByDeviceId"]=staged["chosenByDeviceId"]?.DeepClone(),
+                    ["chosenAt"]=staged["chosenAt"]?.DeepClone(),
+                };
+                store.Put("conflict:"+id,path,issue);
+            }
             if(issue is not null && issue["choice"] is not null && JsonNode.DeepEquals(issue["localVersion"],local["metadataVersion"]) && JsonNode.DeepEquals(issue["remoteVersion"],remote["metadataVersion"]) && S(issue["baselineVersion"])==S(baseline["version"]))
             {
+                if(S(issue["choiceSource"])=="peer" && peerResolving)
+                    throw new LanFileDeferred("peer_resolving_conflict");
                 var keepLocal=S(issue["choice"])==S(mapping["localRootId"]);
                 decision=new(keepLocal?(FileMetadata.Token(local) is null?"delete_remote":"upload"):(FileMetadata.Token(remote) is null?"delete_local":"download"));resolve=true;
             }
@@ -185,7 +226,13 @@ public sealed partial class WindowsReplicaService
                 throw new LanFileConflict(reason);
             }
         }
-        if(decision.Action=="none")return false;
+        if(decision.Action=="none")
+        {
+            var hadConflict=store.Read("conflict:"+id,path) is not null;
+            if(hadConflict)store.Delete("conflict:"+id,path);
+            store.Delete(PeerChoicePrefix+id,path);
+            return pending is not null || hadConflict;
+        }
         if(decision.Action=="defer")throw new LanFileDeferred(decision.Reason??"state_unknown");
         if(decision.Action=="delete_local" && localManifest.Values.Any(e=>e.Dependencies?.Contains(path)==true && FileMetadata.Token(FileMetadata.Observe(root,e.Path)) is not null))throw new LanFileDeferred("cue_reference_before_deletion");
         if(decision.Action=="delete_remote" && Rows("remote:"+id).Any(r=>r.Value["remote"]?["exists"]?.GetValue<bool>()==true && r.Value["remote"]?["dependencies"] is JsonArray deps && deps.Any(d=>S(d)==path)))throw new LanFileDeferred("cue_reference_before_deletion");
@@ -195,7 +242,7 @@ public sealed partial class WindowsReplicaService
         pending["dependencies"]=new JsonArray(dependencies.Select(d=>(JsonNode?)JsonValue.Create(d)).ToArray());
         store.Put("pending:"+id,path,pending);
         if(decision.Action is "upload" or "download")Update(id,row=> { row["state"]="reconciling";row["currentPath"]=path; });
-        await Continue(mapping,root,path,pending,call,token,fresh:true,touch:touch,onProgress:onProgress);store.Delete("conflict:"+id,path);return true;
+        await Continue(mapping,root,path,pending,call,token,fresh:true,touch:touch,onProgress:onProgress);store.Delete("conflict:"+id,path);store.Delete(PeerChoicePrefix+id,path);return true;
     }
     async Task CheckCueDependencies(string root,JsonObject pending,Func<string,JsonObject?,Task<JsonObject>> call)
     {

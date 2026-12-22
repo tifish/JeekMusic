@@ -1123,6 +1123,7 @@ public sealed partial class LanSyncService : IDisposable
                     ["contentHashing"] = false,
                     ["conflictProtocol"] = 1,
                     ["conflictStatusProtocol"] = 1,
+                    ["replicaConflictSyncProtocol"] = 1,
                     ["syncNetworkPolicy"] = true,
                     ["syncPerformanceDiagnostics"] = true,
                     ["fileDeltaProtocol"] = 1,

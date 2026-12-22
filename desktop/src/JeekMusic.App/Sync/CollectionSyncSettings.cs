@@ -195,6 +195,7 @@ internal static class CollectionSyncSettings
     {
         null or "" => "",
         "unconfirmed_files" => L.T("有文件等待确认或处理冲突"),
+        "peer_resolving_conflict" => L.T("对端正在同步已指定的冲突文件"),
         "local_directory_identity_changed" => L.T("目录已被替换，已停止写入。请恢复原目录或重新绑定。"),
         "local_directory_unavailable" => L.T("本机目录不可用，稍后重试。"),
         "peer_sync_disabled" => L.T("该设备的同步开关已关闭"),
@@ -405,11 +406,13 @@ internal static class CollectionSyncSettings
                     var localVer = conflict["localVersion"]?.GetValue<string>();
                     var remoteVer = conflict["remoteVersion"]?.GetValue<string>();
                     var chosenReplicaId = S(conflict["choice"]);
+                    var choiceSource = S(conflict["choiceSource"]);
                     string? chosenLabel = null;
                     if (chosenReplicaId.Length > 0)
                     {
                         chosen++;
-                        chosenLabel = chosenReplicaId == localReplicaId ? L.T("本机") : peerLabel;
+                        var baseLabel = chosenReplicaId == localReplicaId ? L.T("本机") : peerLabel;
+                        chosenLabel = choiceSource == "peer" ? $"{baseLabel} · {L.T("对端已指定")}" : baseLabel;
                     }
                     else
                     {
@@ -421,7 +424,7 @@ internal static class CollectionSyncSettings
                         mid, conflictId, path, peerLabel,
                         localReplicaId, remoteReplicaId, localVer, remoteVer,
                         compact, tooltip, chosenReplicaId, chosenLabel));
-                    sigBuilder.Append(';').Append(conflictId).Append(':').Append(chosenReplicaId);
+                    sigBuilder.Append(';').Append(conflictId).Append(':').Append(chosenReplicaId).Append(':').Append(choiceSource);
                 }
 
                 conflictGroups.Add(new MappingConflictSnapshot(

@@ -69,7 +69,9 @@ public sealed partial class WindowsReplicaService
                 copy.Remove("nativeIdentity");
                 copy.Remove("credentialIdentity");
                 copy["pendingTransactions"] = store.Count("pending:" + S(row["mappingId"]));
-                copy["conflicts"] = store.Count("conflict:" + S(row["mappingId"]));
+                var conflictCount = store.Count("conflict:" + S(row["mappingId"]));
+                copy["conflicts"] = conflictCount;
+                copy["unresolvedConflicts"] = conflictCount > 0 ? CountUnresolvedConflicts(store, S(row["mappingId"])) : 0L;
                 copy["peerSyncEnabled"] = app.GroupSync.IsPeerSyncEnabled(S(row["peerId"]));
                 return (JsonNode)copy;
             }).ToArray()),
@@ -179,6 +181,7 @@ public sealed partial class WindowsReplicaService
                     throw new LanFileDeferred("pause_and_confirm_transactions_before_unbind");
                 mapping["state"] = "unbound";
                 store.Put("mapping", mappingId, mapping);
+                store.Clear(PeerChoicePrefix + mappingId);
             }
             else throw new ArgumentException("Invalid mapping action");
         }
@@ -261,6 +264,7 @@ public sealed partial class WindowsReplicaService
                 row["paused"] = true;
                 row["state"] = "unbound";
                 store.Put("mapping", id, row);
+                store.Clear(PeerChoicePrefix + id);
                 changed = true;
             }
         }
@@ -416,6 +420,7 @@ public sealed partial class WindowsReplicaService
                 row["paused"] = true;
                 row["state"] = "unbound";
                 store.Put("mapping", id, row);
+                store.Clear(PeerChoicePrefix + id);
                 changed = true;
             }
         }
@@ -452,6 +457,8 @@ public sealed partial class WindowsReplicaService
 
     internal static (long Failures, long RetryDelayMs) ComputeRetryBackoff(long previousFailures, bool madeProgress, string code)
     {
+        if (code == "peer_resolving_conflict")
+            return (0, 30_000L);
         if (madeProgress && code != "unconfirmed_files")
             return (0, 5_000L);
         var failures = Math.Min(10, previousFailures + 1);
@@ -592,6 +599,7 @@ public sealed partial class WindowsReplicaService
             var conflictKind = "conflict:" + mappingId;
             var all = store.ListAll(conflictKind);
             total = all.Count;
+            var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             var batch = new List<(string Kind, string Key, JsonObject Value)>(all.Count + 1);
             foreach (var (key, row) in all)
             {
@@ -605,6 +613,8 @@ public sealed partial class WindowsReplicaService
                     continue;
                 }
                 row["choice"] = targetReplicaId;
+                row["choiceSource"] = "local";
+                row["chosenAt"] = nowMs;
                 batch.Add((conflictKind, key, row));
                 chosen++;
             }
@@ -613,13 +623,17 @@ public sealed partial class WindowsReplicaService
                 var mapping = Mapping(mappingId);
                 mapping["failures"] = 0;
                 mapping["retryAt"] = 0L;
-                if (S(mapping["lastError"]) is "cancelled" or "sync_timeout" or "unconfirmed_files")
+                if (S(mapping["lastError"]) is "cancelled" or "sync_timeout" or "unconfirmed_files" or "peer_resolving_conflict")
                     mapping["lastError"] = "";
                 batch.Add(("mapping", mappingId, mapping));
                 store.PutBatch(batch);
             }
         }
-        if (chosen > 0) Changed?.Invoke();
+        if (chosen > 0)
+        {
+            Changed?.Invoke();
+            _ = PushConflictChoicesAsync(mappingId);
+        }
         return new()
         {
             ["mappingId"] = mappingId,
@@ -645,15 +659,18 @@ public sealed partial class WindowsReplicaService
                 if (row.Value[side + "Version"]?.GetValue<string>() != version) throw new LanFileConflict("stale_version");
                 if (row.Value["choice"] is not null && S(row.Value["choice"]) != replicaId) throw new LanFileConflict("conflict_already_chosen");
                 row.Value["choice"] = replicaId;
+                row.Value["choiceSource"] = "local";
+                row.Value["chosenAt"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 store.Put("conflict:" + mappingId, row.Key, row.Value);
                 var mapping = Mapping(mappingId);
                 mapping["failures"] = 0;
                 mapping["retryAt"] = 0L;
-                if (S(mapping["lastError"]) is "cancelled" or "sync_timeout" or "unconfirmed_files")
+                if (S(mapping["lastError"]) is "cancelled" or "sync_timeout" or "unconfirmed_files" or "peer_resolving_conflict")
                     mapping["lastError"] = "";
                 store.Put("mapping", mappingId, mapping);
             }
             Changed?.Invoke();
+            _ = PushConflictChoicesAsync(mappingId);
         }
         var rows = Rows("conflict:" + mappingId).Skip(offset).Take(101).ToArray();
         return new() { ["mappingId"] = mappingId, ["rows"] = new JsonArray(rows.Take(100).Select(r => (JsonNode)r.Value).ToArray()), ["next"] = offset + Math.Min(100, rows.Length), ["hasMore"] = rows.Length > 100 };

@@ -46,8 +46,8 @@
 ## 文件副本与映射控制
 
 - `sync_control`：必填 action/mappingId；start/resume 启用指定映射，sync 执行一轮，pause/cancel 中断该映射并保留检查点。不会默认控制全部连接。
-- `sync_status`：可选 mappingId；最多 16 个保留映射，返回作用域、阶段、游标、退避、未确认事务与冲突数，不输出凭证或原生目录身份。
-- `sync_conflicts`：必填 action/mappingId；list 可选 offset，最多 100 行；choose 必填 id/replicaId/version，version=null 表示该副本已删除；choose_all 必填 side（`"local"` 或 `"remote"`），单事务批量为该映射下全部未选择的冲突写入统一保留侧（保留已有相反选择不覆盖）。捕获的双方版本再次校验后才执行。
+- `sync_status`：可选 mappingId；最多 16 个保留映射，返回作用域、阶段、游标、退避、未确认事务、总冲突数（`conflicts`）与待指定冲突数（`unresolvedConflicts`），不输出凭证或原生目录身份。
+- `sync_conflicts`：必填 action/mappingId；list 可选 offset，最多 100 行（行内含 `choiceSource` 区分 `"local"` / `"peer"`）；choose 必填 id/replicaId/version，version=null 表示该副本已删除；choose_all 必填 side（`"local"` 或 `"remote"`），单事务批量为该映射下全部未选择的冲突写入统一保留侧（保留已有相反选择不覆盖）。一端指定后通过 `mesh_conflict_choices`（`capabilities.replicaConflictSyncProtocol=1`）自动向对端同步冲突选择并避免双端重复传输；对端在收到 `file_ack` 收敛后即时清除对应冲突记录。捕获的双方版本再次校验后才执行。
 - `sync_backups`：必填 action/mappingId；list 可选 offset；restore/purge 必填 receipt，禁止 offset。写操作要求暂停；恢复拒绝再次编辑的现文件，清理要求事务已确认。
 
 ## 外网扫码地址

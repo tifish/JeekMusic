@@ -23,6 +23,16 @@ public sealed partial class LanSyncService
                     lock(_gate)foreach(var row in page["rows"]!.AsArray().OfType<JsonObject>())row["deviceName"]=Devices[row["device"]!.GetValue<string>()]?["name"]?.GetValue<string>()??"";
                     return page;
                 }
+                if(action=="choose_all") {
+                    if(choice is null)throw new ArgumentException("Invalid conflict choice");
+                    return _fileStore.ChooseAllConflicts(choice,scope=> {
+                        try {
+                            var owner=_fileStore.ConflictOwner(scope);
+                            lock(_gate)if(Devices[owner.Device] is not JsonObject device || device["revoked"]?.GetValue<bool>()==true)return (false,"");
+                            return (true,RootPath(owner.Root));
+                        } catch(Exception e) when(e is UnauthorizedAccessException or IOException or ArgumentException) { return (false,""); }
+                    });
+                }
                 if(action!="choose" || id is null || choice is null)throw new ArgumentException("Invalid conflict action");
                 var scope=_fileStore.ConflictScope(id);var owner=_fileStore.ConflictOwner(scope);
                 lock(_gate)if(Devices[owner.Device] is not JsonObject device || device["revoked"]?.GetValue<bool>()==true)throw new UnauthorizedAccessException();

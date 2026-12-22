@@ -18,6 +18,7 @@ public sealed partial class WindowsReplicaService
     readonly AppServices app;
     readonly string directory;
     readonly WindowsReplicaStore store;
+    internal WindowsReplicaStore Store => store;
     readonly SemaphoreSlim work = new(1, 1);
     readonly CancellationTokenSource lifetime = new();
     readonly Lock controlGate = new();
@@ -573,6 +574,61 @@ public sealed partial class WindowsReplicaService
         {
             Log.Warn("sync", "WindowsReplicaService exit wait timed out; skipping synchronous store dispose");
         }
+    }
+
+    internal IReadOnlyList<JsonObject> AllConflicts(string mappingId)
+    {
+        Mapping(mappingId);
+        return store.ListAll("conflict:" + mappingId).Select(r => r.Value).ToArray();
+    }
+
+    public JsonObject ChooseAllConflicts(string mappingId, string side)
+    {
+        if (side is not ("local" or "remote")) throw new ArgumentException("Side must be 'local' or 'remote'");
+        Mapping(mappingId);
+        int chosen = 0, alreadyChosen = 0, skipped = 0, total = 0;
+        lock (controlGate)
+        {
+            var conflictKind = "conflict:" + mappingId;
+            var all = store.ListAll(conflictKind);
+            total = all.Count;
+            var batch = new List<(string Kind, string Key, JsonObject Value)>(all.Count + 1);
+            foreach (var (key, row) in all)
+            {
+                var targetReplicaId = side == "local" ? S(row["localReplicaId"]) : S(row["remoteReplicaId"]);
+                if (targetReplicaId.Length == 0) { skipped++; continue; }
+                var existingChoice = S(row["choice"]);
+                if (existingChoice.Length > 0)
+                {
+                    if (existingChoice == targetReplicaId) alreadyChosen++;
+                    else skipped++;
+                    continue;
+                }
+                row["choice"] = targetReplicaId;
+                batch.Add((conflictKind, key, row));
+                chosen++;
+            }
+            if (chosen > 0)
+            {
+                var mapping = Mapping(mappingId);
+                mapping["failures"] = 0;
+                mapping["retryAt"] = 0L;
+                if (S(mapping["lastError"]) is "cancelled" or "sync_timeout" or "unconfirmed_files")
+                    mapping["lastError"] = "";
+                batch.Add(("mapping", mappingId, mapping));
+                store.PutBatch(batch);
+            }
+        }
+        if (chosen > 0) Changed?.Invoke();
+        return new()
+        {
+            ["mappingId"] = mappingId,
+            ["side"] = side,
+            ["chosen"] = chosen,
+            ["alreadyChosen"] = alreadyChosen,
+            ["skipped"] = skipped,
+            ["total"] = total,
+        };
     }
 
     public JsonObject Conflicts(string mappingId, string? conflictId = null, string? replicaId = null, string? version = null, int offset = 0)

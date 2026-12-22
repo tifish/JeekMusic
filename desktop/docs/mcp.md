@@ -47,7 +47,7 @@
 
 - `sync_control`：必填 action/mappingId；start/resume 启用指定映射，sync 执行一轮，pause/cancel 中断该映射并保留检查点。不会默认控制全部连接。
 - `sync_status`：可选 mappingId；最多 16 个保留映射，返回作用域、阶段、游标、退避、未确认事务与冲突数，不输出凭证或原生目录身份。
-- `sync_conflicts`：必填 action/mappingId；list 可选 offset，最多 100 行；choose 必填 id/replicaId/version，version=null 表示该副本已删除。捕获的双方版本再次校验后才执行。
+- `sync_conflicts`：必填 action/mappingId；list 可选 offset，最多 100 行；choose 必填 id/replicaId/version，version=null 表示该副本已删除；choose_all 必填 side（`"local"` 或 `"remote"`），单事务批量为该映射下全部未选择的冲突写入统一保留侧（保留已有相反选择不覆盖）。捕获的双方版本再次校验后才执行。
 - `sync_backups`：必填 action/mappingId；list 可选 offset；restore/purge 必填 receipt，禁止 offset。写操作要求暂停；恢复拒绝再次编辑的现文件，清理要求事务已确认。
 
 ## 外网扫码地址
@@ -130,7 +130,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File desktop/tools/test-lifecycle
 `modifiedComparison`（`newer/older/equal/unavailable`），均相对另一端，以原始整数精确比较；
 任一端不存在则为 `unavailable`，不把删除当成零大小或最旧版本。
 `action="open"` 打开同一个比较窗口；`action="choose"` 指定记录的 `id`
-和 `choice="local"`（手机）或 `"remote"`（电脑）。记录包含两端的存在／删除状态、
+和 `choice="local"`（手机）或 `"remote"`（电脑）；`action="choose_all"` 传入
+`choice="local"` 或 `"remote"` 批量为全部未选择且当前电脑文件版本未变的冲突写入统一保留侧
+（返回 `chosen/alreadyChosen/skipped/stale/total`）。记录包含两端的存在／删除状态、
 字节大小、纳秒修改时间、相对路径、设备和已确认选择。ID 绑定双方版本及基线，
 不接受过期版本或相反的第二次选择。choose 只持久化意图，不代表已执行；手机下次
 同步重新校验后才传输或删除，完成确认后双方移除提示。离线手机需重连才能执行。

@@ -167,11 +167,16 @@ public sealed class FileOperations(LibraryService library)
 
     void MoveKeepingTime(string from, string to)
     {
-        var time = File.GetLastWriteTimeUtc(from);
+        var info = new FileInfo(from);
+        var time = info.LastWriteTimeUtc;
+        var ns = checked((time.Ticks - DateTime.UnixEpoch.Ticks) * 100);
+        var editedAtMs = Sync.FileEditTimes.Read(from, info.Length, ns);
         library.Watcher.Ignore(from);
         library.Watcher.Ignore(to);
         File.Move(from, to);
         File.SetLastWriteTimeUtc(to, time);
+        Sync.FileEditTimes.Remove(from);
+        if (editedAtMs > 0) Sync.FileEditTimes.Set(to, editedAtMs);
     }
 
     void UpdateDb(Track t, LibraryFolder source, LibraryFolder target, string newDir, string newName, string newPath)

@@ -42,6 +42,16 @@ internal sealed class WindowsReplicaStore : IDisposable
             return result;
         }
     }
+    public IReadOnlyList<(string Key,JsonObject Value)> ListAll(string kind)
+    {
+        lock(gate)
+        {
+            using var command=Command("SELECT key,value FROM rows WHERE kind=$kind ORDER BY key",("$kind",kind));
+            using var reader=command.ExecuteReader();var result=new List<(string,JsonObject)>();
+            while(reader.Read())result.Add((reader.GetString(0),JsonNode.Parse(reader.GetString(1))!.AsObject()));
+            return result;
+        }
+    }
     public long Count(string kind) { lock(gate)return (long)Scalar("SELECT COUNT(*) FROM rows WHERE kind=$kind",("$kind",kind))!; }
     void Quota(long rowDelta,long byteDelta)
     {
@@ -60,6 +70,36 @@ internal sealed class WindowsReplicaStore : IDisposable
                 var old=Scalar("SELECT value FROM rows WHERE kind=$kind AND key=$key",("$kind",kind),("$key",key)) as string;
                 Quota(old is null?1:0,Encoding.UTF8.GetByteCount(text)-(old is null?0:Encoding.UTF8.GetByteCount(old))+(old is null?Encoding.UTF8.GetByteCount(kind)+Encoding.UTF8.GetByteCount(key):0));
                 Execute("INSERT INTO rows VALUES($kind,$key,$value) ON CONFLICT(kind,key) DO UPDATE SET value=excluded.value",("$kind",kind),("$key",key),("$value",text));Execute("COMMIT");
+            }
+            catch { Execute("ROLLBACK");throw; }
+        }
+    }
+    public void PutBatch(IReadOnlyList<(string Kind,string Key,JsonObject Value)> items)
+    {
+        if(items.Count==0)return;
+        var encoded=new (string Kind,string Key,string Text)[items.Count];
+        for(var i=0;i<items.Count;i++)
+        {
+            var (kind,key,value)=items[i];
+            var text=value.ToJsonString();
+            if(text.Length>262144 || kind.Length>100 || key.Length>2048)throw new LanFileDeferred("client_row_budget");
+            encoded[i]=(kind,key,text);
+        }
+        lock(gate)
+        {
+            Execute("BEGIN IMMEDIATE");
+            try
+            {
+                long rowDelta=0,byteDelta=0;
+                foreach(var (kind,key,text) in encoded)
+                {
+                    var old=Scalar("SELECT value FROM rows WHERE kind=$kind AND key=$key",("$kind",kind),("$key",key)) as string;
+                    if(old is null) { rowDelta++;byteDelta+=Encoding.UTF8.GetByteCount(kind)+Encoding.UTF8.GetByteCount(key)+Encoding.UTF8.GetByteCount(text); }
+                    else byteDelta+=Encoding.UTF8.GetByteCount(text)-Encoding.UTF8.GetByteCount(old);
+                    Execute("INSERT INTO rows VALUES($kind,$key,$value) ON CONFLICT(kind,key) DO UPDATE SET value=excluded.value",("$kind",kind),("$key",key),("$value",text));
+                }
+                if(rowDelta!=0 || byteDelta!=0)Quota(rowDelta,byteDelta);
+                Execute("COMMIT");
             }
             catch { Execute("ROLLBACK");throw; }
         }

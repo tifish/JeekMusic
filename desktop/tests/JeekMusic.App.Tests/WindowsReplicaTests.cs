@@ -107,4 +107,102 @@ public sealed class WindowsReplicaTests
             .ToArray();
         Assert.Equal(["z-pending.mp3", "m-conflict.mp3", "a-normal.mp3", "b-normal.mp3"], ordered);
     }
+
+    [Fact] public void ReplicaStorePutBatchAndListAllPersistAtomicallyAndMaintainQuota()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "jeek-replicas-batch-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using (var store = new WindowsReplicaStore(directory))
+            {
+                var initial = Enumerable.Range(0, 120)
+                    .Select(i => ("conflict:m1", $"track-{i:D3}.flac", new JsonObject { ["id"] = i.ToString("D64"), ["choice"] = null }))
+                    .ToList();
+                store.PutBatch(initial);
+                Assert.Equal(120, store.Count("conflict:m1"));
+                var all = store.ListAll("conflict:m1");
+                Assert.Equal(120, all.Count);
+                Assert.Equal("track-000.flac", all[0].Key);
+                Assert.Equal("track-119.flac", all[^1].Key);
+
+                // Overwriting existing rows updates values without inflating row count.
+                var updates = all.Take(10)
+                    .Select(r => ("conflict:m1", r.Key, new JsonObject { ["id"] = r.Value["id"]!.GetValue<string>(), ["choice"] = "local-root" }))
+                    .ToList();
+                store.PutBatch(updates);
+                Assert.Equal(120, store.Count("conflict:m1"));
+                Assert.Equal("local-root", store.Read("conflict:m1", "track-000.flac")!["choice"]!.GetValue<string>());
+            }
+            using (var reopened = new WindowsReplicaStore(directory))
+            {
+                Assert.Equal(120, reopened.Count("conflict:m1"));
+                Assert.Equal("local-root", reopened.Read("conflict:m1", "track-009.flac")!["choice"]!.GetValue<string>());
+            }
+        }
+        finally { Directory.Delete(directory, true); }
+    }
+
+    [Fact] public void LanFileSyncStoreChooseAllConflictsRespectsFirstChoiceAndSkipsStaleFiles()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "jeek-lan-batch-conflict-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(directory, "music");
+        Directory.CreateDirectory(root);
+        try
+        {
+            File.WriteAllText(Path.Combine(root, "a.flac"), "pc-version-a");
+            File.WriteAllText(Path.Combine(root, "b.flac"), "pc-version-b");
+            File.WriteAllText(Path.Combine(root, "c.flac"), "pc-version-c");
+
+            using var store = new LanFileSyncStore(Path.Combine(directory, "private"));
+            var mapping = Guid.NewGuid().ToString("N");
+            var scope = store.Open("phone-1", "owner", "root-1", mapping, [""])["scope"]!.GetValue<string>();
+
+            static string ConflictHash(string mappingId, string scopeId, string path, string localVer, string remoteVer)
+            {
+                var payload = string.Join("\n", mappingId, scopeId, path, "", localVer, remoteVer);
+                return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(payload)));
+            }
+
+            string Report(string path)
+            {
+                var remoteVer = FileMetadata.Token(FileMetadata.Observe(root, path))!;
+                var parts = remoteVer.Split(':');
+                var localVer = $"m2:{long.Parse(parts[1]) + 10}:{parts[2]}";
+                var id = ConflictHash(mapping, scope, path, localVer, remoteVer);
+                store.ReportConflict(scope, root, new JsonObject
+                {
+                    ["id"] = id,
+                    ["path"] = path,
+                    ["localVersion"] = localVer,
+                    ["remoteVersion"] = remoteVer,
+                    ["baselineVersion"] = "",
+                    ["reason"] = "same_time_different_size",
+                });
+                return id;
+            }
+
+            var idA = Report("a.flac");
+            var idB = Report("b.flac");
+            _ = Report("c.flac");
+
+            // Pre-choose a.flac as local (phone), and modify c.flac on PC so it becomes stale.
+            store.ChooseConflict(scope, root, idA, "local");
+            File.WriteAllText(Path.Combine(root, "c.flac"), "pc-version-c-modified-later");
+
+            var batchResult = store.ChooseAllConflicts("remote", _ => (true, root));
+            Assert.Equal("remote", batchResult["choice"]!.GetValue<string>());
+            Assert.Equal(1, batchResult["chosen"]!.GetValue<int>());
+            Assert.Equal(0, batchResult["alreadyChosen"]!.GetValue<int>());
+            Assert.Equal(1, batchResult["skipped"]!.GetValue<int>());
+            Assert.Equal(1, batchResult["stale"]!.GetValue<int>());
+            Assert.Equal(3, batchResult["total"]!.GetValue<int>());
+
+            var page = store.ConflictPage();
+            var rows = page["rows"]!.AsArray().OfType<JsonObject>().ToDictionary(r => r["path"]!.GetValue<string>());
+            Assert.Equal("local", rows["a.flac"]["choice"]!.GetValue<string>());
+            Assert.Equal("remote", rows["b.flac"]["choice"]!.GetValue<string>());
+            Assert.Null(rows["c.flac"]["choice"]);
+        }
+        finally { Directory.Delete(directory, true); }
+    }
 }

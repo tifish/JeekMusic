@@ -64,12 +64,20 @@ public sealed partial class WindowsReplicaService
         store.Clear("delta:"+id);
         while(true)
         {
-            foreach(var row in delta["rows"]!.AsArray().OfType<JsonObject>()) { var path=S(row["path"]);LanFiles.Relative(path);store.Put("delta:"+id,path,row); }
+            var deltaBatch=new List<(string,string,JsonObject)>();
+            foreach(var row in delta["rows"]!.AsArray().OfType<JsonObject>()) { var path=S(row["path"]);LanFiles.Relative(path);deltaBatch.Add(("delta:"+id,path,row)); }
+            if(deltaBatch.Count>0)store.PutBatch(deltaBatch);
             if(delta["hasMore"]?.GetValue<bool>()!=true)break;
             delta=await Call("file_delta_rows",new() { ["cursor"]=cursor,["offset"]=N(delta["next"]) });
         }
         if(reset)store.Clear("remote:"+id);
-        foreach(var row in Rows("delta:"+id))store.Put("remote:"+id,row.Key,row.Value);
+        var remoteBatch=new List<(string,string,JsonObject)>();
+        foreach(var row in Rows("delta:"+id))
+        {
+            remoteBatch.Add(("remote:"+id,row.Key,row.Value));
+            if(remoteBatch.Count>=200) { store.PutBatch(remoteBatch);remoteBatch.Clear(); }
+        }
+        if(remoteBatch.Count>0)store.PutBatch(remoteBatch);
         store.Clear("delta:"+id);
         var paths=new HashSet<string>(local.Select(r=>r.Path),StringComparer.Ordinal);
         var pendingPaths=new HashSet<string>(StringComparer.Ordinal);
@@ -79,7 +87,7 @@ public sealed partial class WindowsReplicaService
         foreach(var row in Rows("conflict:"+id)) { paths.Add(row.Key);if(row.Value["choice"] is not null)chosenConflictPaths.Add(row.Key); }
         if(paths.Count>200000)throw new LanFileDeferred("client_snapshot_budget");
         LanFiles.CheckCollisions(paths);
-        var failed=false;long changed=0;long nextProgress=0;
+        var failed=false;long changed=0;long nextProgress=0;long nextNotify=0;string? lastRecordedError=null;
         // Audio and other dependencies land before CUE descriptors; within each tier, resume checkpoints and resolved conflicts first.
         var localByPath=local.ToDictionary(e=>e.Path,StringComparer.Ordinal);
         int Order(string path)
@@ -97,11 +105,25 @@ public sealed partial class WindowsReplicaService
                 if(Environment.TickCount64>=nextProgress) { Update(id,row=> { row["state"]="reconciling";row["currentPath"]=path; });nextProgress=Environment.TickCount64+250; }
                 try
                 {
-                    if(await Reconcile(mapping,folder.Root,path,localByPath,Call,token,touch,onProgress)) { changed++;onProgress?.Invoke(); }
+                    if(await Reconcile(mapping,folder.Root,path,localByPath,Call,token,touch,onProgress))
+                    {
+                        changed++;onProgress?.Invoke();
+                        if(chosenConflictPaths.Contains(path) && Environment.TickCount64>=nextNotify)
+                        {
+                            nextNotify=Environment.TickCount64+1000;
+                            Changed?.Invoke();
+                        }
+                    }
                 }
                 catch(Exception exception) when(exception is LanFileConflict or LanFileDeferred)
                 {
-                    failed=true;Update(id,row=>row["lastError"]=exception is LanFileConflict conflict?conflict.Reason:((LanFileDeferred)exception).Reason);
+                    failed=true;
+                    var errReason=exception is LanFileConflict conflict?conflict.Reason:((LanFileDeferred)exception).Reason;
+                    if(errReason!=lastRecordedError)
+                    {
+                        lastRecordedError=errReason;
+                        Update(id,row=>row["lastError"]=errReason);
+                    }
                 }
             }
         }
@@ -155,8 +177,12 @@ public sealed partial class WindowsReplicaService
             }
             else
             {
-                store.Put("conflict:"+id,path,new() { ["id"]=Digest(id+"\n"+path+"\n"+S(baseline["version"])+"\n"+FileMetadata.Token(local)+"\n"+FileMetadata.Token(remote)),["mappingId"]=id,["path"]=path,["localReplicaId"]=S(mapping["localRootId"]),["remoteReplicaId"]=S(mapping["rootId"]),["localDeviceId"]=app.GroupSync.LocalDeviceId,["remoteDeviceId"]=S(mapping["remoteDeviceId"]).Length>0?S(mapping["remoteDeviceId"]):S(mapping["peerId"]),["localVersion"]=local["metadataVersion"]?.DeepClone(),["remoteVersion"]=remote["metadataVersion"]?.DeepClone(),["baselineVersion"]=S(baseline["version"]),["reason"]=decision.Reason });
-                throw new LanFileConflict(decision.Reason??"both_modified");
+                var conflictId=Digest(id+"\n"+path+"\n"+S(baseline["version"])+"\n"+FileMetadata.Token(local)+"\n"+FileMetadata.Token(remote));
+                var reason=decision.Reason??"both_modified";
+                var unchanged=issue is not null && issue["choice"] is null && S(issue["id"])==conflictId && S(issue["reason"])==reason && JsonNode.DeepEquals(issue["localVersion"],local["metadataVersion"]) && JsonNode.DeepEquals(issue["remoteVersion"],remote["metadataVersion"]) && S(issue["baselineVersion"])==S(baseline["version"]);
+                if(!unchanged)
+                    store.Put("conflict:"+id,path,new() { ["id"]=conflictId,["mappingId"]=id,["path"]=path,["localReplicaId"]=S(mapping["localRootId"]),["remoteReplicaId"]=S(mapping["rootId"]),["localDeviceId"]=app.GroupSync.LocalDeviceId,["remoteDeviceId"]=S(mapping["remoteDeviceId"]).Length>0?S(mapping["remoteDeviceId"]):S(mapping["peerId"]),["localVersion"]=local["metadataVersion"]?.DeepClone(),["remoteVersion"]=remote["metadataVersion"]?.DeepClone(),["baselineVersion"]=S(baseline["version"]),["reason"]=decision.Reason });
+                throw new LanFileConflict(reason);
             }
         }
         if(decision.Action=="none")return false;

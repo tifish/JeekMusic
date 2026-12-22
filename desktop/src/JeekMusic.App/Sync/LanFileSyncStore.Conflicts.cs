@@ -76,6 +76,42 @@ internal sealed partial class LanFileSyncStore
         Run("UPDATE file_conflicts SET choice=$c WHERE id=$i",("$c",choice),("$i",id));ConflictChanged(scope);
         row["choice"]=choice;row["waitingForPhone"]=true;return ConflictRow(row.ToJsonString(),choice);
     }
+    public JsonObject ChooseAllConflicts(string choice,Func<string,(bool Allowed,string RootPath)> resolveScope) {
+        if(choice is not ("local" or "remote"))throw new ArgumentException("Choose local (phone) or remote (PC)");
+        var rows=new List<(string Id,string Scope,string Json,string? ExistingChoice)>();
+        using(var command=Command("SELECT id,scope,json,choice FROM file_conflicts ORDER BY scope,path"))
+        using(var reader=command.ExecuteReader())
+            while(reader.Read())rows.Add((reader.GetString(0),reader.GetString(1),reader.GetString(2),reader.IsDBNull(3)?null:reader.GetString(3)));
+        int chosen=0,alreadyChosen=0,skipped=0,stale=0;
+        var toUpdate=new List<(string Id,string Scope)>();
+        var scopeCache=new Dictionary<string,(bool Allowed,string RootPath)>(StringComparer.Ordinal);
+        foreach(var (id,scope,json,existingChoice) in rows) {
+            if(existingChoice!=null) {
+                if(existingChoice==choice)alreadyChosen++;else skipped++;
+                continue;
+            }
+            if(!scopeCache.TryGetValue(scope,out var access)) { access=resolveScope(scope);scopeCache[scope]=access; }
+            if(!access.Allowed) { skipped++;continue; }
+            var row=JsonNode.Parse(json)!.AsObject();
+            try {
+                if(FileMetadata.Token(FileMetadata.Observe(access.RootPath,S(row["path"])))!=V(row["remoteVersion"])) { stale++;continue; }
+            } catch(IOException) { stale++;continue; }
+            toUpdate.Add((id,scope));
+        }
+        if(toUpdate.Count>0) {
+            Run("BEGIN IMMEDIATE");
+            try {
+                var scopes=new HashSet<string>(StringComparer.Ordinal);
+                foreach(var (id,scope) in toUpdate) {
+                    Run("UPDATE file_conflicts SET choice=$c WHERE id=$i AND choice IS NULL",("$c",choice),("$i",id));
+                    scopes.Add(scope);chosen++;
+                }
+                foreach(var scope in scopes)ConflictChanged(scope);
+                Run("COMMIT");
+            } catch { Run("ROLLBACK");throw; }
+        }
+        return new() { ["choice"]=choice,["chosen"]=chosen,["alreadyChosen"]=alreadyChosen,["skipped"]=skipped,["stale"]=stale,["total"]=rows.Count };
+    }
     public void ClearConflict(string scope,string path) {
         if(Scalar("SELECT id FROM file_conflicts WHERE scope=$s AND path=$p",("$s",scope),("$p",path)) is not string)return;
         Run("DELETE FROM file_conflicts WHERE scope=$s AND path=$p",("$s",scope),("$p",path));ConflictChanged(scope);

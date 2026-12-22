@@ -100,6 +100,7 @@ public sealed class SettingsWindow : Window
     readonly ContentControl _content;
     readonly ScrollViewer _scroll;
     readonly SettingsContext _ctx;
+    string? _builtSection;
 
     SettingsWindow(AppServices app, MainWindow main)
     {
@@ -131,10 +132,21 @@ public sealed class SettingsWindow : Window
 
     public void Select(string title) => _list.SelectedItem = title;
 
+    internal void ScrollByDeltaY(double deltaY)
+    {
+        if (Math.Abs(deltaY) < 0.0001) return;
+        var nextY = Math.Clamp(_scroll.Offset.Y - deltaY * 48.0, 0, ScrollMaxY);
+        if (Math.Abs(nextY - _scroll.Offset.Y) > 0.01)
+            _scroll.Offset = new Vector(_scroll.Offset.X, nextY);
+    }
+
     /// <summary>重新构建当前分区（设置变了，比如设备列表）。</summary>
     public void Build()
     {
         if (_list.SelectedItem is not string title || Sections.FirstOrDefault(s => s.Title == title) is not { } section) return;
+        var sameSection = string.Equals(_builtSection, title, StringComparison.Ordinal);
+        var savedOffset = sameSection ? _scroll.Offset : default;
+        _builtSection = title;
         _content.Content = new StackPanel
         {
             Classes = { "settings-root" },
@@ -143,6 +155,18 @@ public sealed class SettingsWindow : Window
             HorizontalAlignment = HorizontalAlignment.Stretch,
             Children = { Heading(title), section.Build(_ctx) },
         };
+        if (sameSection && savedOffset.Y > 0)
+        {
+            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                if (string.Equals(_builtSection, title, StringComparison.Ordinal))
+                    _scroll.Offset = new Vector(savedOffset.X, Math.Clamp(savedOffset.Y, 0, ScrollMaxY));
+            }, Avalonia.Threading.DispatcherPriority.Loaded);
+        }
+        else if (!sameSection)
+        {
+            _scroll.Offset = default;
+        }
     }
 
     // ── 搭界面的小工具 ──

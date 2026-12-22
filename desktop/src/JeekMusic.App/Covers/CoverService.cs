@@ -70,18 +70,23 @@ public sealed partial class CoverService
         }
     }
 
-    internal void PutCachedBitmap(string memKey, bool large, Bitmap bitmap)
+    internal Bitmap GetOrPutCachedBitmap(string memKey, bool large, Bitmap bitmap)
     {
         lock (_lruLock)
         {
             var lru = large ? _largeLru : _smallLru;
             var index = large ? _largeLruIndex : _smallLruIndex;
-            var limit = large ? LargeLruSize : SmallLruSize;
             if (index.TryGetValue(memKey, out var existing))
             {
-                lru.Remove(existing);
-                index.Remove(memKey);
+                if (existing != lru.First)
+                {
+                    lru.Remove(existing);
+                    lru.AddFirst(existing);
+                }
+                bitmap.Dispose();
+                return existing.Value.bitmap;
             }
+            var limit = large ? LargeLruSize : SmallLruSize;
             var node = lru.AddFirst((memKey, bitmap));
             index[memKey] = node;
             while (lru.Count > limit)
@@ -90,8 +95,12 @@ public sealed partial class CoverService
                 index.Remove(last.Value.key);
                 lru.RemoveLast();
             }
+            return bitmap;
         }
     }
+
+    internal sealed record CoverInvalidation(string Key, IReadOnlySet<string> FolderKeys, IReadOnlySet<string> ArtistKeys);
+    internal event Action<CoverInvalidation>? TrackCoverInvalidated;
 
     /// <summary>某张专辑（或某首歌）的封面换了；参数是缓存键。界面、SMTC 据此重新加载。</summary>
     public event Action<string>? Changed;
@@ -188,6 +197,24 @@ public sealed partial class CoverService
         }
     }
 
+    /// <summary>已在内存中缓存的封面位图或已知无封面标记（同步，不触发磁盘 I/O）。</summary>
+    internal bool TryGetCachedBitmap(Track t, bool large, out Bitmap? bitmap)
+    {
+        var key = CacheKey(t);
+        if (GetCachedBitmap(key + (large ? "L" : "S"), large) is { } cached)
+        {
+            bitmap = cached;
+            return true;
+        }
+        if (_missingKeys.ContainsKey(key))
+        {
+            bitmap = null;
+            return true;
+        }
+        bitmap = null;
+        return false;
+    }
+
     /// <summary>封面的 Bitmap（内存里缓存最近用过的）。</summary>
     public async Task<Bitmap?> BitmapAsync(Track t, bool large, CancellationToken ct = default)
     {
@@ -201,8 +228,7 @@ public sealed partial class CoverService
             catch (Exception e) when (e is IOException or ArgumentException or InvalidOperationException) { return null; }
         }, ct).ConfigureAwait(false);
         if (bitmap is null) return null;
-        PutCachedBitmap(memKey, large, bitmap);
-        return bitmap;
+        return GetOrPutCachedBitmap(memKey, large, bitmap);
     }
 
     public async Task<bool> HasCoverAsync(Track t) => await CachedFileAsync(t, large: false) is not null;
@@ -424,7 +450,8 @@ public sealed partial class CoverService
         var hidden = false;
         if (mode == CoverSaveMode.HiddenFolder || failed)
             foreach (var t in tracks.DistinctBy(t => t.FolderId))
-                if (FolderOf(t) is { } folder) hidden |= WriteHidden(folder, t, jpeg);
+                if (FolderOf(t) is { } folder && (!preserveShared || HiddenFile(folder, t) is null))
+                    hidden |= WriteHidden(folder, t, jpeg);
         Saved? saved = files > 0 ? new Saved(mode, files, alsoDone) : hidden ? new Saved(CoverSaveMode.HiddenFolder, 0, alsoDone) : null;
         if (saved is not null) ReplaceCache(first, jpeg);
         return saved;
@@ -515,7 +542,7 @@ public sealed partial class CoverService
         try { File.Delete(Path.Combine(_cacheDir, key + ".none")); } catch (IOException) { }
         foreach (var size in new[] { SmallPx, LargePx })
             if (CoverImages.Scaled(jpeg, size) is { } scaled) TryWrite(CachePath(key, size), scaled);
-        Forget(key);
+        Forget(t, key);
     }
 
     /// <summary>清掉某个键的缓存（来源变了），下次重新找。</summary>
@@ -524,20 +551,65 @@ public sealed partial class CoverService
         var key = CacheKey(t);
         foreach (var p in new[] { CachePath(key, SmallPx), CachePath(key, LargePx), Path.Combine(_cacheDir, key + ".none") })
             try { File.Delete(p); } catch (IOException) { }
-        Forget(key);
+        Forget(t, key);
     }
 
-    void Forget(string key)
+    IEnumerable<Track> TracksSharingCover(Track t)
+    {
+        yield return t;
+        if (t.AlbumKey is not { } k || !_library.Snapshot.Albums.TryGetValue(k, out var album) || album.Count <= 1) yield break;
+        var coverKey = CoverKey(t);
+        foreach (var x in album)
+            if (x.Id != t.Id && string.Equals(CoverKey(x), coverKey, StringComparison.Ordinal)) yield return x;
+    }
+
+    void Forget(Track track, string key)
     {
         _missingKeys.TryRemove(key, out _);
-        _artistCoverCache.Clear();
-        _folderCoverCache.Clear();
+        var affectedFolders = new HashSet<string>(StringComparer.Ordinal);
+        var affectedArtists = new HashSet<string>(StringComparer.Ordinal);
+        var snapshot = _library.Snapshot;
+        foreach (var member in TracksSharingCover(track))
+        {
+            if (snapshot.Folder(member.FolderId) is { } folder)
+            {
+                var dir = member.Dir;
+                while (true)
+                {
+                    affectedFolders.Add(FolderKey(folder, dir));
+                    if (dir.Length == 0) break;
+                    var trimmed = dir.TrimEnd('\\');
+                    var slash = trimmed.LastIndexOf('\\');
+                    dir = slash < 0 ? "" : trimmed[..(slash + 1)];
+                }
+            }
+            if (member.Artists.Count == 0) affectedArtists.Add("");
+            else foreach (var artist in member.Artists) affectedArtists.Add(Core.Library.ArtistSplitter.NameKey(artist));
+        }
+        foreach (var (folderKey, cached) in _folderCoverCache)
+        {
+            if ((cached.Effective is not null && CacheKey(cached.Effective) == key) ||
+                (cached.Selected is not null && CacheKey(cached.Selected) == key))
+                affectedFolders.Add(folderKey);
+        }
+        foreach (var folderKey in affectedFolders) _folderCoverCache.TryRemove(folderKey, out _);
+        foreach (var (artistKey, cached) in _artistCoverCache)
+        {
+            if (cached.Track is not null && CacheKey(cached.Track) == key)
+                affectedArtists.Add(artistKey);
+        }
+        foreach (var artistKey in affectedArtists) _artistCoverCache.TryRemove(artistKey, out _);
         lock (_lruLock)
         {
             RemovePrefix(_smallLru, _smallLruIndex, key);
             RemovePrefix(_largeLru, _largeLruIndex, key);
         }
-        Dispatcher.UIThread.Post(() => Changed?.Invoke(key));
+        var invalidation = new CoverInvalidation(key, affectedFolders, affectedArtists);
+        Dispatcher.UIThread.Post(() =>
+        {
+            TrackCoverInvalidated?.Invoke(invalidation);
+            Changed?.Invoke(key);
+        });
     }
 
     static void RemovePrefix(LinkedList<(string key, Bitmap bitmap)> lru, Dictionary<string, LinkedListNode<(string key, Bitmap bitmap)>> index, string prefix)

@@ -118,7 +118,7 @@ public sealed partial class MainViewModel : ObservableObject
             foreach (var item in navOrder)
                 if (item.Type == "ARTIST" && item.Ref is { } artistKey) pinned.Add(artistKey);
             _pinnedArtistKeys = pinned;
-            Nav.Clear();
+            var desired = new List<NavNode>(navOrder.Count);
             foreach (var item in navOrder)
             {
                 switch (item.Type)
@@ -134,33 +134,80 @@ public sealed partial class MainViewModel : ObservableObject
                                 Title = L.F($"{(Path.GetFileName(Path.TrimEndingDirectorySeparator(path)) is { Length: > 0 } directoryName ? directoryName : path)}（临时）"),
                                 CountText = tracks.Count(t => filter is null || filter(t)).ToString("N0"),
                             });
-                        Nav.Add(folders);
+                        desired.Add(folders);
                         break;
                     case "ARTISTS":
-                        Nav.Add(new NavNode { Kind = NavKind.Artists, Title = L.T("艺术家"), Icon = Icons.Artist, Item = item });
+                        desired.Add(new NavNode { Kind = NavKind.Artists, Title = L.T("艺术家"), Icon = Icons.Artist, Item = item });
                         break;
                     case "PLAYLISTS":
                         var lists = new NavNode { Kind = NavKind.Playlists, Title = L.T("播放列表"), Icon = Icons.Playlist, Item = item };
                         foreach (var p in _playlists.All)
                             lists.Children.Add(new NavNode { Kind = NavKind.Playlist, Title = p.Name, Icon = Icons.Playlist, PlaylistId = p.Id });
-                        Nav.Add(lists);
+                        desired.Add(lists);
                         break;
                     case "ARTIST" when item.Ref is { } key:
                         var name = Snapshot.ArtistByKey.TryGetValue(key, out var a) ? a.Name : key;
-                        Nav.Add(new NavNode { Kind = NavKind.PinnedArtist, Title = name, Icon = Icons.Pin, Artist = a, ArtistKey = key, Item = item });
+                        desired.Add(new NavNode { Kind = NavKind.PinnedArtist, Title = name, Icon = Icons.Pin, Artist = a, ArtistKey = key, Item = item });
                         break;
                 }
             }
-            foreach (var n in Nav.SelectMany(Flatten))
-            {
-                _app.FolderExpansion.Apply(n);
-                if (n.Kind == NavKind.Folders && temporaryGroupExpanded is { } temporaryExpanded) n.IsExpanded = temporaryExpanded;
-                if (expanded.Contains(n.Key)) n.IsExpanded = true;
-            }
+            ReconcileNavNodes(Nav, desired, expanded, temporaryGroupExpanded);
             SelectedNav = selectedKey is null ? null : Nav.SelectMany(Flatten).FirstOrDefault(n => n.Key == selectedKey);
         }
         finally { _navigating = false; }
         RefreshArtistPin();
+    }
+
+    void ReconcileNavNodes(ObservableCollection<NavNode> target, IList<NavNode> desired, HashSet<string> expanded, bool? temporaryGroupExpanded)
+    {
+        var existingByKey = new Dictionary<string, NavNode>(target.Count, StringComparer.Ordinal);
+        foreach (var node in target) existingByKey[node.Key] = node;
+
+        var resolved = new List<NavNode>(desired.Count);
+        var keptKeys = new HashSet<string>(desired.Count, StringComparer.Ordinal);
+        foreach (var want in desired)
+        {
+            keptKeys.Add(want.Key);
+            if (existingByKey.TryGetValue(want.Key, out var existing))
+            {
+                existing.Title = want.Title;
+                existing.Icon = want.Icon;
+                existing.CountText = want.CountText;
+                existing.Folder = want.Folder;
+                existing.FolderExpansionKey = want.FolderExpansionKey;
+                existing.Artist = want.Artist;
+                existing.Item = want.Item;
+                ReconcileNavNodes(existing.Children, want.Children, expanded, temporaryGroupExpanded);
+                ApplyNavExpansion(existing, expanded, temporaryGroupExpanded);
+                resolved.Add(existing);
+            }
+            else
+            {
+                foreach (var n in Flatten(want)) ApplyNavExpansion(n, expanded, temporaryGroupExpanded);
+                resolved.Add(want);
+            }
+        }
+
+        for (var i = target.Count - 1; i >= 0; i--)
+        {
+            if (!keptKeys.Contains(target[i].Key)) target.RemoveAt(i);
+        }
+
+        for (var i = 0; i < resolved.Count; i++)
+        {
+            var node = resolved[i];
+            if (i < target.Count && ReferenceEquals(target[i], node)) continue;
+            var currentIndex = target.IndexOf(node);
+            if (currentIndex >= 0) target.Move(currentIndex, i);
+            else target.Insert(i, node);
+        }
+    }
+
+    void ApplyNavExpansion(NavNode node, HashSet<string> expanded, bool? temporaryGroupExpanded)
+    {
+        _app.FolderExpansion.Apply(node);
+        if (node.Kind == NavKind.Folders && temporaryGroupExpanded is { } temporaryExpanded) node.IsExpanded = temporaryExpanded;
+        if (expanded.Contains(node.Key)) node.IsExpanded = true;
     }
 
     static IEnumerable<NavNode> Flatten(NavNode n) => n.Children.SelectMany(Flatten).Prepend(n);

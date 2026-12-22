@@ -8,7 +8,13 @@ public partial class MainWindow
 {
     void RefreshFolderCovers(DirNode? changed = null)
     {
-        bool Matches(DirNode? node) => changed is null || ReferenceEquals(node, changed);
+        var changedKey = changed is null ? null : Covers.CoverService.FolderKey(changed);
+        RefreshFolderCoversByKey(changedKey is null ? null : key => string.Equals(key, changedKey, StringComparison.Ordinal));
+    }
+
+    void RefreshFolderCoversByKey(Func<string, bool>? matches)
+    {
+        bool Matches(DirNode? node) => node is not null && (matches is null || matches(Covers.CoverService.FolderKey(node)));
         if (Matches(_vm.HeaderFolder)) LoadCoverImage(FolderHeaderImage, force: true);
         foreach (var image in _visibleNavImages)
             if (image.DataContext is NavNode { Folder: { } folder } && Matches(folder)) LoadCoverImage(image, force: true);

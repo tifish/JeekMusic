@@ -38,6 +38,17 @@ public sealed partial class CoverService
         return (preferred is null ? songs : songs.Prepend(preferred)).DistinctBy(CoverKey);
     }
 
+    internal bool TryGetCachedArtistCover(ArtistInfo artist, out Bitmap? bitmap)
+    {
+        bitmap = null;
+        var snapshotVersion = _library.Snapshot.Version;
+        if (!_artistCoverCache.TryGetValue(artist.NameKey, out var cached) || cached.SnapshotVersion != snapshotVersion)
+            return false;
+        if (cached.Track is null) return true;
+        bitmap = GetCachedBitmap(CacheKey(cached.Track) + "S", large: false);
+        return bitmap is not null;
+    }
+
     internal Task<(Track? Track, Bitmap? Bitmap)> ArtistCoverAsync(ArtistInfo artist, CancellationToken ct = default) => Task.Run<(Track?, Bitmap?)>(async () =>
     {
         var snapshotVersion = _library.Snapshot.Version;

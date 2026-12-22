@@ -24,7 +24,27 @@ public sealed partial class CoverService
     const string ImagePrefix = "image:";
 
     // 与文件夹展开偏好使用同一目录身份。同步时单独映射到集合相对路径。
-    internal static string FolderKey(DirNode node) => "folder-cover:" + node.Folder.DirectoryKey(node.Dir);
+    internal static string FolderKey(LibraryFolder folder, string dir) => "folder-cover:" + folder.DirectoryKey(dir);
+    internal static string FolderKey(DirNode node) => FolderKey(node.Folder, node.Dir);
+
+    internal bool TryGetCachedFolderCover(DirNode node, out Bitmap? bitmap)
+    {
+        bitmap = null;
+        var snapshotVersion = _library.Snapshot.Version;
+        if (!_folderCoverCache.TryGetValue(FolderKey(node), out var cached) || cached.SnapshotVersion != snapshotVersion)
+            return false;
+        if (cached.Effective is not null)
+        {
+            bitmap = GetCachedBitmap(CacheKey(cached.Effective) + "S", large: false);
+            return bitmap is not null;
+        }
+        if (cached.ImageBase64 is not null)
+        {
+            bitmap = GetCachedBitmap("folder-img:" + Sha1(cached.ImageBase64), large: false);
+            return bitmap is not null;
+        }
+        return true;
+    }
 
     static bool Contains(DirNode node, Track track) => track.FolderId == node.Folder.Id &&
         track.Dir.StartsWith(node.Dir, StringComparison.OrdinalIgnoreCase);
@@ -109,8 +129,7 @@ public sealed partial class CoverService
         if (!CoverImages.IsFolderThumbnail(bytes)) throw new ArgumentException("Invalid folder thumbnail");
         using var data = new MemoryStream(bytes);
         var bitmap = new Bitmap(data);
-        PutCachedBitmap(memKey, large: false, bitmap);
-        return bitmap;
+        return GetOrPutCachedBitmap(memKey, large: false, bitmap);
     }
 
     internal Task<FolderArt> FolderCoverAsync(DirNode node, CancellationToken ct = default) => Task.Run(async () =>

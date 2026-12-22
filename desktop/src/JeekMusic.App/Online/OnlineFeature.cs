@@ -56,7 +56,6 @@ public sealed partial class OnlineFeature : IFeature
     {
         Current = this; _shell = shell;
         InitializeServices(app);
-        shell.Main.SetCoverService(Covers);
         Covers.IsInUse = InUse;
         Covers.DeferEmbed = t => { lock (_pendingCovers) _pendingCovers.Add(t.TrackKey); };
         app.Player.TrackChanged += t => { _ = LoadTrack(t); _ = FlushPending(); };

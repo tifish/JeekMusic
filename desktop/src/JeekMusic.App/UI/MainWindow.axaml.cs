@@ -104,6 +104,7 @@ public partial class MainWindow : Window
 
         InitExtras();
         InitNav();
+        SetCoverService(_app.CoverArt);
         PlaybackShortcuts.Attach(this, _app.Player, Progress, VolumeSlider);
         KeyDown += OnWindowKeyDown;
         AddHandler(PointerPressedEvent, OnMouseButtons, RoutingStrategies.Tunnel);

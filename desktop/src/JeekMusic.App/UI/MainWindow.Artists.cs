@@ -43,12 +43,15 @@ public partial class MainWindow
         }
     }
 
-    void RefreshArtistAvatars()
+    void RefreshArtistAvatars() => RefreshArtistAvatars(null);
+
+    void RefreshArtistAvatars(Func<string, bool>? matches)
     {
-        LoadCoverImage(ArtistHeaderImage, force: true);
+        bool Matches(ArtistInfo? artist) => artist is not null && (matches is null || matches(artist.NameKey));
+        if (Matches(_vm.HeaderArtist)) LoadCoverImage(ArtistHeaderImage, force: true);
         foreach (var image in _visibleNavImages)
-            if (image.DataContext is ViewModels.NavNode { Artist: not null }) LoadCoverImage(image, force: true);
+            if (image.DataContext is ViewModels.NavNode { Artist: { } artist } && Matches(artist)) LoadCoverImage(image, force: true);
         foreach (var image in ArtistList.GetVisualDescendants().OfType<Image>().Where(i => i.Name == "ArtistAvatarImage"))
-            LoadCoverImage(image, force: true);
+            if (image.DataContext is ArtistInfo artist && Matches(artist)) LoadCoverImage(image, force: true);
     }
 }

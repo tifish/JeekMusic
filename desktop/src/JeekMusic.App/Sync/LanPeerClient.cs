@@ -198,9 +198,9 @@ internal sealed class LanPeerClient(JsonObject connection, MeshClientAuth? meshA
     async Task<JsonObject> CallOnce(string operation, JsonObject? arguments, CancellationToken cancellation)
     {
         await serial.WaitAsync(cancellation);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         try
         {
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
             deadline.CancelAfter(TimeSpan.FromSeconds(45));
             var token = deadline.Token;
             var wait = nextRequest - Environment.TickCount64;
@@ -263,6 +263,11 @@ internal sealed class LanPeerClient(JsonObject connection, MeshClientAuth? meshA
                 operation.StartsWith("group_", StringComparison.Ordinal) || operation.StartsWith("mesh_", StringComparison.Ordinal) ? 4_000_000 :
                 2_000_000,
                 token);
+        }
+        catch (OperationCanceledException) when (!cancellation.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            Cancel();
+            throw new IOException($"PC sync request '{operation}' timed out");
         }
         catch { Cancel(); throw; }
         finally { serial.Release(); }

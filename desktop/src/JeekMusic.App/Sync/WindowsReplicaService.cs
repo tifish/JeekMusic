@@ -14,6 +14,7 @@ namespace JeekMusic.Sync;
 /// </summary>
 public sealed partial class WindowsReplicaService
 {
+    static readonly TimeSpan RoundInactivityTimeout = TimeSpan.FromMinutes(3);
     readonly AppServices app;
     readonly string directory;
     readonly WindowsReplicaStore store;
@@ -21,6 +22,7 @@ public sealed partial class WindowsReplicaService
     readonly CancellationTokenSource lifetime = new();
     readonly Lock controlGate = new();
     readonly Dictionary<string, CancellationTokenSource> running = [];
+    readonly HashSet<string> rerunRequested = new(StringComparer.Ordinal);
     readonly Avalonia.Threading.DispatcherTimer timer;
     LanFileSyncStore? files;
     int turn;
@@ -152,6 +154,7 @@ public sealed partial class WindowsReplicaService
         {
             if (action is "pause" or "cancel")
             {
+                rerunRequested.Remove(mappingId);
                 mapping["paused"] = true;
                 if (action == "pause") mapping["userPaused"] = true;
                 mapping["state"] = action == "cancel" ? "cancelled" : "paused";
@@ -165,10 +168,12 @@ public sealed partial class WindowsReplicaService
                 mapping["userPaused"] = false;
                 mapping["state"] = "scheduled";
                 mapping["retryAt"] = 0L;
+                mapping["failures"] = 0;
                 store.Put("mapping", mappingId, mapping);
             }
             else if (action == "unbind")
             {
+                rerunRequested.Remove(mappingId);
                 if (mapping["paused"]?.GetValue<bool>() != true || running.ContainsKey(mappingId) || store.Count("pending:" + mappingId) > 0)
                     throw new LanFileDeferred("pause_and_confirm_transactions_before_unbind");
                 mapping["state"] = "unbound";
@@ -201,6 +206,7 @@ public sealed partial class WindowsReplicaService
             foreach (var (id, row) in store.Page("mapping"))
             {
                 if (S(row["peerId"]) != deviceIdOrPeerId && S(row["remoteDeviceId"]) != deviceIdOrPeerId) continue;
+                rerunRequested.Remove(id);
                 if (running.TryGetValue(id, out var source)) source.Cancel();
                 if (S(row["state"]) != "unbound")
                 {
@@ -244,6 +250,7 @@ public sealed partial class WindowsReplicaService
                 .ToArray();
             foreach (var (id, _) in matching)
             {
+                rerunRequested.Remove(id);
                 if (running.TryGetValue(id, out var source)) source.Cancel();
                 if (store.Count("pending:" + id) > 0)
                     throw new LanFileDeferred("confirm_transactions_before_unbind");
@@ -434,26 +441,70 @@ public sealed partial class WindowsReplicaService
             await Synchronize(mappings[(uint)Interlocked.Increment(ref turn) % (uint)mappings.Length].Key);
     }
 
+    internal static string ClassifySyncError(Exception exception, bool controlCancelled) =>
+        exception is LanPeerException peer ? peer.Code
+        : exception is GroupSyncException group ? group.Code
+        : exception is LanFileDeferred deferred ? deferred.Reason
+        : exception is LanFileConflict conflict ? conflict.Reason
+        : exception is OperationCanceledException ? (controlCancelled ? "cancelled" : "sync_timeout")
+        : "file_unavailable";
+
+    internal static (long Failures, long RetryDelayMs) ComputeRetryBackoff(long previousFailures, bool madeProgress, string code)
+    {
+        if (madeProgress && code != "unconfirmed_files")
+            return (0, 5_000L);
+        var failures = Math.Min(10, previousFailures + 1);
+        var delay = Math.Min(900_000L, 30_000L * (1L << (int)failures));
+        return (failures, delay);
+    }
+
     public async Task<JsonObject> Synchronize(string mappingId, CancellationToken cancellation = default)
     {
-        if (!await work.WaitAsync(0, cancellation)) return Status(mappingId);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation, lifetime.Token);
-        linked.CancelAfter(TimeSpan.FromMinutes(2));
+        if (!await work.WaitAsync(0, cancellation))
+        {
+            lock (controlGate)
+            {
+                var current = store.Read("mapping", mappingId);
+                if (current is not null && current["paused"]?.GetValue<bool>() != true && S(current["state"]) != "unbound")
+                    rerunRequested.Add(mappingId);
+            }
+            return Status(mappingId);
+        }
+        using var control = CancellationTokenSource.CreateLinkedTokenSource(cancellation, lifetime.Token);
+        using var watchdog = CancellationTokenSource.CreateLinkedTokenSource(control.Token);
+        watchdog.CancelAfter(RoundInactivityTimeout);
+        void Touch()
+        {
+            try
+            {
+                if (!watchdog.IsCancellationRequested)
+                    watchdog.CancelAfter(RoundInactivityTimeout);
+            }
+            catch (ObjectDisposedException) { }
+        }
+        long roundProgress = 0;
+        void MarkProgress()
+        {
+            Interlocked.Increment(ref roundProgress);
+            Touch();
+        }
+        string? nextQueued = null;
         try
         {
+            lock (controlGate) rerunRequested.Remove(mappingId);
             var mapping = Mapping(mappingId);
             if (mapping["paused"]?.GetValue<bool>() == true || S(mapping["state"]) == "unbound") return Status(mappingId);
             var peerId = S(mapping["peerId"]);
             if (!app.GroupSync.IsPeerSyncEnabled(peerId)) throw new LanFileDeferred("peer_sync_disabled");
             if (S(mapping["localRootId"]).Length == 0)
             {
-                await Dispatcher.UIThread.InvokeAsync(() => CompleteBinding(mapping), DispatcherPriority.Normal, linked.Token).GetTask().ConfigureAwait(false);
+                await Dispatcher.UIThread.InvokeAsync(() => CompleteBinding(mapping), DispatcherPriority.Normal, watchdog.Token).GetTask().ConfigureAwait(false);
                 mapping = Mapping(mappingId);
                 mapping["paused"] = false;
                 store.Put("mapping", mappingId, mapping);
             }
-            lock (controlGate) running[mappingId] = linked;
-            await Task.Run(() => Round(mapping, linked.Token), linked.Token).ConfigureAwait(false);
+            lock (controlGate) running[mappingId] = control;
+            await Task.Run(() => Round(mapping, watchdog.Token, Touch, MarkProgress), watchdog.Token).ConfigureAwait(false);
             Update(mappingId, row =>
             {
                 if (row["paused"]?.GetValue<bool>() != true) row["state"] = "idle";
@@ -465,21 +516,36 @@ public sealed partial class WindowsReplicaService
         }
         catch (Exception exception) when (exception is IOException or OperationCanceledException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or System.Net.Sockets.SocketException or Microsoft.Data.Sqlite.SqliteException or System.Text.Json.JsonException)
         {
-            var code = exception is LanPeerException peer ? peer.Code
-                : exception is GroupSyncException group ? group.Code
-                : exception is LanFileDeferred deferred ? deferred.Reason
-                : exception is LanFileConflict conflict ? conflict.Reason
-                : exception is OperationCanceledException ? "cancelled" : "file_unavailable";
+            var code = ClassifySyncError(exception, control.IsCancellationRequested);
+            var madeProgress = Volatile.Read(ref roundProgress) > 0;
             Update(mappingId, row =>
             {
-                var failures = Math.Min(10, N(row["failures"]) + 1);
+                var (failures, delayMs) = ComputeRetryBackoff(N(row["failures"]), madeProgress, code);
                 row["lastError"] = code;
                 row["failures"] = failures;
-                row["retryAt"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + Math.Min(900_000, 30_000L * (1L << (int)failures));
+                row["retryAt"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + delayMs;
                 if (row["paused"]?.GetValue<bool>() != true) row["state"] = "waiting";
             });
         }
-        finally { lock (controlGate) running.Remove(mappingId); work.Release(); Changed?.Invoke(); }
+        finally
+        {
+            lock (controlGate)
+            {
+                running.Remove(mappingId);
+                if (!lifetime.IsCancellationRequested && rerunRequested.Count > 0)
+                {
+                    nextQueued = rerunRequested.First();
+                    rerunRequested.Remove(nextQueued);
+                }
+            }
+            work.Release();
+            Changed?.Invoke();
+        }
+        if (nextQueued is not null)
+        {
+            var queuedId = nextQueued;
+            _ = Task.Run(() => Synchronize(queuedId));
+        }
         return Status(mappingId);
     }
 
@@ -524,6 +590,12 @@ public sealed partial class WindowsReplicaService
                 if (row.Value["choice"] is not null && S(row.Value["choice"]) != replicaId) throw new LanFileConflict("conflict_already_chosen");
                 row.Value["choice"] = replicaId;
                 store.Put("conflict:" + mappingId, row.Key, row.Value);
+                var mapping = Mapping(mappingId);
+                mapping["failures"] = 0;
+                mapping["retryAt"] = 0L;
+                if (S(mapping["lastError"]) is "cancelled" or "sync_timeout" or "unconfirmed_files")
+                    mapping["lastError"] = "";
+                store.Put("mapping", mappingId, mapping);
             }
             Changed?.Invoke();
         }

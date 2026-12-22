@@ -70,4 +70,41 @@ public sealed class WindowsReplicaTests
         }
         finally { Directory.Delete(directory,true); }
     }
+
+    [Fact] public void SyncErrorClassificationSeparatesControlCancellationFromWatchdogTimeout()
+    {
+        Assert.Equal("cancelled", WindowsReplicaService.ClassifySyncError(new OperationCanceledException(), controlCancelled: true));
+        Assert.Equal("sync_timeout", WindowsReplicaService.ClassifySyncError(new OperationCanceledException(), controlCancelled: false));
+        Assert.Equal("file_unavailable", WindowsReplicaService.ClassifySyncError(new IOException("timeout"), controlCancelled: false));
+        Assert.Equal("unconfirmed_files", WindowsReplicaService.ClassifySyncError(new LanFileDeferred("unconfirmed_files"), controlCancelled: false));
+    }
+
+    [Fact] public void RetryBackoffResetsAfterForwardProgressOnTransientErrors()
+    {
+        var (failures, delay) = WindowsReplicaService.ComputeRetryBackoff(previousFailures: 5, madeProgress: true, code: "sync_timeout");
+        Assert.Equal(0, failures);
+        Assert.Equal(5_000L, delay);
+
+        var (ioFailures, ioDelay) = WindowsReplicaService.ComputeRetryBackoff(previousFailures: 5, madeProgress: true, code: "file_unavailable");
+        Assert.Equal(0, ioFailures);
+        Assert.Equal(5_000L, ioDelay);
+
+        var (stalledFailures, stalledDelay) = WindowsReplicaService.ComputeRetryBackoff(previousFailures: 4, madeProgress: false, code: "file_unavailable");
+        Assert.Equal(5, stalledFailures);
+        Assert.Equal(900_000L, stalledDelay);
+
+        var (conflictFailures, _) = WindowsReplicaService.ComputeRetryBackoff(previousFailures: 2, madeProgress: true, code: "unconfirmed_files");
+        Assert.Equal(3, conflictFailures);
+    }
+
+    [Fact] public void ReconcilePriorityPlacesPendingCheckpointsAndChosenConflictsFirst()
+    {
+        var pending = new HashSet<string>(StringComparer.Ordinal) { "z-pending.mp3" };
+        var chosen = new HashSet<string>(StringComparer.Ordinal) { "m-conflict.mp3" };
+        var ordered = new[] { "a-normal.mp3", "m-conflict.mp3", "z-pending.mp3", "b-normal.mp3" }
+            .OrderBy(p => WindowsReplicaService.ReconcilePriority(p, pending, chosen))
+            .ThenBy(p => p, StringComparer.Ordinal)
+            .ToArray();
+        Assert.Equal(["z-pending.mp3", "m-conflict.mp3", "a-normal.mp3", "b-normal.mp3"], ordered);
+    }
 }

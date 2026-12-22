@@ -10,7 +10,14 @@ public sealed partial class WindowsReplicaService
     static JsonObject Absent()=>new() { ["known"]=true,["exists"]=false,["metadataVersion"]=null };
     static FileReconciliation.State State(JsonObject row)=>new(row["known"]?.GetValue<bool>()==true,FileMetadata.Token(row),N(row["editedAtMs"]));
     static FileReconciliation.Baseline? Baseline(JsonObject? row)=>S(row?["version"]) is { Length:>0 } version?new(row?["localVersion"]?.GetValue<string>(),version,row?["remoteVersion"]?.GetValue<string>(),true,S(row?["migration"])=="legacy_metadata_unconfirmed"):null;
-    async Task Round(JsonObject mapping,CancellationToken token)
+    internal static int ReconcilePriority(string path, HashSet<string> pendingPaths, HashSet<string> chosenConflictPaths)
+    {
+        if (pendingPaths.Contains(path)) return 0;
+        if (chosenConflictPaths.Contains(path)) return 1;
+        return 2;
+    }
+
+    async Task Round(JsonObject mapping,CancellationToken token,Action? touch=null,Action? onProgress=null)
     {
         var id=S(mapping["mappingId"]);
         var peerId=S(mapping["peerId"]);
@@ -34,6 +41,7 @@ public sealed partial class WindowsReplicaService
         files??=new(Path.Combine(directory,"target"));
         await using var client=app.GroupSync.CreatePeerClient(peerId,connection);
         var scope=S((await client.Operation("file_open",new() { ["fileProtocol"]=3,["rootId"]=S(mapping["rootId"]),["mapping"]=id,["selection"]=new JsonArray("") },token))["scope"]);
+        touch?.Invoke();
         var remoteOwner=S(mapping["remoteDeviceId"]).Length>0?S(mapping["remoteDeviceId"]):peerId;
         var localScope=S(files.Open(remoteOwner,id,S(mapping["localRootId"]),id,[""])["scope"]);
         if(S(mapping["scope"]) is { Length:>0 } oldScope && oldScope!=scope || S(mapping["localScope"]) is { Length:>0 } oldLocal && oldLocal!=localScope)throw new LanFileDeferred("mapping_scope_changed");
@@ -41,11 +49,16 @@ public sealed partial class WindowsReplicaService
         Update(id,row=> { row["scope"]=scope;row["localScope"]=localScope;row["state"]="scanning"; });
         async Task<JsonObject> Call(string op,JsonObject? args=null)
         {
-            args??=new();args["fileProtocol"]=3;args["scope"]=scope;return await client.Operation(op,args,token);
+            args??=new();args["fileProtocol"]=3;args["scope"]=scope;
+            var reply=await client.Operation(op,args,token);
+            touch?.Invoke();
+            return reply;
         }
         // A failed scan, including inaccessible ancestors, stops the round before absence is used.
         var local=await LanFiles.Manifest(folder.Root,[""],token,metadataOnly:true,cueCacheDirectory:Path.Combine(directory,"cue-cache"));
+        touch?.Invoke();
         var plan=await client.Operation("plan",new() { ["fileProtocol"]=3,["rootId"]=S(mapping["rootId"]),["selection"]=new JsonArray("") },token);
+        touch?.Invoke();
         var delta=await Call("file_delta",new() { ["plan"]=S(plan["plan"]),["cursor"]=S(mapping["cursor"]) });
         var cursor=S(delta["cursor"]);bool reset=delta["reset"]!.GetValue<bool>();
         store.Clear("delta:"+id);
@@ -59,11 +72,15 @@ public sealed partial class WindowsReplicaService
         foreach(var row in Rows("delta:"+id))store.Put("remote:"+id,row.Key,row.Value);
         store.Clear("delta:"+id);
         var paths=new HashSet<string>(local.Select(r=>r.Path),StringComparer.Ordinal);
-        foreach(var kind in new[] { "remote:","pending:","conflict:" })foreach(var row in Rows(kind+id))paths.Add(row.Key);
+        var pendingPaths=new HashSet<string>(StringComparer.Ordinal);
+        var chosenConflictPaths=new HashSet<string>(StringComparer.Ordinal);
+        foreach(var row in Rows("remote:"+id))paths.Add(row.Key);
+        foreach(var row in Rows("pending:"+id)) { paths.Add(row.Key);pendingPaths.Add(row.Key); }
+        foreach(var row in Rows("conflict:"+id)) { paths.Add(row.Key);if(row.Value["choice"] is not null)chosenConflictPaths.Add(row.Key); }
         if(paths.Count>200000)throw new LanFileDeferred("client_snapshot_budget");
         LanFiles.CheckCollisions(paths);
         var failed=false;long changed=0;long nextProgress=0;
-        // Audio and other dependencies land before CUE descriptors.
+        // Audio and other dependencies land before CUE descriptors; within each tier, resume checkpoints and resolved conflicts first.
         var localByPath=local.ToDictionary(e=>e.Path,StringComparer.Ordinal);
         int Order(string path)
         {
@@ -71,27 +88,34 @@ public sealed partial class WindowsReplicaService
             var row=store.Read("remote:"+id,path);
             return S(row?["baseline"]?["version"]).Length>0 && (!localByPath.ContainsKey(path) || row?["remote"] is null)?0:2;
         }
-        foreach(var path in paths.OrderBy(Order).ThenBy(p=>p,StringComparer.Ordinal))
+        try
         {
-            token.ThrowIfCancellationRequested();
-            if(Environment.TickCount64>=nextProgress) { Update(id,row=> { row["state"]="reconciling";row["currentPath"]=path; });nextProgress=Environment.TickCount64+250; }
-            try
+            foreach(var path in paths.OrderBy(Order).ThenBy(p=>ReconcilePriority(p,pendingPaths,chosenConflictPaths)).ThenBy(p=>p,StringComparer.Ordinal))
             {
-                if(await Reconcile(mapping,folder.Root,path,localByPath,Call,token))changed++;
-            }
-            catch(Exception exception) when(exception is LanFileConflict or LanFileDeferred)
-            {
-                failed=true;Update(id,row=>row["lastError"]=exception is LanFileConflict conflict?conflict.Reason:((LanFileDeferred)exception).Reason);
+                token.ThrowIfCancellationRequested();
+                touch?.Invoke();
+                if(Environment.TickCount64>=nextProgress) { Update(id,row=> { row["state"]="reconciling";row["currentPath"]=path; });nextProgress=Environment.TickCount64+250; }
+                try
+                {
+                    if(await Reconcile(mapping,folder.Root,path,localByPath,Call,token,touch,onProgress)) { changed++;onProgress?.Invoke(); }
+                }
+                catch(Exception exception) when(exception is LanFileConflict or LanFileDeferred)
+                {
+                    failed=true;Update(id,row=>row["lastError"]=exception is LanFileConflict conflict?conflict.Reason:((LanFileDeferred)exception).Reason);
+                }
             }
         }
-        var refresh=files.PendingRefresh().Where(r=>r.Root==S(mapping["localRootId"])).ToArray();
-        if(refresh.Length>0 && await app.Library.RefreshSyncedFilesAsync(N(mapping["folderId"]),refresh.Select(r=>r.Path).Distinct().ToArray()))files.Refreshed(refresh.Select(r=>r.Id).ToArray());
-        Update(id,row=> { row["lastActions"]=changed;row["currentPath"]=""; });
+        finally
+        {
+            var refresh=files.PendingRefresh().Where(r=>r.Root==S(mapping["localRootId"])).ToArray();
+            if(refresh.Length>0 && await app.Library.RefreshSyncedFilesAsync(N(mapping["folderId"]),refresh.Select(r=>r.Path).Distinct().ToArray()))files.Refreshed(refresh.Select(r=>r.Id).ToArray());
+            Update(id,row=> { row["lastActions"]=changed;row["currentPath"]=""; });
+        }
         if(failed || store.Count("pending:"+id)>0 || store.Count("conflict:"+id)>0)throw new LanFileDeferred("unconfirmed_files");
         token.ThrowIfCancellationRequested();await Call("file_delta_commit",new() { ["cursor"]=cursor });
         Update(id,row=>row["cursor"]=cursor);
     }
-    async Task<bool> Reconcile(JsonObject mapping,string root,string path,IReadOnlyDictionary<string,LanFiles.Entry> localManifest,Func<string,JsonObject?,Task<JsonObject>> call,CancellationToken token)
+    async Task<bool> Reconcile(JsonObject mapping,string root,string path,IReadOnlyDictionary<string,LanFiles.Entry> localManifest,Func<string,JsonObject?,Task<JsonObject>> call,CancellationToken token,Action? touch=null,Action? onProgress=null)
     {
         var id=S(mapping["mappingId"]);var localScope=S(mapping["localScope"]);
         var local=FileMetadata.Observe(root,path,true);
@@ -101,7 +125,8 @@ public sealed partial class WindowsReplicaService
         var pending=store.Read("pending:"+id,path);
         if(pending is not null)
         {
-            await Continue(mapping,root,path,pending,call,token);
+            Update(id,row=> { row["state"]="reconciling";row["currentPath"]=path; });
+            await Continue(mapping,root,path,pending,call,token,fresh:false,touch:touch,onProgress:onProgress);
             local=FileMetadata.Observe(root,path,true);remote=await call("file_probe",new() { ["path"]=path });baseline=await call("file_baseline",new() { ["path"]=path });
         }
         JsonObject Effective(JsonObject? value)
@@ -143,7 +168,8 @@ public sealed partial class WindowsReplicaService
         var dependencies=decision.Action=="upload"?localManifest.GetValueOrDefault(path)?.Dependencies??[]:(cached?["remote"]?["dependencies"] as JsonArray)?.Select(d=>S(d)).ToArray()??[];
         pending["dependencies"]=new JsonArray(dependencies.Select(d=>(JsonNode?)JsonValue.Create(d)).ToArray());
         store.Put("pending:"+id,path,pending);
-        await Continue(mapping,root,path,pending,call,token);store.Delete("conflict:"+id,path);return true;
+        if(decision.Action is "upload" or "download")Update(id,row=> { row["state"]="reconciling";row["currentPath"]=path; });
+        await Continue(mapping,root,path,pending,call,token,fresh:true,touch:touch,onProgress:onProgress);store.Delete("conflict:"+id,path);return true;
     }
     async Task CheckCueDependencies(string root,JsonObject pending,Func<string,JsonObject?,Task<JsonObject>> call)
     {
@@ -168,7 +194,7 @@ public sealed partial class WindowsReplicaService
             }
         }
     }
-    async Task Continue(JsonObject mapping,string root,string path,JsonObject pending,Func<string,JsonObject?,Task<JsonObject>> call,CancellationToken token)
+    async Task Continue(JsonObject mapping,string root,string path,JsonObject pending,Func<string,JsonObject?,Task<JsonObject>> call,CancellationToken token,bool fresh=false,Action? touch=null,Action? onProgress=null)
     {
         var id=S(mapping["mappingId"]);var kind=S(pending["kind"]);var op=S(pending["operation"]);var scope=S(mapping["localScope"]);
         var local=pending["localBefore"]!.AsObject();var remote=pending["remoteBefore"]!.AsObject();
@@ -202,7 +228,7 @@ public sealed partial class WindowsReplicaService
                             if(S(status["state"])!="not_found")await call("file_abort",new() { ["operation"]=op });
                             CleanupCapture(pending);store.Delete("pending:"+id,path);throw new LanFileDeferred("source_changed_before_capture");
                         }
-                        try { await CaptureSource(mapping,root,path,pending,token);Save("captured"); }
+                        try { await CaptureSource(mapping,root,path,pending,token,touch);Save("captured"); }
                         catch(LanFileDeferred error) when(error.Reason=="capture_changed")
                         {
                             if(S(status["state"])!="not_found")await call("file_abort",new() { ["operation"]=op });
@@ -216,7 +242,7 @@ public sealed partial class WindowsReplicaService
                             if(offset<0 || offset>input.Length)throw new LanFileDeferred("invalid_upload_prefix");input.Position=offset;
                             var buffer=new byte[262144];while(input.Position<input.Length)
                             {
-                                var count=await input.ReadAsync(buffer,token);await call("file_chunk",new() { ["operation"]=op,["offset"]=offset,["data"]=Convert.ToBase64String(buffer,0,count) });offset+=count;
+                                var count=await input.ReadAsync(buffer,token);await call("file_chunk",new() { ["operation"]=op,["offset"]=offset,["data"]=Convert.ToBase64String(buffer,0,count) });offset+=count;onProgress?.Invoke();
                             }
                             await CheckCueDependencies(root,pending,call);result=await call("file_finish",new() { ["operation"]=op });
                         }
@@ -248,7 +274,7 @@ public sealed partial class WindowsReplicaService
                         {
                             var block=await call("file_read",new() { ["path"]=path,["size"]=size,["offset"]=offset,["sourceVersion"]=source["metadataVersion"]!.DeepClone(),["count"]=262144 });
                             var bytes=Convert.FromBase64String(S(block["data"]));if(bytes.Length==0 || bytes.Length>Math.Min(262144,size-offset))throw new IOException("Invalid file block");
-                            await files.Chunk(scope,new() { ["operation"]=op,["offset"]=offset,["data"]=block["data"]!.DeepClone() },token);offset+=bytes.Length;
+                            await files.Chunk(scope,new() { ["operation"]=op,["offset"]=offset,["data"]=block["data"]!.DeepClone() },token);offset+=bytes.Length;onProgress?.Invoke();
                         }
                     }
                     await CheckCueDependencies(root,pending,call);result=await files.Finish(scope,root,op,token,action=>Guard(mapping,root,path,token,action));
@@ -272,20 +298,25 @@ public sealed partial class WindowsReplicaService
         JsonObject? baseline=null;
         if(S(pending["state"])!="remote_acknowledged")
         {
-            var currentBaseline=await call("file_baseline",new() { ["path"]=path });
-            var alreadyConfirmed=S(currentBaseline["version"]).Length>0 && JsonNode.DeepEquals(currentBaseline["localVersion"],pending["landedLocal"]) && JsonNode.DeepEquals(currentBaseline["remoteVersion"],pending["landedRemote"]);
-            var currentRemote=await call("file_probe",new() { ["path"]=path });
-            if(!alreadyConfirmed && !JsonNode.DeepEquals(currentRemote["metadataVersion"],pending["landedRemote"]))
+            bool alreadyConfirmed=false;
+            JsonObject? currentBaseline=null;
+            if(!(fresh && kind=="ack"))
             {
-                // The upstream changed after landing but before its ACK. Preserve the proven
-                // landing as three-way history; a new conditional transaction reconciles from it.
-                files!.ConfirmReplicaBaseline(scope,path,new() { ["remoteVersion"]=pending["landedLocal"]?.DeepClone(),["localVersion"]=pending["landedRemote"]?.DeepClone(),["operation"]=S(pending["localAckOperation"]),["baselineVersion"]=S(pending["localBaselineVersion"]),["mutationOperation"]=kind is "download" or "delete_local"?op:"",["stamp"]=stamp?.DeepClone() });
-                store.Put("landing:"+id,path,pending);CleanupCapture(pending);store.Put("history:"+id,op,pending);store.Delete("pending:"+id,path);
-                throw new LanFileDeferred("landing_changed_before_ack");
+                currentBaseline=await call("file_baseline",new() { ["path"]=path });
+                alreadyConfirmed=S(currentBaseline["version"]).Length>0 && JsonNode.DeepEquals(currentBaseline["localVersion"],pending["landedLocal"]) && JsonNode.DeepEquals(currentBaseline["remoteVersion"],pending["landedRemote"]);
+                var currentRemote=await call("file_probe",new() { ["path"]=path });
+                if(!alreadyConfirmed && !JsonNode.DeepEquals(currentRemote["metadataVersion"],pending["landedRemote"]))
+                {
+                    // The upstream changed after landing but before its ACK. Preserve the proven
+                    // landing as three-way history; a new conditional transaction reconciles from it.
+                    files!.ConfirmReplicaBaseline(scope,path,new() { ["remoteVersion"]=pending["landedLocal"]?.DeepClone(),["localVersion"]=pending["landedRemote"]?.DeepClone(),["operation"]=S(pending["localAckOperation"]),["baselineVersion"]=S(pending["localBaselineVersion"]),["mutationOperation"]=kind is "download" or "delete_local"?op:"",["stamp"]=stamp?.DeepClone() });
+                    store.Put("landing:"+id,path,pending);CleanupCapture(pending);store.Put("history:"+id,op,pending);store.Delete("pending:"+id,path);
+                    throw new LanFileDeferred("landing_changed_before_ack");
+                }
             }
             var args=new JsonObject { ["path"]=path,["remoteVersion"]=pending["landedRemote"]?.DeepClone(),["localVersion"]=pending["landedLocal"]?.DeepClone(),["localPrecisionNs"]=100,["localKnown"]=true,["baselineVersion"]=S(pending["baselineVersion"]),["operation"]=S(pending["ackOperation"]),["decision"]=kind,["stamp"]=stamp?.DeepClone() };
             if(kind is "upload" or "delete_remote")args["mutationOperation"]=op;
-            baseline=alreadyConfirmed?currentBaseline:await call("file_ack",args);pending["confirmedBaseline"]=baseline.DeepClone();Save("remote_acknowledged");
+            baseline=alreadyConfirmed?currentBaseline!:await call("file_ack",args);pending["confirmedBaseline"]=baseline.DeepClone();Save("remote_acknowledged");
         }
         files!.ConfirmReplicaBaseline(scope,path,new() { ["remoteVersion"]=pending["landedLocal"]?.DeepClone(),["localVersion"]=pending["landedRemote"]?.DeepClone(),["operation"]=S(pending["localAckOperation"]),["baselineVersion"]=S(pending["localBaselineVersion"]),["mutationOperation"]=kind is "download" or "delete_local"?op:"",["stamp"]=stamp?.DeepClone() });
         var observed=pending["remoteBefore"]!.DeepClone().AsObject();observed["metadataVersion"]=pending["landedRemote"]?.DeepClone();observed["known"]=true;observed["exists"]=pending["landedRemote"] is not null;
@@ -301,7 +332,7 @@ public sealed partial class WindowsReplicaService
         try { if(LanFileMutation.Identity(input)!=S(pending["captureIdentity"]) || FileMetadata.Stamp(input.SafeFileHandle)!=S(pending["captureStamp"]))throw new LanFileDeferred("capture_changed");return input; }
         catch { input.Dispose();throw; }
     }
-    async Task CaptureSource(JsonObject mapping,string root,string path,JsonObject pending,CancellationToken token)
+    async Task CaptureSource(JsonObject mapping,string root,string path,JsonObject pending,CancellationToken token,Action? touch=null)
     {
         if(S(pending["captureStamp"]).Length>0) { await using var existing=OpenCapture(pending);return; }
         var expected=FileMetadata.Token(pending["localBefore"]);var size=N(pending["localBefore"]?["size"]);
@@ -315,7 +346,15 @@ public sealed partial class WindowsReplicaService
         await using var output=LanFileMutation.OpenPrivate(Path.Combine(directory,name+".source"));
         if(output.Length!=0)throw new LanFileDeferred("capture_changed");
         pending["captureIdentity"]=LanFileMutation.Identity(output);store.Put("pending:"+S(mapping["mappingId"]),path,pending);
-        await source.CopyToAsync(output,262144,token);await output.FlushAsync(token);output.Flush(true);
+        var buffer=new byte[262144];
+        while(true)
+        {
+            var read=await source.ReadAsync(buffer,token);
+            if(read==0)break;
+            await output.WriteAsync(buffer.AsMemory(0,read),token);
+            touch?.Invoke();
+        }
+        await output.FlushAsync(token);output.Flush(true);
         if(output.Length!=size || FileMetadata.Stamp(source.SafeFileHandle)!=expected)throw new LanFileDeferred("source_changed_during_capture");
         pending["captureStamp"]=FileMetadata.Stamp(output.SafeFileHandle);store.Put("pending:"+S(mapping["mappingId"]),path,pending);
     }

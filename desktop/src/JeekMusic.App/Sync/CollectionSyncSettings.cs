@@ -47,6 +47,7 @@ internal static class CollectionSyncSettings
         "local_directory_unavailable" => L.T("本机目录不可用，稍后重试。"),
         "peer_sync_disabled" => L.T("该设备的同步开关已关闭"),
         "cancelled" => L.T("同步已中断，检查点已保留"),
+        "sync_timeout" => L.T("同步等待超时，检查点已保留，稍后自动重试。"),
         _ => L.T("文件或连接暂不可用，检查点已保留，稍后重试。")
     };
 
@@ -307,6 +308,15 @@ internal static class CollectionSyncSettings
                 var peerLabel = S(mapping["peerName"]).Length > 0 ? S(mapping["peerName"]) : S(mapping["peerId"])[..Math.Min(8, S(mapping["peerId"]).Length)];
                 foreach (var conflict in replicas.Conflicts(mid)["rows"]!.AsArray().OfType<JsonObject>())
                 {
+                    var chosenReplicaId = S(conflict["choice"]);
+                    if (chosenReplicaId.Length > 0)
+                    {
+                        var chosenLabel = chosenReplicaId == S(conflict["localReplicaId"]) ? L.T("本机") : peerLabel;
+                        conflictList.Children.Add(SubCard(
+                            Note($"{L.T("文件冲突")}: {conflict["path"]}"),
+                            Note(L.F($"已选择保留：{chosenLabel}，等待同步执行"))));
+                        continue;
+                    }
                     var localBtn = Action(L.T("保留此版本：本机"), async () => await Run(async () =>
                     {
                         replicas.Conflicts(mid, conflict["id"]!.GetValue<string>(), conflict["localReplicaId"]!.GetValue<string>(), conflict["localVersion"]?.GetValue<string>());

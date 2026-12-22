@@ -78,6 +78,8 @@
   "目录已被替换，已停止写入。请恢复原目录或重新绑定。": "The directory was replaced. Writes stopped. Restore the original directory or bind a new replica.",
   "本机目录不可用，稍后重试。": "The local directory is unavailable. Will retry later.",
   "同步已中断，检查点已保留": "Sync interrupted; checkpoints retained",
+  "同步等待超时，检查点已保留，稍后自动重试。": "Sync timed out waiting for peer; checkpoints retained and will retry automatically.",
+  "已选择保留：{0}，等待同步执行": "Selected to keep: {0}; waiting for sync to apply",
   "文件或连接暂不可用，检查点已保留，稍后重试。": "File or connection unavailable. Checkpoints retained; will retry later.",
   "文件状态未知": "File state unknown",
   "待确认": "Unconfirmed",

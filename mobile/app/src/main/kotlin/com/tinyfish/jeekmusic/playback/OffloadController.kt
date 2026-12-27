@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import androidx.core.content.ContextCompat
 import android.os.PowerManager
 import android.util.Log
 import androidx.annotation.OptIn
@@ -116,10 +117,17 @@ class OffloadController internal constructor(
     }
 
     fun start() {
-        context?.registerReceiver(screenReceiver, IntentFilter().apply {
-            addAction(Intent.ACTION_SCREEN_ON)
-            addAction(Intent.ACTION_SCREEN_OFF)
-        })
+        context?.let { ctx ->
+            ContextCompat.registerReceiver(
+                ctx,
+                screenReceiver,
+                IntentFilter().apply {
+                    addAction(Intent.ACTION_SCREEN_ON)
+                    addAction(Intent.ACTION_SCREEN_OFF)
+                },
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        }
         ProcessLifecycleOwner.get().lifecycle.addObserver(lifecycleObserver)
         player.addListener(playerListener)
         apply("start")

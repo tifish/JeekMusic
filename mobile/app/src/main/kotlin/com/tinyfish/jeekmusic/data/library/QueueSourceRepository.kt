@@ -42,6 +42,12 @@ class QueueSourceRepository @Inject constructor(
         else -> fallback
     }
 
+    /** 等待最新筛选生效后，立即读取该来源当前的歌曲列表。 */
+    suspend fun currentTracks(source: QueueSource): List<TrackEntity> {
+        tagFilters.awaitCurrentAllowedKeys()
+        return tracks(source).first()
+    }
+
     fun tracks(source: QueueSource): Flow<List<TrackEntity>> = when (source) {
         is QueueSource.Folder -> if (source.recursive) {
             combine(searchDao.trackChanges(), tagFilters.allowedKeys, sorter.order) { _, _, _ -> }

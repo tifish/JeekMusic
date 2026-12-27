@@ -172,6 +172,7 @@
     <string name="filter_all">全部</string>
     <string name="action_filter">筛选和排序</string>
     <string name="filter_empty">没有符合“%s”筛选的歌曲</string>
+    <string name="filter_empty_playback">没有符合当前筛选的歌曲</string>
 
     <string name="menu_play_next">下一首播放</string>
     <string name="menu_add_to_queue">添加到队列</string>

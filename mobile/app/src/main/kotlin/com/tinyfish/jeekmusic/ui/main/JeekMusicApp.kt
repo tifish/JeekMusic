@@ -51,15 +51,20 @@ import androidx.compose.ui.zIndex
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import com.tinyfish.jeekmusic.ui.components.verticalScrollWithScrollbar
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.tinyfish.jeekmusic.ui.components.WaveMark
 import androidx.compose.ui.draw.clip
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.ReportDrawnWhen
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -221,6 +226,7 @@ private val LocalSnackbar = staticCompositionLocalOf { SnackbarHostState() }
 private fun MainScreen(viewModel: MainViewModel) {
     val playerViewModel: PlayerViewModel = hiltViewModel()
     var showSleepTimer by remember { mutableStateOf(false) }
+    var filterOpen by remember { mutableStateOf(false) }
     val tabs by viewModel.tabs.collectAsStateWithLifecycle()
     val scanState by viewModel.scanState.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -260,12 +266,12 @@ private fun MainScreen(viewModel: MainViewModel) {
             contentColor = MaterialTheme.colorScheme.onSurface,
             topBar = {
                 MainTopBar(
-                    filter = { TagFilterButton(viewModel) },
+                    filter = { TagFilterButton(viewModel, expanded = filterOpen, onToggle = { filterOpen = !filterOpen }) },
                     timer = {
                         val sleepTimer by playerViewModel.sleepTimer.collectAsStateWithLifecycle()
                         TopBarAction(
                             active = sleepTimer.active,
-                            onClick = { showSleepTimer = true },
+                            onClick = { filterOpen = false; showSleepTimer = true },
                             modifier = Modifier.testTag("top_sleep_timer"),
                         ) {
                             Icon(painterResource(R.drawable.ic_bedtime), contentDescription = stringResource(R.string.menu_sleep_timer))
@@ -275,21 +281,43 @@ private fun MainScreen(viewModel: MainViewModel) {
                 ) { buttonSize, collapsed ->
                     val buttonModifier = Modifier.size(buttonSize)
                     if (collapsed) {
-                        TopBarMoreMenu(viewModel, buttonModifier)
+                        TopBarMoreMenu(viewModel, buttonModifier, onOpenMenu = { filterOpen = false })
                     } else {
-                        IconButton(onClick = { viewModel.open(TopRoute.Search) }, modifier = buttonModifier.testTag("open_search")) {
+                        IconButton(onClick = { filterOpen = false; viewModel.open(TopRoute.Search) }, modifier = buttonModifier.testTag("open_search")) {
                             Icon(painterResource(R.drawable.ic_search), contentDescription = stringResource(R.string.action_search))
                         }
-                        IconButton(onClick = { viewModel.open(TopRoute.Settings) }, modifier = buttonModifier.testTag("open_settings")) {
+                        IconButton(onClick = { filterOpen = false; viewModel.open(TopRoute.Settings) }, modifier = buttonModifier.testTag("open_settings")) {
                             Icon(painterResource(R.drawable.ic_settings), contentDescription = stringResource(R.string.action_settings))
                         }
                     }
                 }
             },
-            bottomBar = { MiniPlayer(playerViewModel, onExpand = { viewModel.nowPlayingOpen = true }) },
+            bottomBar = {
+                MiniPlayer(
+                    viewModel = playerViewModel,
+                    onExpand = {
+                        filterOpen = false
+                        viewModel.nowPlayingOpen = true
+                    },
+                    onPlayPause = if (filterOpen) {
+                        {
+                            val playing = playerViewModel.state.value.isPlaying
+                            filterOpen = false
+                            if (playing) playerViewModel.togglePlayPause() else viewModel.playWithCurrentFilter(skipCurrent = false)
+                        }
+                    } else null,
+                    onNext = if (filterOpen) {
+                        {
+                            filterOpen = false
+                            viewModel.playWithCurrentFilter(skipCurrent = true)
+                        }
+                    } else null,
+                )
+            },
             snackbarHost = { SnackbarHost(snackbar) },
         ) { padding ->
-            Column(Modifier.padding(padding).fillMaxSize()) {
+            Box(Modifier.padding(padding).fillMaxSize()) {
+            Column(Modifier.fillMaxSize()) {
                 // 拖动排序（需求 T-5）：拖动时先在界面上调整顺序，松手后一次写入数据库；
                 // 数据库的新顺序到达之前继续显示拖动后的顺序，避免闪回
                 val shown = dragOrder ?: tabs
@@ -404,6 +432,15 @@ private fun MainScreen(viewModel: MainViewModel) {
                         )
                     }
                 }
+            }
+            AnimatedVisibility(
+                visible = filterOpen,
+                enter = fadeIn(tween(150)),
+                exit = fadeOut(tween(120)),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                TagFilterOverlay(viewModel = viewModel, onDismiss = { filterOpen = false })
+            }
             }
         }
 
@@ -522,10 +559,10 @@ private fun MainTopBar(
 
 /** 标题栏最右侧的"更多"菜单：搜索、设置。 */
 @Composable
-private fun TopBarMoreMenu(viewModel: MainViewModel, modifier: Modifier = Modifier) {
+private fun TopBarMoreMenu(viewModel: MainViewModel, modifier: Modifier = Modifier, onOpenMenu: () -> Unit = {}) {
     var open by remember { mutableStateOf(false) }
     Box {
-        IconButton(onClick = { open = true }, modifier = modifier.testTag("top_more")) {
+        IconButton(onClick = { onOpenMenu(); open = true }, modifier = modifier.testTag("top_more")) {
             Icon(painterResource(R.drawable.ic_more_vert), contentDescription = stringResource(R.string.action_more))
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
@@ -547,118 +584,153 @@ private fun TopBarMoreMenu(viewModel: MainViewModel, modifier: Modifier = Modifi
 
 /**
  * 标题栏上的智能标签筛选（需求 M-6）：筛选中图标高亮并显示选中的标签（比如"非运动·纯音乐"）。
- * 菜单分四组（氛围 / 人声 / 曲风 / 平静程度），每组点一下选中、再点一下取消，可以组合；
- * 菜单里还显示未分析的歌曲数，可以立即分析。
+ * 面板以页内浮层展开在标题栏和底部播放条之间，不遮挡底部播放控件。
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun TagFilterButton(viewModel: MainViewModel) {
+private fun TagFilterButton(viewModel: MainViewModel, expanded: Boolean, onToggle: () -> Unit) {
     val filter by viewModel.tagFilter.collectAsStateWithLifecycle()
     val sort by viewModel.songSort.collectAsStateWithLifecycle()
     val reversed by viewModel.sortReversed.collectAsStateWithLifecycle()
-    var open by remember { mutableStateOf(false) }
     val active = filter.isActive || sort != SongSort.MODIFIED || reversed
-    Box {
-        TopBarAction(
-            active = active,
-            onClick = { open = true },
-            modifier = Modifier.testTag("top_filter"),
-        ) {
-            Icon(painterResource(R.drawable.ic_filter_list), contentDescription = stringResource(R.string.action_filter))
-            if (active) {
-                // 比如"非运动·纯音乐·按歌名"；放不下时末尾显示省略号，连一个字都放不下就只显示图标
-                val label = listOfNotNull(filterLabel(filter).takeIf { filter.isActive }, (sortLabel(sort) + if (reversed) " ↕" else "").takeIf { sort != SongSort.MODIFIED || reversed })
-                val minLabelWidth = MaterialTheme.typography.labelMedium.fontSize * 2
-                Text(
-                    label.joinToString("·"),
-                    Modifier
-                        .weight(1f, fill = false)
-                        .layout { measurable, constraints ->
-                            if (constraints.maxWidth < minLabelWidth.roundToPx()) return@layout layout(0, 0) {}
-                            val placeable = measurable.measure(constraints)
-                            layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
-                        }
-                        .padding(start = 4.dp),
-                    style = MaterialTheme.typography.labelMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+    TopBarAction(
+        active = active || expanded,
+        onClick = onToggle,
+        modifier = Modifier.testTag("top_filter"),
+    ) {
+        Icon(painterResource(R.drawable.ic_filter_list), contentDescription = stringResource(R.string.action_filter))
+        if (active) {
+            // 比如"非运动·纯音乐·按歌名"；放不下时末尾显示省略号，连一个字都放不下就只显示图标
+            val label = listOfNotNull(filterLabel(filter).takeIf { filter.isActive }, (sortLabel(sort) + if (reversed) " ↕" else "").takeIf { sort != SongSort.MODIFIED || reversed })
+            val minLabelWidth = MaterialTheme.typography.labelMedium.fontSize * 2
+            Text(
+                label.joinToString("·"),
+                Modifier
+                    .weight(1f, fill = false)
+                    .layout { measurable, constraints ->
+                        if (constraints.maxWidth < minLabelWidth.roundToPx()) return@layout layout(0, 0) {}
+                        val placeable = measurable.measure(constraints)
+                        layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
+                    }
+                    .padding(start = 4.dp),
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }, modifier = Modifier.semantics { testTagsAsResourceId = true }) {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected=filter.onlyManual,onClick=viewModel::toggleManualFilter,label={Text(stringResource(R.string.filter_manual))},colors=selectedChipColors())
-                    FilterChip(selected=filter.unannotated,onClick=viewModel::toggleUnannotatedFilter,label={Text(stringResource(R.string.filter_unannotated))},colors=selectedChipColors(),modifier=Modifier.testTag("filter_unannotated"))
-                }
-                TagDimension.entries.forEach { dimension ->
+    }
+}
+
+/**
+ * 筛选和排序浮层：限定在 Scaffold 内容区域内，始终留出底部播放条以便直接点击播放或下一首。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TagFilterOverlay(viewModel: MainViewModel, onDismiss: () -> Unit) {
+    BackHandler(onBack = onDismiss)
+    val filter by viewModel.tagFilter.collectAsStateWithLifecycle()
+    val sort by viewModel.songSort.collectAsStateWithLifecycle()
+    val reversed by viewModel.sortReversed.collectAsStateWithLifecycle()
+    val scrollState = rememberScrollState()
+    Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.28f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                )
+                .testTag("filter_scrim"),
+        )
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            tonalElevation = 3.dp,
+            shadowElevation = 6.dp,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 8.dp)
+                .widthIn(max = 420.dp)
+                .fillMaxWidth()
+                .testTag("filter_panel"),
+        ) {
+            Column(Modifier.verticalScrollWithScrollbar(scrollState).padding(vertical = 8.dp)) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected=filter.onlyManual,onClick=viewModel::toggleManualFilter,label={Text(stringResource(R.string.filter_manual))},colors=selectedChipColors())
+                        FilterChip(selected=filter.unannotated,onClick=viewModel::toggleUnannotatedFilter,label={Text(stringResource(R.string.filter_unannotated))},colors=selectedChipColors(),modifier=Modifier.testTag("filter_unannotated"))
+                    }
+                    TagDimension.entries.forEach { dimension ->
+                        Text(
+                            dimensionLabel(dimension),
+                            Modifier.padding(top = 8.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Tag.of(dimension).forEach { tag ->
+                                FilterChip(
+                                    selected = filter[dimension] == tag,
+                                    onClick = { viewModel.toggleFilter(tag) },
+                                    label = { Text(tagLabel(tag)) },
+                                    colors = selectedChipColors(),
+                                    modifier = Modifier.testTag("filter_" + tag.name.lowercase()),
+                                )
+                            }
+                        }
+                    }
+                    com.tinyfish.jeekmusic.ui.components.LanguageFilterControls(viewModel)
+                    // 排序（需求 U-8）：单选
                     Text(
-                        dimensionLabel(dimension),
+                        stringResource(R.string.sort_group),
                         Modifier.padding(top = 8.dp),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Tag.of(dimension).forEach { tag ->
+                        SongSort.entries.forEach { option ->
                             FilterChip(
-                                selected = filter[dimension] == tag,
-                                onClick = { viewModel.toggleFilter(tag) },
-                                label = { Text(tagLabel(tag)) },
+                                selected = sort == option,
+                                onClick = { viewModel.setSort(option) },
+                                label = { Text(sortName(option)) },
                                 colors = selectedChipColors(),
-                                modifier = Modifier.testTag("filter_" + tag.name.lowercase()),
+                                modifier = Modifier.testTag("sort_" + option.name.lowercase()),
                             )
                         }
                     }
                 }
-                com.tinyfish.jeekmusic.ui.components.LanguageFilterControls(viewModel)
-                // 排序（需求 U-8）：单选
-                Text(
-                    stringResource(R.string.sort_group),
-                    Modifier.padding(top = 8.dp),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.sort_reverse)) },
+                    trailingIcon = { if (reversed) Text("✓") },
+                    onClick = viewModel::reverseSort,
+                    modifier = Modifier.testTag("sort_reverse"),
                 )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SongSort.entries.forEach { option ->
-                        FilterChip(
-                            selected = sort == option,
-                            onClick = { viewModel.setSort(option) },
-                            label = { Text(sortName(option)) },
-                            colors = selectedChipColors(),
-                            modifier = Modifier.testTag("sort_" + option.name.lowercase()),
-                        )
-                    }
+                if (filter.isActive) {
+                    HorizontalDivider()
+                    DropdownMenuItem(text = { Text(stringResource(R.string.filter_clear)) }, onClick = { viewModel.clearFilter(); onDismiss() })
                 }
-            }
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.sort_reverse)) },
-                trailingIcon = { if (reversed) Text("✓") },
-                onClick = viewModel::reverseSort,
-                modifier = Modifier.testTag("sort_reverse"),
-            )
-            if (filter.isActive) {
-                HorizontalDivider()
-                DropdownMenuItem(text = { Text(stringResource(R.string.filter_clear)) }, onClick = { viewModel.clearFilter(); open = false })
-            }
-            val pending by viewModel.pendingAnalysis.collectAsStateWithLifecycle()
-            val analysisStatus by viewModel.analysisStatus.collectAsStateWithLifecycle()
-            if (pending > 0 || analysisStatus.cancellable) {
-                HorizontalDivider()
-                DropdownMenuItem(
-                    text = { Text(analysisStatusText(pending, analysisStatus)) },
-                    leadingIcon = if (analysisStatus.active) ({ CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp) }) else null,
-                    onClick = {},
-                    enabled = false,
-                    modifier = Modifier.testTag("filter_analysis_status"),
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(if (analysisStatus.cancellable) R.string.mood_analyze_stop else R.string.mood_analyze_now)) },
-                    onClick = {
-                        if (analysisStatus.cancellable) viewModel.stopAnalysis() else viewModel.analyzeNow()
-                        open = false
-                    },
-                    modifier = Modifier.testTag("filter_analyze_action"),
-                )
+                val pending by viewModel.pendingAnalysis.collectAsStateWithLifecycle()
+                val analysisStatus by viewModel.analysisStatus.collectAsStateWithLifecycle()
+                if (pending > 0 || analysisStatus.cancellable) {
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                        text = { Text(analysisStatusText(pending, analysisStatus)) },
+                        leadingIcon = if (analysisStatus.active) ({ CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp) }) else null,
+                        onClick = {},
+                        enabled = false,
+                        modifier = Modifier.testTag("filter_analysis_status"),
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(if (analysisStatus.cancellable) R.string.mood_analyze_stop else R.string.mood_analyze_now)) },
+                        onClick = {
+                            if (analysisStatus.cancellable) viewModel.stopAnalysis() else viewModel.analyzeNow()
+                            onDismiss()
+                        },
+                        modifier = Modifier.testTag("filter_analyze_action"),
+                    )
+                }
             }
         }
     }

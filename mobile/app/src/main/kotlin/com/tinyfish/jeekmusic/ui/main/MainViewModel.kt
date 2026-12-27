@@ -40,12 +40,14 @@ import com.tinyfish.jeekmusic.ui.navigation.TopRoute
 import com.tinyfish.jeekmusic.ui.navigation.UiMessage
 import dagger.hilt.android.lifecycle.HiltViewModel
 import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -82,21 +84,50 @@ class MainViewModel @Inject constructor(
     val languageCoverage = languages.coverage.map { it as com.tinyfish.jeekmusic.data.filter.LanguageCoverage? }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
-    fun toggleFilter(tag: Tag) = viewModelScope.launch { tagFilters.set(tagFilter.value.toggle(tag)) }
-    fun toggleLanguage(value: com.tinyfish.jeekmusic.analysis.LanguageFilter) = viewModelScope.launch { tagFilters.set(tagFilter.value.toggleLanguage(value)) }
+    private var lastFilterWrite: Job? = null
 
-    fun toggleUnannotatedFilter()=viewModelScope.launch { tagFilters.set(tagFilter.value.copy(onlyManual=false,onlyUnannotated=!tagFilter.value.unannotated)) }
-    fun toggleManualFilter()=viewModelScope.launch { tagFilters.set(tagFilter.value.copy(onlyManual=!tagFilter.value.onlyManual,onlyUnannotated=false)) }
+    private fun enqueueFilterUpdate(block: suspend () -> Unit) {
+        val previous = lastFilterWrite
+        lastFilterWrite = viewModelScope.launch {
+            previous?.join()
+            block()
+        }
+    }
 
-    fun clearFilter() = viewModelScope.launch { tagFilters.set(TagFilter()) }
+    fun toggleFilter(tag: Tag) = enqueueFilterUpdate { tagFilters.set(tagFilters.filter.first().toggle(tag)) }
+    fun toggleLanguage(value: com.tinyfish.jeekmusic.analysis.LanguageFilter) = enqueueFilterUpdate {
+        tagFilters.set(tagFilters.filter.first().toggleLanguage(value))
+    }
+
+    fun toggleUnannotatedFilter() = enqueueFilterUpdate {
+        val current = tagFilters.filter.first()
+        tagFilters.set(current.copy(onlyManual = false, onlyUnannotated = !current.unannotated))
+    }
+    fun toggleManualFilter() = enqueueFilterUpdate {
+        val current = tagFilters.filter.first()
+        tagFilters.set(current.copy(onlyManual = !current.onlyManual, onlyUnannotated = false))
+    }
+
+    fun clearFilter() = enqueueFilterUpdate { tagFilters.set(TagFilter()) }
 
     /** 全局的歌曲排序（需求 U-8）。 */
     val songSort: StateFlow<SongSort> = sorter.sort.stateIn(viewModelScope, SharingStarted.Eagerly, SongSort.MODIFIED)
 
     val sortReversed = sorter.order.map { it.reversed }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    fun setSort(sort: SongSort) = viewModelScope.launch { settingsRepository.setSongSort(sort) }
-    fun reverseSort() = viewModelScope.launch { settingsRepository.setSortReversed(!sortReversed.value) }
+    fun setSort(sort: SongSort) = enqueueFilterUpdate { settingsRepository.setSongSort(sort) }
+    fun reverseSort() = enqueueFilterUpdate { settingsRepository.setSortReversed(!sorter.order.first().reversed) }
+
+    /** 筛选窗口打开时直接点击播放或下一首：等筛选/排序写入完成后立即按新筛选播放。 */
+    fun playWithCurrentFilter(skipCurrent: Boolean) {
+        val writeJob = lastFilterWrite
+        val fallback = currentListSource()
+        viewModelScope.launch {
+            writeJob?.join()
+            val empty = player.playFiltered(skipCurrent, fallback?.first, fallback?.second.orEmpty())
+            if (empty) messageBus.post(UiMessage(R.string.filter_empty_playback))
+        }
+    }
 
     fun analyzeNow() = viewModelScope.launch {
         val message = when (analysis.runNow()) {
@@ -215,15 +246,19 @@ class MainViewModel @Inject constructor(
 
     // Only explicit navigation changes the source. Startup restoration, precomposed pager pages,
     // selection, settings and ordinary recomposition never take ownership of the queue.
-    private fun followCurrentList() {
-        val route = currentTab()?.let { stackOf(it).lastOrNull() } ?: return
-        val (source, title) = when (route) {
+    private fun currentListSource(): Pair<QueueSource, String>? {
+        val route = currentTab()?.let { stackOf(it).lastOrNull() } ?: return null
+        return when (route) {
             is TabRoute.Folder -> QueueSource.Folder(route.folderId, route.relativePath, false) to route.title
             is TabRoute.ArtistDetail -> QueueSource.Artist(route.nameKey) to route.nameKey
             is TabRoute.Album -> QueueSource.Album(route.albumKey) to ""
             is TabRoute.PlaylistDetail -> QueueSource.Playlist(route.playlistId) to ""
-            else -> return // Root/artist/playlist indexes contain no displayed song list.
+            else -> null // Root/artist/playlist indexes contain no displayed song list.
         }
+    }
+
+    private fun followCurrentList() {
+        val (source, title) = currentListSource() ?: return
         player.followSource(source, title)
     }
 

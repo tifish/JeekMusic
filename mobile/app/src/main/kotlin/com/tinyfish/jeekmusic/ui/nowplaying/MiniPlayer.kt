@@ -56,7 +56,12 @@ import com.tinyfish.jeekmusic.ui.theme.musicBackground
  * 拖动时圆点跟着手指；在播放条其他地方左右拖动则按距离相对调整。拖动时中央显示目标时间，松手后才跳转。
  */
 @Composable
-fun MiniPlayer(viewModel: PlayerViewModel, onExpand: () -> Unit) {
+fun MiniPlayer(
+    viewModel: PlayerViewModel,
+    onExpand: () -> Unit,
+    onPlayPause: (() -> Unit)? = null,
+    onNext: (() -> Unit)? = null,
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val nowPlaying = state.nowPlaying ?: return
     // 细进度条每秒刷新一次；App 在后台时停止收集（docs/design.md §7.7）
@@ -152,7 +157,7 @@ fun MiniPlayer(viewModel: PlayerViewModel, onExpand: () -> Unit) {
                                 )
                             }
                             FilledTonalIconButton(
-                                onClick = viewModel::togglePlayPause,
+                                onClick = onPlayPause ?: viewModel::togglePlayPause,
                                 modifier = Modifier.size(ControlSize).testTag("mini_play_pause"),
                                 colors = IconButtonDefaults.filledTonalIconButtonColors(
                                     containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
@@ -165,7 +170,7 @@ fun MiniPlayer(viewModel: PlayerViewModel, onExpand: () -> Unit) {
                                     modifier = Modifier.size(22.dp),
                                 )
                             }
-                            IconButton(onClick = viewModel::next, modifier = Modifier.size(ControlSize).testTag("mini_next")) {
+                            IconButton(onClick = onNext ?: viewModel::next, modifier = Modifier.size(ControlSize).testTag("mini_next")) {
                                 Icon(
                                     painterResource(R.drawable.ic_skip_next),
                                     contentDescription = stringResource(R.string.action_next),

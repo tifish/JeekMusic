@@ -57,6 +57,8 @@ class QueueController(
 
     fun isCurrentRequest(value: Long) = value == generation
 
+    fun currentGeneration(): Long = generation
+
     fun cancelNavigation() { pendingNavigation = null }
 
     fun navigate(action: () -> Unit) {
@@ -128,6 +130,34 @@ class QueueController(
         player.prepare()
         player.play()
         setContext(QueueContext(source, title), initial = tracks)
+    }
+
+    /**
+     * 按最新筛选结果 [tracks] 更新队列并准备播放：
+     * - 筛选结果为空时不播放旧曲，返回 [FilteredPlayResult.EMPTY]；
+     * - 当前曲仍在同来源的新筛选结果中时，同步队列后返回 [FilteredPlayResult.CURRENT_MATCHED]；
+     * - 否则直接按新筛选列表重新建队并开始播放，返回 [FilteredPlayResult.PLAYED_NEW]。
+     */
+    fun applyFiltered(source: QueueSource, title: String, tracks: List<TrackEntity>): FilteredPlayResult {
+        if (tracks.isEmpty()) return FilteredPlayResult.EMPTY
+        val current = if (player.mediaItemCount > 0) player.currentMediaItem else null
+        val currentId = current?.let(::idOf)
+        val sameSource = context?.source == source
+        val currentMatched = sameSource && current != null && !MediaItemMapper.isManual(current) && tracks.any { it.id == currentId }
+        if (!currentMatched) {
+            play(source, title, tracks, startIndex = null, shuffle = null)
+            return FilteredPlayResult.PLAYED_NEW
+        }
+        if (context?.pending == true) {
+            cancelNavigation()
+            setContext(context?.copy(title = title, pending = false, anchorTrackId = null), initial = tracks)
+        } else if (context?.anchorTrackId != null) {
+            context = context?.copy(title = title, anchorTrackId = null)
+            onContextChanged(context)
+        }
+        sourceTracks = tracks
+        regenerate(tracks)
+        return FilteredPlayResult.CURRENT_MATCHED
     }
 
     /** "下一首播放"：插到当前歌曲后面。队列为空时直接播放这些歌。 */
@@ -308,3 +338,9 @@ class QueueController(
 
 /** 队列来自的列表和显示名称（如文件夹名、艺术家名）。 */
 data class QueueContext(val source: QueueSource, val title: String, val anchorTrackId: Long? = null, val pending: Boolean = false)
+
+enum class FilteredPlayResult {
+    PLAYED_NEW,
+    CURRENT_MATCHED,
+    EMPTY,
+}

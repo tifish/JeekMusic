@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
@@ -47,10 +48,9 @@ class TagFilterRepository private constructor(
 
     val filter: Flow<TagFilter> = settings.settings.map { it.tagFilter }.distinctUntilChanged()
 
-    /** 当前筛选允许的 track_key（各维度的交集）；null 表示不筛选。分类结果变化（分析完成、手动修正）时自动更新。 */
-    val allowedKeys: Flow<Set<String>?> = filter.flatMapLatest { f ->
+    private val filterWithAllowedKeys: Flow<Pair<TagFilter, Set<String>?>> = filter.flatMapLatest { f ->
         val active = f.active
-        if (!f.isActive) return@flatMapLatest flowOf(null)
+        if (!f.isActive) return@flatMapLatest flowOf(f to null)
         val sources=active.map { tag -> tagDao.observeKeys(tag.dimension.name, tag.name) }.toMutableList()
         if(f.onlyManual) sources.add(tagDao.observeManualKeys())
         if(f.unannotated) sources.add(tagDao.observeUnannotatedKeys())
@@ -58,12 +58,21 @@ class TagFilterRepository private constructor(
             results.filterValues { result -> f.languages.all(result::matches) }.keys.toList()
         } ?: flowOf(emptyList()))
         combine(sources) { lists ->
-            lists.map { it.toHashSet() }.reduce { a, b -> a.apply { retainAll(b) } }
+            f to lists.map { it.toHashSet() }.reduce { a, b -> a.apply { retainAll(b) } }
         }
     }.distinctUntilChanged().flowOn(Dispatchers.Default).let { flow ->
         if (scope != null) flow.shareIn(scope, SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000, replayExpirationMillis = 5_000), replay = 1)
         else flow
     }
+
+    /** 当前筛选允许的 track_key（各维度的交集）；null 表示不筛选。分类结果变化（分析完成、手动修正）时自动更新。 */
+    val allowedKeys: Flow<Set<String>?> = filterWithAllowedKeys.map { it.second }.distinctUntilChanged()
+
+    /** 等待当前筛选条件对应的允许集合计算完成，避免刚改筛选后读到共享流里缓存的旧结果。 */
+    suspend fun awaitCurrentAllowedKeys(): Set<String>? =
+        combine(filter, filterWithAllowedKeys) { latest, (computedFor, keys) ->
+            if (computedFor == latest) true to keys else false to null
+        }.first { it.first }.second
 
     suspend fun set(filter: TagFilter) = settings.setTagFilter(filter)
 }

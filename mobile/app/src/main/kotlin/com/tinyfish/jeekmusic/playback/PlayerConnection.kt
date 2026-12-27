@@ -191,6 +191,26 @@ class PlayerConnection @Inject constructor(
         })
     }
 
+    /** 按最新筛选/排序结果立即播放（或切到下一首）；筛选结果为空时返回 true 供界面提示。 */
+    suspend fun playFiltered(
+        skipCurrent: Boolean,
+        fallbackSource: QueueSource? = null,
+        fallbackTitle: String = "",
+    ): Boolean {
+        connect()
+        val active = runCatching { controllerDeferred?.await() }.getOrNull() ?: return false
+        if (!active.isConnected) return false
+        val args = Bundle().apply {
+            putBoolean(PlaybackCommands.EXTRA_SKIP_CURRENT, skipCurrent)
+            fallbackSource?.let { putString(PlaybackCommands.EXTRA_SOURCE, it.encode()) }
+            if (fallbackTitle.isNotEmpty()) putString(PlaybackCommands.EXTRA_SOURCE_TITLE, fallbackTitle)
+        }
+        val result = runCatching {
+            active.sendCustomCommand(SessionCommand(PlaybackCommands.PLAY_FILTERED, Bundle.EMPTY), args).await()
+        }.getOrNull()
+        return result?.extras?.getBoolean(PlaybackCommands.EXTRA_EMPTY, false) == true
+    }
+
     /** "下一首播放"：插到当前歌曲后面，作为手动添加的歌（需求 P-15）。 */
     fun playNext(tracks: List<TrackEntity>) = sendTracks(PlaybackCommands.PLAY_NEXT, tracks)
 

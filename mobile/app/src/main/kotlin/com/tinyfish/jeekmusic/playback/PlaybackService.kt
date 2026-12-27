@@ -98,6 +98,8 @@ class PlaybackService : MediaLibraryService() {
     private var progressJob: Job? = null
     private var fetchJob: Job? = null
     private var playingFilesJob: Job? = null
+    private var restoreJob: Job? = null
+    private var filterPlaySeq = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -161,7 +163,7 @@ class PlaybackService : MediaLibraryService() {
         })
         // 当前歌曲的封面换了（播放时获取、批量获取、手动选择都会）：通知栏、锁屏按地址缓存图片，换个带版本号的地址才会重新加载
         scope.launch { ArtworkVersions.versions.collect { refreshArtwork(player) } }
-        scope.launch {
+        restoreJob = scope.launch {
             uriResolver.warmUp()
             restoreQueue(player)
         }
@@ -436,6 +438,7 @@ class PlaybackService : MediaLibraryService() {
                         .add(SessionCommand(PlaybackCommands.SLEEP_SYNC, Bundle.EMPTY))
                         .add(SessionCommand(PlaybackCommands.PLAY_SOURCE, Bundle.EMPTY))
                         .add(SessionCommand(PlaybackCommands.FOLLOW_SOURCE, Bundle.EMPTY))
+                        .add(SessionCommand(PlaybackCommands.PLAY_FILTERED, Bundle.EMPTY))
                         .add(SessionCommand(PlaybackCommands.PLAY_NEXT, Bundle.EMPTY))
                         .add(SessionCommand(PlaybackCommands.ADD_TO_QUEUE, Bundle.EMPTY))
                 }
@@ -469,6 +472,7 @@ class PlaybackService : MediaLibraryService() {
                         ?: return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
                     queue.follow(source, args.getString(PlaybackCommands.EXTRA_SOURCE_TITLE).orEmpty())
                 }
+                PlaybackCommands.PLAY_FILTERED -> return handlePlayFiltered(session.player, args)
                 PlaybackCommands.PLAY_SOURCE -> {
                     val source = QueueSource.decode(args.getString(PlaybackCommands.EXTRA_SOURCE))
                         ?: return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
@@ -530,6 +534,60 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    /** 筛选窗口点播放/下一首时，等队列恢复与最新筛选完成后立即按新筛选结果播放。 */
+    private fun handlePlayFiltered(sessionPlayer: Player, args: Bundle): ListenableFuture<SessionResult> {
+        val skipCurrent = args.getBoolean(PlaybackCommands.EXTRA_SKIP_CURRENT, false)
+        val fallbackSource = QueueSource.decode(args.getString(PlaybackCommands.EXTRA_SOURCE))
+        val fallbackTitle = args.getString(PlaybackCommands.EXTRA_SOURCE_TITLE).orEmpty()
+        val token = ++filterPlaySeq
+        return scope.future {
+            try {
+                restoreJob?.join()
+                if (token != filterPlaySeq) return@future SessionResult(SessionResult.RESULT_SUCCESS)
+                val version = queue.currentGeneration()
+                val activeContext = queue.context
+                val source = activeContext?.source ?: fallbackSource
+                val title = activeContext?.title ?: fallbackTitle
+                if (source == null) {
+                    resumeOrSkip(sessionPlayer, skipCurrent)
+                    return@future SessionResult(SessionResult.RESULT_SUCCESS)
+                }
+                val tracks = sources.currentTracks(source)
+                val resolvedTitle = sources.title(source, title)
+                if (token != filterPlaySeq || !queue.isCurrentRequest(version)) {
+                    return@future SessionResult(SessionResult.RESULT_SUCCESS)
+                }
+                queueTouched = true
+                when (queue.applyFiltered(source, resolvedTitle, tracks)) {
+                    FilteredPlayResult.EMPTY -> SessionResult(
+                        SessionResult.RESULT_SUCCESS,
+                        Bundle().apply { putBoolean(PlaybackCommands.EXTRA_EMPTY, true) },
+                    )
+                    FilteredPlayResult.PLAYED_NEW -> SessionResult(SessionResult.RESULT_SUCCESS)
+                    FilteredPlayResult.CURRENT_MATCHED -> {
+                        resumeOrSkip(sessionPlayer, skipCurrent)
+                        SessionResult(SessionResult.RESULT_SUCCESS)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                playbackLog.add("playFiltered failed: ${e.javaClass.simpleName}: ${e.message}")
+                SessionResult(SessionError.ERROR_UNKNOWN)
+            }
+        }
+    }
+
+    private fun resumeOrSkip(sessionPlayer: Player, skipCurrent: Boolean) {
+        if (skipCurrent) {
+            sessionPlayer.seekToNextMediaItem()
+        } else {
+            if (sessionPlayer.playbackState == Player.STATE_IDLE) sessionPlayer.prepare()
+            if (sessionPlayer.playbackState == Player.STATE_ENDED) sessionPlayer.seekToDefaultPosition()
+            sessionPlayer.play()
+        }
+    }
+
     /** 命令参数里的歌曲 id 换成歌曲（按原来的顺序，找不到的跳过）再交给 [block]。 */
     private fun withTracks(args: Bundle, block: (List<TrackEntity>) -> Unit) {
         val ids = args.getLongArray(PlaybackCommands.EXTRA_TRACK_IDS)?.toList().orEmpty()
@@ -552,6 +610,7 @@ object PlaybackCommands {
     const val TOGGLE_SHUFFLE = "jeek.shuffle.toggle"
     const val PLAY_SOURCE = "jeek.queue.play_source"
     const val FOLLOW_SOURCE = "jeek.queue.follow_source"
+    const val PLAY_FILTERED = "jeek.queue.play_filtered"
     const val PLAY_NEXT = "jeek.queue.play_next"
     const val ADD_TO_QUEUE = "jeek.queue.add"
     const val EVENT_PLAYBACK_ERROR = "jeek.event.playback_error"
@@ -568,6 +627,8 @@ object PlaybackCommands {
     const val EXTRA_TRACK_IDS = "track_ids"
     const val EXTRA_START = "start"
     const val EXTRA_SHUFFLE = "shuffle"
+    const val EXTRA_SKIP_CURRENT = "skip_current"
+    const val EXTRA_EMPTY = "empty"
 }
 
 /** 换歌后等这么久再获取封面和歌词：快速连续切歌时只查最后停下的那首。 */

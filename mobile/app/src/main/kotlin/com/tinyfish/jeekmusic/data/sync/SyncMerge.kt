@@ -56,8 +56,8 @@ object SyncMerge {
         var nav = local.nav
         var navFrom: SyncFile? = null
         for (f in remotes) {
-            f.state.rules?.let { if (rules == null || it.updatedAt > rules!!.updatedAt) { rules = it; rulesFrom = f } }
-            f.state.nav?.let { if (nav == null || it.updatedAt > nav!!.updatedAt) { nav = it; navFrom = f } }
+            f.state.rules?.let { if (rules == null || it.updatedAt > rules.updatedAt) { rules = it; rulesFrom = f } }
+            f.state.nav?.let { if (nav == null || it.updatedAt > nav.updatedAt) { nav = it; navFrom = f } }
         }
         rulesFrom?.let { if (rules?.value != local.rules?.value) change("rules", "", it) }
         navFrom?.let { if (nav?.value != local.nav?.value) change("nav", "", it) }
@@ -76,16 +76,16 @@ object SyncMerge {
             var deletedAt = local.deletedPlaylists[uid]
             var deletedFrom: SyncFile? = null
             for (f in remotes) {
-                f.state.playlists[uid]?.let { if (best == null || it.updatedAt > best!!.updatedAt) { best = it; bestFrom = f } }
-                f.state.deletedPlaylists[uid]?.let { if (deletedAt == null || it > deletedAt!!) { deletedAt = it; deletedFrom = f } }
+                f.state.playlists[uid]?.let { if (best == null || it.updatedAt > best.updatedAt) { best = it; bestFrom = f } }
+                f.state.deletedPlaylists[uid]?.let { if (deletedAt == null || it > deletedAt) { deletedAt = it; deletedFrom = f } }
             }
-            if (!retainTombstones && deletedAt != null && now - deletedAt!! > RETENTION_MS) deletedAt = null
-            val alive = best != null && (deletedAt == null || best!!.updatedAt > deletedAt!!)
+            if (!retainTombstones && deletedAt != null && now - deletedAt > RETENTION_MS) deletedAt = null
+            val alive = best != null && (deletedAt == null || best.updatedAt > deletedAt)
             val mine = local.playlists[uid]
             if (alive) {
-                playlists[uid] = best!!
+                playlists[uid] = best
                 val from = bestFrom
-                if (from != null && (mine == null || mine.name != best!!.name || mine.items != best!!.items)) {
+                if (from != null && (mine == null || mine.name != best.name || mine.items != best.items)) {
                     change("playlist", uid, from)
                     if (mine != null) replaced += ReplacedPlaylist(mine, deleted = false, from.device.id, from.device.name)
                 }
@@ -111,11 +111,11 @@ object SyncMerge {
             val mine = local.tagOverrides[ref]?.get(dim)
             var best = mine
             var from: SyncFile? = null
-            for (f in remotes) f.state.tagOverrides[ref]?.get(dim)?.let { if (best == null || it.updatedAt > best!!.updatedAt) { best = it; from = f } }
+            for (f in remotes) f.state.tagOverrides[ref]?.get(dim)?.let { if (best == null || it.updatedAt > best.updatedAt) { best = it; from = f } }
             val b = best!!
             if (!retainTombstones && b.value == null && now - b.updatedAt > RETENTION_MS) continue
             overrides.getOrPut(ref) { mutableMapOf() }[dim] = b
-            if (from != null && b.value != mine?.value) change("tag_override", "$ref|$dim", from!!)
+            if (from != null && b.value != mine?.value) change("tag_override", "$ref|$dim", from)
         }
 
         // 歌词偏移
@@ -125,11 +125,11 @@ object SyncMerge {
             val mine = local.lyricsOffsets[ref]
             var best = mine
             var from: SyncFile? = null
-            for (f in remotes) f.state.lyricsOffsets[ref]?.let { if (best == null || it.updatedAt > best!!.updatedAt) { best = it; from = f } }
+            for (f in remotes) f.state.lyricsOffsets[ref]?.let { if (best == null || it.updatedAt > best.updatedAt) { best = it; from = f } }
             val b = best!!
             if (!retainTombstones && b.value == 0L && now - b.updatedAt > RETENTION_MS) continue
             offsets[ref] = b
-            if (from != null && b.value != (mine?.value ?: 0L)) change("lyrics_offset", ref, from!!)
+            if (from != null && b.value != (mine?.value ?: 0L)) change("lyrics_offset", ref, from)
         }
 
         return MergeResult(

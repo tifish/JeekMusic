@@ -93,7 +93,7 @@ public static class TagWriter
                 if (edited is not null) { File.WriteAllBytes(temporary, edited); validated = edited; }
                 else
                 {
-                    var track = new ATL.Track(temporary);
+                    var track = new ATL.Track(temporary, Library.TagReader.Options);
                     // Only these elementary stream formats use the legacy footer. ATL also declares
                     // ID3v1 support for WAV, where a trailing TAG can actually be PCM inside RIFF.
                     var hasId3v1 = track.MetadataFormats.Any(f => f.MainID == (int)ATL.AudioData.MetaDataIOFactory.TagType.ID3V1);
@@ -116,9 +116,9 @@ public static class TagWriter
                     var audio = ATL.AudioData.AudioDataIOFactory.GetFromFormat(temporary, track.AudioFormat);
                     using (var stream = File.Open(temporary, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
                     {
-                        var read = new ATL.AudioData.IO.MetaDataIO.ReadTagParams(true, true) { PrepareForWriting = true };
+                        var read = new ATL.AudioData.IO.MetaDataIO.ReadTagParams(Library.TagReader.Options, true, true) { PrepareForWriting = true };
                         if (!audio.Read(stream, new ATL.AudioData.AudioDataManager.SizeInfo { FileSize = stream.Length }, read)) throw new IOException("Native tag read failed");
-                        if (!((ATL.AudioData.IMetaDataIO)audio).Write(stream, changes, new ATL.AudioData.IO.MetaDataIO.WriteTagParams())) throw new IOException("Native tag serializer failed");
+                        if (!((ATL.AudioData.IMetaDataIO)audio).Write(stream, changes, new ATL.AudioData.IO.MetaDataIO.WriteTagParams(Library.TagReader.Options))) throw new IOException("Native tag serializer failed");
                     }
                     var after = TagWriteFrames.Read(temporary);
                     if (format == "mp4") { validated = TagWriteFrames.RetainMp4NonTargets(before, after, coverJpeg, lyrics); File.WriteAllBytes(temporary, validated); }

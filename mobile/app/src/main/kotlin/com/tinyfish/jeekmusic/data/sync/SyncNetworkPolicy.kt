@@ -138,6 +138,7 @@ class SyncNetworkPolicy @Inject constructor(
         // Do not bypass an active VPN. A local-only Wi-Fi can otherwise be used even
         // when Android keeps cellular as its default internet network.
         if (connectivity.getNetworkCapabilities(active)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) return null
+        @Suppress("DEPRECATION")
         return connectivity.allNetworks.firstOrNull { isWifi(it) && connectivity.getLinkProperties(it)?.linkAddresses?.isNotEmpty() == true }
     }
 

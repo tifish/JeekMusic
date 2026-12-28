@@ -57,6 +57,7 @@ class AudioTagger @Inject constructor(
                 OnnxTensor.createTensor(env, LongBuffer.wrap(patch.patchCoord), COORD_SHAPE).use { tCoord ->
                     OnnxTensor.createTensor(env, validBytes, VALID_SHAPE, ai.onnxruntime.OnnxJavaType.BOOL).use { tValid ->
                         ort.run(mapOf("patches" to tPatches, "patch_coord" to tCoord, "patch_valid" to tValid)).use { result ->
+                            @Suppress("UNCHECKED_CAST")
                             val raw = result[0].value as Array<FloatArray>
                             val emb = raw[0]
                             check(emb.size == Clap2Model.EMBEDDING_DIM) { "CLAP2 embedding dim mismatch: ${emb.size}" }

@@ -74,7 +74,7 @@ internal object LanBindings {
 
 /** Device-local settings and credentials: never exported through user-data sync. */
 @Singleton
-class LanSyncStore @Inject constructor(@param:ApplicationContext context: Context, private val ledger: LanSyncLedger,private val fileDatabase: LanFileDatabase=LanFileDatabase(context)) {
+class LanSyncStore @Inject constructor(@ApplicationContext context: Context, private val ledger: LanSyncLedger,private val fileDatabase: LanFileDatabase=LanFileDatabase(context)) {
     private val file = AtomicFile(File(context.filesDir, "lan-sync.json"))
     private var data: JSONObject
     private val _revision = MutableStateFlow(0L)

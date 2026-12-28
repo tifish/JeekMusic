@@ -11,7 +11,7 @@ import javax.inject.Singleton
  * 批量获取和播放时获取共用；文件每行"时间\t键"。
  */
 @Singleton
-class CoverMissLog @Inject constructor(@param:ApplicationContext context: Context) {
+class CoverMissLog @Inject constructor(@ApplicationContext context: Context) {
     private val file = File(context.filesDir, "cover_misses.tsv")
 
     private val entries: MutableMap<String, Long> by lazy {

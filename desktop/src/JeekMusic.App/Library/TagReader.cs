@@ -30,6 +30,13 @@ public sealed record TrackTags(
 /// </summary>
 public static partial class TagReader
 {
+    internal static readonly ATL.ReadWriteOptions Options = new()
+    {
+        DisplayValueSeparator = LibraryDb.MultiValueSeparator,
+        DefaultTextEncoding = Encoding.UTF8,
+        UseFileNameWhenNoTitle = false,
+    };
+
     static int _configured;
 
     /// <summary>
@@ -39,9 +46,6 @@ public static partial class TagReader
     public static void Configure()
     {
         if (Interlocked.Exchange(ref _configured, 1) == 1) return;
-        ATL.Settings.DisplayValueSeparator = LibraryDb.MultiValueSeparator;
-        ATL.Settings.DefaultTextEncoding = Encoding.UTF8;
-        ATL.Settings.UseFileNameWhenNoTitle = false;
         ATL.Settings.NullAbsentValues = true;
         ATL.Settings.OutputStacktracesToConsole = false;
     }
@@ -49,7 +53,7 @@ public static partial class TagReader
     public static TrackTags Read(string path)
     {
         Configure();
-        var t = new ATL.Track(path);
+        var t = new ATL.Track(path, Options);
         var artists = Split(t.Artist);
         return new TrackTags(
             Title: Clean(t.Title),
@@ -112,7 +116,7 @@ public static partial class TagReader
         Configure();
         try
         {
-            var t = new ATL.Track(path);
+            var t = new ATL.Track(path, Options);
             foreach (var l in t.Lyrics)
             {
                 if (l.SynchronizedLyrics.Count > 0)
@@ -130,7 +134,7 @@ public static partial class TagReader
         Configure();
         try
         {
-            var t = new ATL.Track(path);
+            var t = new ATL.Track(path, Options);
             var pic = t.EmbeddedPictures.FirstOrDefault(p => p.PicType == ATL.PictureInfo.PIC_TYPE.Front) ?? t.EmbeddedPictures.FirstOrDefault();
             return pic?.PictureData;
         }

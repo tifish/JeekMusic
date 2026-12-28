@@ -18,7 +18,7 @@ import javax.inject.Singleton
  * 超过 [MAX_BYTES] 时只保留后一半。
  */
 @Singleton
-class PlaybackLog @Inject constructor(@param:ApplicationContext context: Context) {
+class PlaybackLog @Inject constructor(@ApplicationContext context: Context) {
     private val file = File(context.getExternalFilesDir(null) ?: context.filesDir, "playback-log.txt")
     private val writer = Executors.newSingleThreadExecutor { task -> Thread(task, "PlaybackLog").apply { isDaemon = true } }
     private val format = SimpleDateFormat("MM-dd HH:mm:ss", Locale.US)

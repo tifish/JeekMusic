@@ -51,7 +51,7 @@ class LanFileDatabase @Inject constructor(@ApplicationContext context: Context):
         require(editedAtMs>=0)
         val full=File(path).absolutePath
         if(editedAtMs==0L)db.execSQL("DELETE FROM latest_edit WHERE path=?",arrayOf(full))
-        else db.execSQL("INSERT OR REPLACE INTO latest_edit VALUES(?,?,?,?)",arrayOf(full,size,modifiedNs,editedAtMs))
+        else db.execSQL("INSERT OR REPLACE INTO latest_edit VALUES(?,?,?,?)",arrayOf<Any>(full,size,modifiedNs,editedAtMs))
     }
     @Synchronized fun resetSnapshots(mapping: String) = snapshotBatch {
         db.execSQL("DELETE FROM metadata_checkpoint WHERE mapping=?",arrayOf(mapping))

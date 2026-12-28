@@ -41,7 +41,7 @@ class SyncMediaChanges @Inject constructor(@ApplicationContext private val conte
                 val id=c.getLong(0).toString()
                 paths.put(id,path)
                 val previous=old?.optJSONObject("paths")?.optString(id)
-                if(reset || previous!=path || c.getLong(3)>old!!.optLong("generation")) changed+=path
+                if(reset || previous!=path || c.getLong(3)>old.optLong("generation")) changed+=path
                 if(!previous.isNullOrEmpty() && previous!=path) changed+=previous
             }
         }

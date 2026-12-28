@@ -123,7 +123,7 @@ class SyncMergeTest {
         assertEquals(listOf("a/b.mp3", "c.flac#02"), p.items)
         assertEquals(listOf("/", ";"), file.state.rules!!.value.artistSeparators)
         // 主题、低功耗播放不再同步
-        assertEquals(SyncFormat.LEGACY_STAMP, file.state.rules!!.updatedAt)
+        assertEquals(SyncFormat.LEGACY_STAMP, file.state.rules.updatedAt)
         assertEquals("周深", file.state.nav!!.value[1].ref)
         assertNull(SyncFormat.parseLegacy("""{"format":2}"""))
     }

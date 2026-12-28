@@ -123,6 +123,7 @@ class CoverStoreTest {
                 else -> throw UnsupportedOperationException("Unexpected TrackDao method: ${method.name}")
             }
         }
+        @Suppress("UNCHECKED_CAST")
         val cont = args?.lastOrNull() as? Continuation<Any?>
         if (asyncExecutor != null && cont != null) {
             asyncExecutor.execute { cont.resume(invoke()) }
@@ -149,6 +150,7 @@ class CoverStoreTest {
                 else -> throw UnsupportedOperationException("Unexpected FolderDao method: ${method.name}")
             }
         }
+        @Suppress("UNCHECKED_CAST")
         val cont = args?.lastOrNull() as? Continuation<Any?>
         if (asyncExecutor != null && cont != null) {
             asyncExecutor.execute { cont.resume(invoke()) }

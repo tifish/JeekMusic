@@ -76,6 +76,7 @@ public static class ListBuilder
         if (list.Contains("MANUAL")) list.Remove("UNANNOTATED");
         if (list.Contains("CHINESE")) list.Remove("NON_CHINESE");
         if (list.Contains("ENGLISH")) list.Remove("NON_ENGLISH");
+        if (list.Contains("SPORT")) list.Remove("CALM");
         return list;
     }
 

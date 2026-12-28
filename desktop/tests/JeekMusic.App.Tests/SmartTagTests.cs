@@ -97,8 +97,34 @@ public sealed class SmartTagTests
             var settings=new SettingsStore(path); Assert.Equal(state,ListBuilder.AnnotationOf(settings.Current.TagFilter));
             settings.WriteNow(); Assert.Equal(settings.Current.TagFilter,new SettingsStore(path).Current.TagFilter);
             Assert.Equal(new[] { "MANUAL","CALM" },ListBuilder.NormalizeFilter(["MANUAL","UNANNOTATED","CALM"]));
+            Assert.Equal(new[] { "SPORT","VOCAL" },ListBuilder.NormalizeFilter(["SPORT","CALM","VOCAL"]));
         } finally { File.Delete(path); }
     }
+
+    [Fact]
+    public Task SportAndCalmFiltersMutuallyExcludeEachOther() => Run(async () =>
+    {
+        using var h = new PlayingVisibilityTests.Harness();
+        h.Vm.ToggleTag("VOCAL");
+        h.Vm.ToggleTag("SPORT");
+        Assert.Equal(new[] { "SPORT", "VOCAL" }, h.Vm.TagFilter);
+
+        h.Vm.ToggleTag("CALM");
+        Assert.Equal(new[] { "VOCAL", "CALM" }, h.Vm.TagFilter);
+
+        h.Vm.ToggleTag("SPORT");
+        Assert.Equal(new[] { "SPORT", "VOCAL" }, h.Vm.TagFilter);
+
+        h.Vm.ToggleTag("NON_CALM");
+        Assert.Equal(new[] { "SPORT", "VOCAL", "NON_CALM" }, h.Vm.TagFilter);
+
+        h.Vm.ToggleTag("NON_SPORT");
+        Assert.Equal(new[] { "NON_SPORT", "VOCAL", "NON_CALM" }, h.Vm.TagFilter);
+
+        h.Vm.ToggleTag("CALM");
+        Assert.Equal(new[] { "NON_SPORT", "VOCAL", "CALM" }, h.Vm.TagFilter);
+        await Task.CompletedTask;
+    });
 
     [Fact] public Task OpenMenuKeepsTargetsAndAnchorAcrossDimensionsAndFullDialogUsesSameContinuation() => Run(async () =>
     {

@@ -159,7 +159,7 @@ Windows 客户端内置 MCP 服务，Debug、Release 和 Native AOT 发布包使
 
 `search_tracks` 新增可选 `annotation: "all" | "manual" | "unannotated"`，默认 all。manual 为 MOOD/VOICE/GENRE/CALMNESS 任一当前有效 MANUAL 值，包括与自动同值；unannotated 为严格补集，包含未分析和只有 AUTO/PERSONAL 结果的歌曲。不查询审计、学习或封存答案。与 query/folderId/artistKey/albumKey/tags 作 AND，在排序和分页前筛选整个结果；不保存 UI 设置。兼容 `onlyManual=true`（manual）和 false（无额外限制）；true 与显式 all/unannotated 冲突报错，不制造永远为空的组合。
 
-新增 `song_filter`：`action="status"` 仅读当前 UI 筛选和列表，另可 offset/limit；`action="set"` 至少提供 annotation 或 tags，省略字段保持当前值，`tags=[]` 清除标签及演唱语种限制，`annotation="all"` 清除标注状态限制。tags 每维最多一个；经同一 UI 服务本地保存、刷新目录/艺人数及完整列表，不修改标注或直接播放。返回 annotation/tags/source、ready、rowCount（包括缺失引用）及 total/items/nextOffset（有 Track 的完整当前列表分页）。ready=false 表示正在计算，items/total 暂为空；继续 status 读刷新后的结果。沿用搜索页在筛选后最多展示 200 首的既有行为。
+新增 `song_filter`：`action="status"` 仅读当前 UI 筛选和列表，另可 offset/limit；`action="set"` 至少提供 annotation 或 tags，省略字段保持当前值，`tags=[]` 清除标签及演唱语种限制，`annotation="all"` 清除标注状态限制。tags 每维最多一个，且 `SPORT` 与 `CALM` 互斥（界面中选中其一时自动取消另一项，保存/归一化若同时出现保留 `SPORT`）；经同一 UI 服务本地保存、刷新目录/艺人数及完整列表，不修改标注或直接播放。返回 annotation/tags/source、ready、rowCount（包括缺失引用）及 total/items/nextOffset（有 Track 的完整当前列表分页）。ready=false 表示正在计算，items/total 暂为空；继续 status 读刷新后的结果。沿用搜索页在筛选后最多展示 200 首的既有行为。
 
 `get_diagnostics.songFilter` 只读报告 annotation/tagFilter/ready/rowCount、policy=`current-effective-MANUAL-any-four-dimensions-complement`、learningAnswersIncluded=false，不创建窗口。`fetch_resources` status 的 currentList 兼容增加 annotation。两者均使用同一筛选偏好；开发版与 NativeAOT 工具目录、Schema 和实现相同。checkpoint_client 保全当前实时状态，重启后仍保留标注筛选。
 

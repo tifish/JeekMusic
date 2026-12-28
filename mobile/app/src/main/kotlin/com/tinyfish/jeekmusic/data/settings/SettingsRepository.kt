@@ -105,14 +105,26 @@ data class TagFilter(val mood: Tag? = null, val voice: Tag? = null, val genre: T
         TagDimension.CALMNESS -> calmness
     }
 
-    /** 点一下选中，再点一下取消。 */
+    /** 去掉互相冲突的筛选项（运动与安静、已手工标注与未标注）。 */
+    fun normalized(): TagFilter = copy(
+        calmness = calmness?.takeUnless { mood == Tag.SPORT && it == Tag.CALM },
+        onlyUnannotated = onlyUnannotated && !onlyManual,
+    )
+
+    /** 点一下选中，再点一下取消；安静和运动冲突，选中其一时自动取消另一项。 */
     fun toggle(tag: Tag): TagFilter {
         val value = if (this[tag.dimension] == tag) null else tag
         return when (tag.dimension) {
-            TagDimension.MOOD -> copy(mood = value)
+            TagDimension.MOOD -> copy(
+                mood = value,
+                calmness = if (value == Tag.SPORT && calmness == Tag.CALM) null else calmness,
+            )
             TagDimension.VOICE -> copy(voice = value)
             TagDimension.GENRE -> copy(genre = value)
-            TagDimension.CALMNESS -> copy(calmness = value)
+            TagDimension.CALMNESS -> copy(
+                calmness = value,
+                mood = if (value == Tag.CALM && mood == Tag.SPORT) null else mood,
+            )
         }
     }
 }
@@ -329,19 +341,20 @@ class SettingsRepository private constructor(
     }
 
     suspend fun setTagFilter(filter: TagFilter) {
+        val normalized = filter.normalized()
         context.dataStore.edit { prefs ->
             prefs.remove(Keys.MOOD_FILTER)
             fun put(key: Preferences.Key<String>, tag: Tag?) = if (tag == null) prefs[key] = "" else prefs[key] = tag.name
-            put(Keys.FILTER_MOOD, filter.mood)
-            put(Keys.FILTER_VOICE, filter.voice)
-            put(Keys.FILTER_GENRE, filter.genre)
-            put(Keys.FILTER_CALMNESS, filter.calmness)
-            prefs[Keys.FILTER_MANUAL]=filter.onlyManual
-            prefs[Keys.FILTER_UNANNOTATED]=filter.unannotated
-            prefs[Keys.FILTER_CHINESE]=filter.chinese?.name.orEmpty()
-            prefs[Keys.FILTER_ENGLISH]=filter.english?.name.orEmpty()
+            put(Keys.FILTER_MOOD, normalized.mood)
+            put(Keys.FILTER_VOICE, normalized.voice)
+            put(Keys.FILTER_GENRE, normalized.genre)
+            put(Keys.FILTER_CALMNESS, normalized.calmness)
+            prefs[Keys.FILTER_MANUAL]=normalized.onlyManual
+            prefs[Keys.FILTER_UNANNOTATED]=normalized.unannotated
+            prefs[Keys.FILTER_CHINESE]=normalized.chinese?.name.orEmpty()
+            prefs[Keys.FILTER_ENGLISH]=normalized.english?.name.orEmpty()
         }
-        latest = latest?.copy(tagFilter = filter)
+        latest = latest?.copy(tagFilter = normalized)
     }
 
     suspend fun setUnsupportedFileCount(count: Int) {
@@ -404,7 +417,7 @@ class SettingsRepository private constructor(
             onlyUnannotated=(this[Keys.FILTER_UNANNOTATED] ?: false) && this[Keys.FILTER_MANUAL] != true,
             chinese=com.tinyfish.jeekmusic.analysis.LanguageFilter.entries.firstOrNull { it.name==this[Keys.FILTER_CHINESE] && it.chineseGroup },
             english=com.tinyfish.jeekmusic.analysis.LanguageFilter.entries.firstOrNull { it.name==this[Keys.FILTER_ENGLISH] && !it.chineseGroup },
-        ),
+        ).normalized(),
         songSort = SongSort.fromSaved(this[Keys.SONG_SORT]),
         hasSongSortPreference = SongSort.hasPreference(this[Keys.SONG_SORT]),
         sortReversed = this[Keys.SORT_REVERSED] ?: false,

@@ -751,13 +751,16 @@ public sealed partial class MainViewModel : ObservableObject
     public string FilterText => (FilterActive ? string.Join("·", S.TagFilter.Select(Text.TagName)) : L.T("筛选"))
         + (_app.SingingLanguages.Busy ? " · " + L.T("语种识别中") : "");
 
-    /// <summary>点一下选中，再点一下取消；同一维度只能选一个。</summary>
+    /// <summary>点一下选中，再点一下取消；同一维度只能选一个，安静和运动冲突。</summary>
     public void ToggleTag(string tag)
     {
+        var adding = !S.TagFilter.Contains(tag);
         var dim = ListBuilder.DimensionOf(tag);
+        var conflict = adding ? tag switch { "SPORT" => "CALM", "CALM" => "SPORT", _ => null } : null;
         var list = S.TagFilter.Where(t => tag is "MANUAL" or "UNANNOTATED"
-            ? t is not ("MANUAL" or "UNANNOTATED") : ListBuilder.DimensionOf(t) != dim).ToList();
-        if (!S.TagFilter.Contains(tag)) list.Add(tag);
+            ? t is not ("MANUAL" or "UNANNOTATED")
+            : ListBuilder.DimensionOf(t) != dim && t != conflict).ToList();
+        if (adding) list.Add(tag);
         SetTagFilter(list);
     }
 

@@ -309,10 +309,10 @@ class PlaylistDetailViewModel @AssistedInject constructor(
         player.play(QueueSource.Playlist(playlistId), playlist.value?.name.orEmpty(), available, start)
     }
 
-    fun playAll(shuffle: Boolean) {
+    fun playAll(shuffle: Boolean? = null) {
         val available = entries.value.orEmpty().mapNotNull { it.track }
         if (available.isNotEmpty()) {
-            player.play(QueueSource.Playlist(playlistId), playlist.value?.name.orEmpty(), available, 0, shuffle = shuffle)
+            player.play(QueueSource.Playlist(playlistId), playlist.value?.name.orEmpty(), available, startIndex = null, shuffle = shuffle)
         }
     }
 
@@ -381,7 +381,7 @@ fun PlaylistDetailScreen(
                 if (hasAvailable) {
                     item(key = "actions", contentType = "actions") {
                         PlayShuffleBar(
-                            onPlayAll = { viewModel.playAll(shuffle = false) },
+                            onPlayAll = { viewModel.playAll() },
                             onShuffle = { viewModel.playAll(shuffle = true) },
                         )
                     }

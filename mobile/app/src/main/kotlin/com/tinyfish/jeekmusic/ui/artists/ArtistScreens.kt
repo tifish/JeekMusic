@@ -357,8 +357,12 @@ class ArtistDetailViewModel @AssistedInject constructor(
     val currentTrackId: StateFlow<Long?> = player.state.map { it.nowPlaying?.trackId }.distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
-    fun play(index: Int, title: String, shuffle: Boolean = false) {
+    fun play(index: Int, title: String, shuffle: Boolean? = null) {
         tracks.value?.takeIf { it.isNotEmpty() }?.let { player.play(QueueSource.Artist(nameKey), title, it, index, shuffle = shuffle) }
+    }
+
+    fun playAll(title: String, shuffle: Boolean? = null) {
+        tracks.value?.takeIf { it.isNotEmpty() }?.let { player.play(QueueSource.Artist(nameKey), title, it, startIndex = null, shuffle = shuffle) }
     }
 }
 
@@ -438,8 +442,8 @@ fun ArtistDetailScreen(
                 if (data.isNotEmpty()) {
                     item(key = "actions", contentType = "actions") {
                         PlayShuffleBar(
-                            onPlayAll = { viewModel.play(0, name) },
-                            onShuffle = { viewModel.play(0, name, shuffle = true) },
+                            onPlayAll = { viewModel.playAll(name) },
+                            onShuffle = { viewModel.playAll(name, shuffle = true) },
                         )
                     }
                 }

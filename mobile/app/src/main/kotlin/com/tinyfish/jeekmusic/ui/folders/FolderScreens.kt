@@ -244,17 +244,23 @@ class FolderViewModel @AssistedInject constructor(
     val currentTrackId: StateFlow<Long?> = player.state.map { it.nowPlaying?.trackId }.distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
-    /** 点击歌曲：当前文件夹的歌曲（不含子文件夹）作为队列（需求 F-5）。 */
-    fun play(index: Int, shuffle: Boolean = false) {
+    /** 点击歌曲：当前文件夹的歌曲（不含子文件夹）作为队列（需求 F-5），保持当前随机模式。 */
+    fun play(index: Int, shuffle: Boolean? = null) {
         content.value?.tracks?.takeIf { it.isNotEmpty() }?.let {
             player.play(QueueSource.Folder(route.folderId, route.relativePath, recursive = false), route.title, it, index, shuffle = shuffle)
+        }
+    }
+
+    fun playAll(shuffle: Boolean? = null) {
+        content.value?.tracks?.takeIf { it.isNotEmpty() }?.let {
+            player.play(QueueSource.Folder(route.folderId, route.relativePath, recursive = false), route.title, it, startIndex = null, shuffle = shuffle)
         }
     }
 
     /** 这个文件夹及子文件夹里的歌（按当前筛选），批量下载封面、歌词用。 */
     suspend fun tracksRecursive() = library.tracksUnder(route.folderId, route.relativePath)
 
-    fun playAllRecursive(shuffle: Boolean) {
+    fun playAllRecursive(shuffle: Boolean? = null) {
         viewModelScope.launch {
             val tracks = library.tracksUnder(route.folderId, route.relativePath)
             player.play(QueueSource.Folder(route.folderId, route.relativePath, recursive = true), route.title, tracks, shuffle = shuffle)
@@ -296,7 +302,7 @@ fun FolderScreen(
                 ListMoreButton(download, selection) { close ->
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.action_play_all_recursive)) },
-                        onClick = { close(); viewModel.playAllRecursive(shuffle = false) },
+                        onClick = { close(); viewModel.playAllRecursive() },
                         leadingIcon = { Icon(painterResource(R.drawable.ic_play), contentDescription = null) },
                     )
                     DropdownMenuItem(
@@ -336,8 +342,8 @@ fun FolderScreen(
             if (hasPlayAction) {
                 item(key = "actions", contentType = "actions") {
                     PlayShuffleBar(
-                        onPlayAll = { if (data.tracks.isNotEmpty()) viewModel.play(0) else viewModel.playAllRecursive(shuffle = false) },
-                        onShuffle = { if (data.tracks.isNotEmpty()) viewModel.play(0, shuffle = true) else viewModel.playAllRecursive(shuffle = true) },
+                        onPlayAll = { if (data.tracks.isNotEmpty()) viewModel.playAll() else viewModel.playAllRecursive() },
+                        onShuffle = { if (data.tracks.isNotEmpty()) viewModel.playAll(shuffle = true) else viewModel.playAllRecursive(shuffle = true) },
                     )
                 }
             }

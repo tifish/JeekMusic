@@ -129,6 +129,13 @@ public sealed class PlayQueue
         Changed?.Invoke();
     }
 
+    /// <summary>仅恢复随机和循环模式（队列为空、条目全部失效或外部文件启动时也能保持上次模式）。</summary>
+    public void RestoreModes(bool shuffle, RepeatMode repeat)
+    {
+        Shuffle = shuffle;
+        Repeat = repeat;
+    }
+
     /// <summary>
     /// 来源列表的最新内容（按列表顺序）。第一次（断点续播后）只记下来；和上次不同时按新列表重新生成来自列表的部分。
     /// </summary>

@@ -133,6 +133,8 @@ public sealed partial class PlayerService : IDisposable
 
     /// <summary>播放状态变了（播放 / 暂停、换歌）。</summary>
     public event Action? StateChanged;
+    /// <summary>随机或循环模式变了。</summary>
+    public event Action? ModeChanged;
     /// <summary>换了一首歌（包括自动播到下一首）。</summary>
     public event Action<Track?>? TrackChanged;
     /// <summary>一次有效的开始/恢复/重播或自然换歌。内部输出重建不产生新的定位请求。</summary>
@@ -250,7 +252,9 @@ public sealed partial class PlayerService : IDisposable
     public void Play(QueueContext? context, IReadOnlyList<long> ids, int? startIndex, bool? shuffle = null)
     {
         CancelSourceSwitch(resync: false);
+        var previousShuffle = Queue.Shuffle;
         Queue.Play(context, ids, startIndex, shuffle);
+        if (Queue.Shuffle != previousShuffle) ModeChanged?.Invoke();
         LoadCurrent(play: true, reveal: true);
     }
 
@@ -408,13 +412,20 @@ public sealed partial class PlayerService : IDisposable
 
     public void SetRepeat(RepeatMode mode)
     {
+        if (mode == Queue.Repeat) return;
         Queue.Repeat = mode;
         _mpv?.TrySet("loop-file", mode == RepeatMode.One ? "inf" : "no");
         SyncNext();
+        ModeChanged?.Invoke();
         StateChanged?.Invoke();
     }
 
-    public void SetShuffle(bool enabled) => Queue.SetShuffle(enabled);
+    public void SetShuffle(bool enabled)
+    {
+        if (enabled == Queue.Shuffle) return;
+        Queue.SetShuffle(enabled);
+        ModeChanged?.Invoke();
+    }
 
     TimeSpan? _pendingSeek;
     long _pendingSeekDeadline;
@@ -838,6 +849,15 @@ public sealed partial class PlayerService : IDisposable
     // ── 断点续播 ──
 
     TimeSpan _restorePosition;
+
+    /// <summary>仅恢复保存的随机和循环模式（队列尚未恢复或为空时也能立即生效）。</summary>
+    public void RestoreModes(bool shuffle, RepeatMode repeat)
+    {
+        if (Queue.Shuffle == shuffle && Queue.Repeat == repeat) return;
+        Queue.RestoreModes(shuffle, repeat);
+        _mpv?.TrySet("loop-file", repeat == RepeatMode.One ? "inf" : "no");
+        StateChanged?.Invoke();
+    }
 
     /// <summary>恢复保存的队列（启动时，mpv 还没创建）。</summary>
     public void Restore(IReadOnlyList<QueueEntry> items, int index, bool shuffle, RepeatMode repeat, QueueContext? context, TimeSpan position, int sourceAnchorIndex = -1)

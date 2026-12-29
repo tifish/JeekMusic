@@ -20,6 +20,11 @@ import kotlinx.coroutines.flow.first
 import javax.inject.Inject
 import javax.inject.Singleton
 
+data class RestoredModes(
+    val shuffle: Boolean,
+    val repeatMode: Int,
+)
+
 data class RestoredQueue(
     val tracks: List<TrackEntity>,
     val index: Int,
@@ -88,6 +93,25 @@ class QueuePersistence @Inject constructor(
         it[Keys.POSITION] = positionMs
         it[Keys.SHUFFLE] = shuffle
         it[Keys.REPEAT] = repeatMode
+    }
+
+    suspend fun savePosition(index: Int, positionMs: Long) = context.playbackStore.edit {
+        it[Keys.INDEX] = index
+        it[Keys.POSITION] = positionMs
+    }
+
+    suspend fun saveModes(shuffle: Boolean, repeatMode: Int) = context.playbackStore.edit {
+        it[Keys.SHUFFLE] = shuffle
+        it[Keys.REPEAT] = repeatMode
+    }
+
+    /** 只恢复随机和循环模式（队列为空或尚未加载完成时也能保持上次模式）。 */
+    suspend fun restoreModes(): RestoredModes {
+        val prefs = context.playbackStore.data.first()
+        return RestoredModes(
+            shuffle = prefs[Keys.SHUFFLE] ?: false,
+            repeatMode = prefs[Keys.REPEAT] ?: 0,
+        )
     }
 
     /** 恢复队列；找不到的歌曲（已被删除）跳过，当前索引随之调整。整个队列都失效时返回 null。 */

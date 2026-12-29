@@ -76,7 +76,7 @@ public partial class MainWindow : Window
 
         FilterButton.Click += (_, _) => ShowFilterMenu();
         SearchClearButton.Click += (_, _) => { _vm.SearchText = ""; SearchBox.Focus(); };
-        PlayAllButton.Click += (_, _) => PlayAll(shuffle: false);
+        PlayAllButton.Click += (_, _) => PlayAll(shuffle: null);
         ShuffleAllButton.Click += (_, _) => PlayAll(shuffle: true);
         LibraryAddFolder.Click += async (_, _) => await AddFolder();
         WelcomeAddFolder.Click += async (_, _) => await AddFolder();
@@ -132,8 +132,8 @@ public partial class MainWindow : Window
         _app.Player.Play(source is null ? null : new QueueContext(source, _vm.ContentTitle), playable.Select(t => t.Id).ToList(), index, shuffle);
     }
 
-    /// <summary>"播放全部"/"随机播放"（文件夹的更多菜单，同移动端 F-6）。</summary>
-    void PlayAll(bool shuffle, bool recursive = false)
+    /// <summary>"播放全部"/"随机播放"（文件夹的更多菜单，同移动端 F-6）。"播放全部"保持当前随机模式。</summary>
+    internal void PlayAll(bool? shuffle, bool recursive = false)
     {
         QueueSource? source = _vm.CurrentSource;
         List<Track> list;
@@ -144,7 +144,7 @@ public partial class MainWindow : Window
         }
         else list = _vm.Rows.Where(r => r.Track is not null).Select(r => r.Track!).ToList();
         if (list.Count == 0) return;
-        _app.Player.Play(source is null ? null : new QueueContext(source, _vm.ContentTitle), list.Select(t => t.Id).ToList(), shuffle ? null : 0, shuffle);
+        _app.Player.Play(source is null ? null : new QueueContext(source, _vm.ContentTitle), list.Select(t => t.Id).ToList(), null, shuffle);
     }
 
     IReadOnlyList<Track> SelectedTracks() =>

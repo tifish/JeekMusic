@@ -90,9 +90,14 @@ class AlbumViewModel @AssistedInject constructor(
     val currentTrackId: StateFlow<Long?> = player.state.map { it.nowPlaying?.trackId }.distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
-    fun play(index: Int, shuffle: Boolean = false) {
+    fun play(index: Int, shuffle: Boolean? = null) {
         val title = info.value?.name.orEmpty()
         tracks.value?.takeIf { it.isNotEmpty() }?.let { player.play(QueueSource.Album(albumKey), title, it, index, shuffle = shuffle) }
+    }
+
+    fun playAll(shuffle: Boolean? = null) {
+        val title = info.value?.name.orEmpty()
+        tracks.value?.takeIf { it.isNotEmpty() }?.let { player.play(QueueSource.Album(albumKey), title, it, startIndex = null, shuffle = shuffle) }
     }
 }
 
@@ -168,8 +173,8 @@ fun AlbumScreen(
                 if (list.isNotEmpty()) {
                     item(key = "actions", contentType = "actions") {
                         PlayShuffleBar(
-                            onPlayAll = { viewModel.play(0) },
-                            onShuffle = { viewModel.play(0, shuffle = true) },
+                            onPlayAll = { viewModel.playAll() },
+                            onShuffle = { viewModel.playAll(shuffle = true) },
                         )
                     }
                 }

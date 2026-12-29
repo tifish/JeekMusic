@@ -94,10 +94,14 @@ class PlaybackService : MediaLibraryService() {
 
     /** 用户已经设置过队列时，不再用恢复的队列覆盖。 */
     private var queueTouched = false
+    private var modeTouched = false
+    private var modeRestored = false
+    private var restoring = false
     private var saveQueueJob: Job? = null
     private var progressJob: Job? = null
     private var fetchJob: Job? = null
     private var playingFilesJob: Job? = null
+    private var modesRestoreJob: Job? = null
     private var restoreJob: Job? = null
     private var filterPlaySeq = 0L
 
@@ -163,7 +167,9 @@ class PlaybackService : MediaLibraryService() {
         })
         // 当前歌曲的封面换了（播放时获取、批量获取、手动选择都会）：通知栏、锁屏按地址缓存图片，换个带版本号的地址才会重新加载
         scope.launch { ArtworkVersions.versions.collect { refreshArtwork(player) } }
+        modesRestoreJob = scope.launch { restoreModes(player) }
         restoreJob = scope.launch {
+            modesRestoreJob?.join()
             uriResolver.warmUp()
             restoreQueue(player)
         }
@@ -220,16 +226,37 @@ class PlaybackService : MediaLibraryService() {
         super.onDestroy()
     }
 
+    private suspend fun restoreModes(player: Player) {
+        val modes = persistence.restoreModes()
+        if (!modeTouched) {
+            restoring = true
+            try {
+                queue.restoreShuffle(modes.shuffle)
+                player.repeatMode = modes.repeatMode
+            } finally {
+                restoring = false
+            }
+        }
+        modeRestored = true
+    }
+
     /** 恢复上次的队列，但不开始播放、也不准备，用户点播放时再准备（省电，docs/design.md §7.5）。 */
     private suspend fun restoreQueue(player: Player) {
         val restored = persistence.restore() ?: return
         if (queueTouched || player.mediaItemCount > 0) return
         val items = withContext(Dispatchers.Default) { restored.mediaItems() }
         if (queueTouched || player.mediaItemCount > 0) return
-        player.setMediaItems(items, restored.index, restored.positionMs)
-        queue.restoreShuffle(restored.shuffle)
-        player.repeatMode = restored.repeatMode
-        queue.restoreContext(restored.context)
+        restoring = true
+        try {
+            if (!modeTouched) {
+                queue.restoreShuffle(restored.shuffle)
+                player.repeatMode = restored.repeatMode
+            }
+            player.setMediaItems(items, restored.index, restored.positionMs)
+            queue.restoreContext(restored.context)
+        } finally {
+            restoring = false
+        }
         queueTouched = false
     }
 
@@ -324,9 +351,19 @@ class PlaybackService : MediaLibraryService() {
         SavedQueueItem(item.mediaMetadata.extras?.getString(MediaItemMapper.EXTRA_TRACK_KEY).orEmpty(), MediaItemMapper.isManual(item))
     }.filter { it.trackKey.isNotEmpty() }
 
+    private fun saveModes(player: Player) {
+        val shuffle = player.shuffleModeEnabled
+        val repeat = player.repeatMode
+        scope.launch { persistence.saveModes(shuffle, repeat) }
+    }
+
     private fun saveState(player: Player) {
         val index = player.currentMediaItemIndex
         val position = player.currentPosition
+        if (!modeRestored && !modeTouched) {
+            scope.launch { persistence.savePosition(index, position) }
+            return
+        }
         val shuffle = player.shuffleModeEnabled
         val repeat = player.repeatMode
         scope.launch { persistence.saveState(index, position, shuffle, repeat) }
@@ -343,12 +380,16 @@ class PlaybackService : MediaLibraryService() {
         if (items == null && player.mediaItemCount == 0) return
         val index = player.currentMediaItemIndex
         val position = player.currentPosition
+        val saveModes = modeRestored || modeTouched
         val shuffle = player.shuffleModeEnabled
         val repeat = player.repeatMode
         runCatching {
             runBlocking {
                 if (items != null) persistence.saveQueue(items)
-                if (player.mediaItemCount > 0) persistence.saveState(index, position, shuffle, repeat)
+                if (player.mediaItemCount > 0) {
+                    if (saveModes) persistence.saveState(index, position, shuffle, repeat)
+                    else persistence.savePosition(index, position)
+                }
             }
         }
     }
@@ -356,7 +397,7 @@ class PlaybackService : MediaLibraryService() {
     /** 队列变化（防抖 1 秒）、暂停、模式变化时保存；播放中每 10 秒保存一次进度。 */
     private inner class PersistenceListener(private val player: Player) : Player.Listener {
         override fun onTimelineChanged(timeline: Timeline, reason: Int) {
-            if (reason != Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) return
+            if (restoring || reason != Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) return
             queueTouched = true
             saveQueueJob?.cancel()
             saveQueueJob = scope.launch {
@@ -366,9 +407,21 @@ class PlaybackService : MediaLibraryService() {
             }
         }
 
-        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = saveState(player)
-        override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) = saveState(player)
-        override fun onRepeatModeChanged(repeatMode: Int) = saveState(player)
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (!restoring) saveState(player)
+        }
+
+        override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+            if (restoring) return
+            modeTouched = true
+            saveModes(player)
+        }
+
+        override fun onRepeatModeChanged(repeatMode: Int) {
+            if (restoring) return
+            modeTouched = true
+            saveModes(player)
+        }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             progressJob?.cancel()
@@ -379,7 +432,7 @@ class PlaybackService : MediaLibraryService() {
                         saveState(player)
                     }
                 }
-            } else {
+            } else if (!restoring) {
                 saveState(player)
             }
         }
@@ -524,8 +577,17 @@ class PlaybackService : MediaLibraryService() {
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = scope.future {
             uriResolver.warmUp()
             val restored = persistence.restore() ?: throw UnsupportedOperationException("nothing to resume")
-            queue.restoreShuffle(restored.shuffle)
-            queue.restoreContext(restored.context)
+            restoring = true
+            try {
+                if (!modeTouched) {
+                    queue.restoreShuffle(restored.shuffle)
+                    mediaSession.player.repeatMode = restored.repeatMode
+                }
+                queue.restoreContext(restored.context)
+            } finally {
+                restoring = false
+            }
+            modeRestored = true
             MediaSession.MediaItemsWithStartPosition(
                 restored.mediaItems(),
                 restored.index,
@@ -592,7 +654,10 @@ class PlaybackService : MediaLibraryService() {
     private fun withTracks(args: Bundle, block: (List<TrackEntity>) -> Unit) {
         val ids = args.getLongArray(PlaybackCommands.EXTRA_TRACK_IDS)?.toList().orEmpty()
         queueTouched = true
-        scope.launch { block(library.tracksByIds(ids)) }
+        scope.launch {
+            modesRestoreJob?.join()
+            block(library.tracksByIds(ids))
+        }
     }
 
     private companion object {

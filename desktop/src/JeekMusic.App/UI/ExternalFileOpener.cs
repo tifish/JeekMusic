@@ -45,7 +45,7 @@ internal sealed class ExternalFileOpener(AppServices app, MainViewModel navigati
             if (tracks.Count == 0) { _state = "failed"; return; }
 
             playbackRequested();
-            app.Player.Play(null, tracks.Select(t => t.Id).ToArray(), 0, shuffle: false);
+            app.Player.Play(null, tracks.Select(t => t.Id).ToArray(), 0, shuffle: null);
             // Keep an explicitly opened multi-file queue intact. Clicking a song in the
             // temporary list subsequently plays that list through the normal UI service.
             var directory = _directory = Path.GetDirectoryName(app.Library.PathOf(tracks[0]))!;

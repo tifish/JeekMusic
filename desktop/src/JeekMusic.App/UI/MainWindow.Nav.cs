@@ -76,7 +76,7 @@ public partial class MainWindow
                 break;
             case NavKind.Folder:
                 var source = new QueueSource.Folder(node.FolderId, node.Dir, true);
-                Add(L.T("播放全部（含子文件夹）"), () => PlaySource(source, node.Title, shuffle: false));
+                Add(L.T("播放全部（含子文件夹）"), () => PlaySource(source, node.Title, shuffle: null));
                 Add(L.T("随机播放（含子文件夹）"), () => PlaySource(source, node.Title, shuffle: true));
                 Add(L.T("全部添加到队列"), () => _app.Player.AddToQueue(ListBuilder.Tracks(_app.Library.Snapshot, source, _app.Settings.Current, _app.Playlists).Select(t => t.Id).ToList()));
                 if (node.Folder is { } folder) Add(L.T("选择文件夹封面"), async () => await ChooseFolderCover(folder));
@@ -104,7 +104,7 @@ public partial class MainWindow
                 AddPlaylistsExtras(menu);
                 break;
             case NavKind.Playlist:
-                Add(L.T("播放"), () => PlaySource(new QueueSource.Playlist(node.PlaylistId), node.Title, shuffle: false));
+                Add(L.T("播放"), () => PlaySource(new QueueSource.Playlist(node.PlaylistId), node.Title, shuffle: null));
                 Add(L.T("随机播放"), () => PlaySource(new QueueSource.Playlist(node.PlaylistId), node.Title, shuffle: true));
                 Add(L.T("重命名…"), async () =>
                 {
@@ -118,7 +118,7 @@ public partial class MainWindow
                 });
                 break;
             case NavKind.PinnedArtist:
-                Add(L.T("播放全部"), () => PlaySource(new QueueSource.Artist(node.ArtistKey), node.Title, shuffle: false));
+                Add(L.T("播放全部"), () => PlaySource(new QueueSource.Artist(node.ArtistKey), node.Title, shuffle: null));
                 if (node.Artist is { } artist) Add(L.T("选择艺术家封面"), async () => await ChooseArtistCover(artist));
                 Add(L.T("取消固定"), () => TogglePin(node.ArtistKey));
                 break;
@@ -139,11 +139,11 @@ public partial class MainWindow
     partial void AddPlaylistsExtras(ContextMenu menu);
     partial void AddPlaylistNodeExtras(ContextMenu menu, long playlistId);
 
-    void PlaySource(QueueSource source, string title, bool shuffle)
+    internal void PlaySource(QueueSource source, string title, bool? shuffle)
     {
         var list = ListBuilder.Tracks(_app.Library.Snapshot, source, _app.Settings.Current, _app.Playlists);
         if (list.Count == 0) return;
-        _app.Player.Play(new QueueContext(source, title), list.Select(t => t.Id).ToList(), shuffle ? null : 0, shuffle);
+        _app.Player.Play(new QueueContext(source, title), list.Select(t => t.Id).ToList(), null, shuffle);
     }
 
     void OpenFolder(NavNode node)

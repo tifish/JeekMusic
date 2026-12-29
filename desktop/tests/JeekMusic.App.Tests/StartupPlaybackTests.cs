@@ -76,4 +76,52 @@ public sealed class StartupPlaybackTests
             finally { File.Delete(path); }
         }, CancellationToken.None);
     }
+
+    [Fact]
+    public async Task ShuffleAndRepeatPersistImmediatelyAndRestoreWithEmptyOrMissingQueue()
+    {
+        using var session = HeadlessUnitTestSession.StartNew(typeof(ShortcutTestApplication));
+        await session.Dispatch(() =>
+        {
+            var path = Path.GetTempFileName();
+            var dbPath = Path.Combine(Path.GetTempPath(), "jeek-mode-persist-" + Guid.NewGuid() + ".db");
+            try
+            {
+                var source = new Source(path);
+                using var db = new LibraryDb(dbPath);
+                using (var firstPlayer = new PlayerService(source, options => new OutputModeSwitchTests.FakeEngine(options), new Endpoint()))
+                using (var firstPersistence = new QueuePersistence(db, firstPlayer))
+                {
+                    firstPlayer.SetShuffle(true);
+                    firstPlayer.SetRepeat(RepeatMode.All);
+                    Assert.Equal("1", db.GetValue("queue_shuffle"));
+                    Assert.Equal("All", db.GetValue("queue_repeat"));
+                }
+
+                using (var emptyQueuePlayer = new PlayerService(source, options => new OutputModeSwitchTests.FakeEngine(options), new Endpoint()))
+                using (var emptyQueuePersistence = new QueuePersistence(db, emptyQueuePlayer))
+                {
+                    Assert.True(emptyQueuePlayer.Queue.Shuffle);
+                    Assert.Equal(RepeatMode.All, emptyQueuePlayer.Queue.Repeat);
+                    emptyQueuePersistence.Restore(LibrarySnapshot.Empty);
+                    Assert.True(emptyQueuePlayer.Queue.Shuffle);
+                    Assert.Equal(RepeatMode.All, emptyQueuePlayer.Queue.Repeat);
+                }
+
+                db.SetQueueItems([new QueueItemRow("missing-track-key", false)]);
+                using (var missingTrackPlayer = new PlayerService(source, options => new OutputModeSwitchTests.FakeEngine(options), new Endpoint()))
+                using (var missingTrackPersistence = new QueuePersistence(db, missingTrackPlayer))
+                {
+                    missingTrackPersistence.Restore(LibrarySnapshot.Empty);
+                    Assert.True(missingTrackPlayer.Queue.Shuffle);
+                    Assert.Equal(RepeatMode.All, missingTrackPlayer.Queue.Repeat);
+                }
+            }
+            finally
+            {
+                File.Delete(path);
+                if (File.Exists(dbPath)) File.Delete(dbPath);
+            }
+        }, CancellationToken.None);
+    }
 }

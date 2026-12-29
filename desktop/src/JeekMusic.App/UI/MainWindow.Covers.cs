@@ -34,8 +34,8 @@ public partial class MainWindow
             Closed += (_, _) =>
             {
                 _vm.SnapshotApplied -= RefreshSnapshotCovers;
+                foreach (var image in _coverRequests.Keys.Concat(_coverBindings.Keys).Distinct().ToList()) CancelCoverImage(image);
                 Detach();
-                foreach (var image in _coverRequests.Keys.ToList()) CancelCoverImage(image);
             };
         }
         _covers = covers;
@@ -109,11 +109,19 @@ public partial class MainWindow
         }
     }
 
+    void SetCoverImageSource(Image image, Avalonia.Media.Imaging.Bitmap? bitmap)
+    {
+        var previous = image.Source as Avalonia.Media.Imaging.Bitmap;
+        if (ReferenceEquals(previous, bitmap)) return;
+        _covers?.SwapActiveBitmap(previous, bitmap);
+        image.Source = bitmap;
+    }
+
     void CancelCoverImage(Image image)
     {
         CancelCoverRequest(image);
         _coverBindings.Remove(image);
-        image.Source = null;
+        SetCoverImageSource(image, null);
     }
 
     bool TryResolveCoverBinding(Image image, out CoverBinding binding)
@@ -168,15 +176,14 @@ public partial class MainWindow
 
         if (!force && TryGetCachedCover(covers, binding, out var cachedBitmap))
         {
-            if (!ReferenceEquals(image.Source, cachedBitmap))
-                image.Source = cachedBitmap;
+            SetCoverImageSource(image, cachedBitmap);
             return;
         }
 
         // 切换到不同对象且未命中内存缓存时清空旧图，避免短暂显示上一个对象的封面；
         // 刷新同一逻辑对象时保留当前封面直到新位图就绪，避免反复闪烁回占位图。
         if (!sameTarget)
-            image.Source = null;
+            SetCoverImageSource(image, null);
 
         var slots = binding.Song is null ? _avatarSlots : _rowCoverSlots;
         var request = new CancellationTokenSource();
@@ -196,10 +203,9 @@ public partial class MainWindow
                 if (!ct.IsCancellationRequested &&
                     TryResolveCoverBinding(image, out var current) &&
                     string.Equals(current.Key, binding.Key, StringComparison.Ordinal) &&
-                    ReferenceEquals(current.SourceRef, binding.SourceRef) &&
-                    !ReferenceEquals(image.Source, bitmap))
+                    ReferenceEquals(current.SourceRef, binding.SourceRef))
                 {
-                    image.Source = bitmap;
+                    SetCoverImageSource(image, bitmap);
                 }
             }
             finally { slots.Release(); }

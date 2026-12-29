@@ -29,9 +29,54 @@ public sealed partial class OnlineFeature : IFeature
     readonly CancellationTokenSource _lifetime = new();
     readonly Lock _ioGate = new();
     volatile bool _stopped;
+    internal const int MaxPendingCovers = 256;
+    internal const int MaxPendingLyrics = 128;
+    internal const int MaxStagedSidecar = 128;
     readonly HashSet<string> _pendingCovers = new();
+    readonly Queue<string> _pendingCoversOrder = new();
     readonly Dictionary<string, (Track track, string text, bool fromSidecar)> _pendingLyrics = new();
+    readonly Queue<string> _pendingLyricsOrder = new();
     readonly Dictionary<string, string> _stagedSidecar = new();
+    readonly Queue<string> _stagedSidecarOrder = new();
+
+    internal void AddPendingCover(string key)
+    {
+        lock (_pendingCovers)
+        {
+            if (!_pendingCovers.Add(key)) return;
+            _pendingCoversOrder.Enqueue(key);
+            while (_pendingCovers.Count > MaxPendingCovers && _pendingCoversOrder.TryDequeue(out var oldest))
+                _pendingCovers.Remove(oldest);
+        }
+    }
+
+    internal void SetPendingLyrics(string key, (Track track, string text, bool fromSidecar) value)
+    {
+        lock (_pendingLyrics)
+        {
+            var isNew = !_pendingLyrics.ContainsKey(key);
+            _pendingLyrics[key] = value;
+            if (isNew) _pendingLyricsOrder.Enqueue(key);
+            while (_pendingLyrics.Count > MaxPendingLyrics && _pendingLyricsOrder.TryDequeue(out var oldest))
+                _pendingLyrics.Remove(oldest);
+        }
+    }
+
+    internal void SetStagedSidecar(string key, string text)
+    {
+        lock (_stagedSidecar)
+        {
+            var isNew = !_stagedSidecar.ContainsKey(key);
+            _stagedSidecar[key] = text;
+            if (isNew) _stagedSidecarOrder.Enqueue(key);
+            while (_stagedSidecar.Count > MaxStagedSidecar && _stagedSidecarOrder.TryDequeue(out var oldest))
+                _stagedSidecar.Remove(oldest);
+        }
+    }
+
+    internal int PendingCoversCount { get { lock (_pendingCovers) return _pendingCovers.Count; } }
+    internal int PendingLyricsCount { get { lock (_pendingLyrics) return _pendingLyrics.Count; } }
+    internal int StagedSidecarCount { get { lock (_stagedSidecar) return _stagedSidecar.Count; } }
     readonly SemaphoreSlim _writes = new(1, 1);
     readonly SemaphoreSlim _fetches = new(1, 1);
     internal ResourceBatch Batches { get; private set; } = null!;
@@ -57,7 +102,7 @@ public sealed partial class OnlineFeature : IFeature
         Current = this; _shell = shell;
         InitializeServices(app);
         Covers.IsInUse = InUse;
-        Covers.DeferEmbed = t => { lock (_pendingCovers) _pendingCovers.Add(t.TrackKey); };
+        Covers.DeferEmbed = t => AddPendingCover(t.TrackKey);
         app.Player.TrackChanged += t => { _ = LoadTrack(t); _ = FlushPending(); };
         app.Player.StateChanged += () => { if (app.Player.IsIdle) _ = FlushPending(); };
         Covers.Changed += key => { if (app.Player.CurrentTrack is { } t && CoverService.CacheKey(t) == key) _ = LoadCover(t); };
@@ -72,16 +117,34 @@ public sealed partial class OnlineFeature : IFeature
         _ = LoadAlbumCover();
     }
 
+    void SetAlbumCover(Avalonia.Media.Imaging.Bitmap? bitmap)
+    {
+        var vm = _shell.Main.ViewModel;
+        var previous = vm.AlbumCover;
+        if (ReferenceEquals(previous, bitmap)) return;
+        Covers.SwapActiveBitmap(previous, bitmap);
+        vm.AlbumCover = bitmap;
+    }
+
+    void SetPlayerCover(Avalonia.Media.Imaging.Bitmap? bitmap)
+    {
+        var player = _shell.Main.ViewModel.Player;
+        var previous = player.Cover;
+        if (ReferenceEquals(previous, bitmap)) return;
+        Covers.SwapActiveBitmap(previous, bitmap);
+        player.Cover = bitmap;
+    }
+
     async Task LoadAlbumCover()
     {
         var vm = _shell.Main.ViewModel;
-        vm.AlbumCover = null;
+        SetAlbumCover(null);
         if (vm.Current is not JeekMusic.UI.ViewModels.NavTarget.Album album ||
             _app.Library.Snapshot.Albums.GetValueOrDefault(album.AlbumKey)?.FirstOrDefault() is not { } track) return;
         try
         {
             var bitmap = await Covers.BitmapAsync(track, true, _lifetime.Token);
-            if (!_stopped && vm.Current == album) vm.AlbumCover = bitmap;
+            if (!_stopped && vm.Current == album) SetAlbumCover(bitmap);
         }
         catch (OperationCanceledException) { }
         catch (Exception e) { Log.Warn("cover", "加载专辑封面失败", e); }
@@ -96,7 +159,7 @@ public sealed partial class OnlineFeature : IFeature
         {
             var bitmap = await Covers.BitmapAsync(t, large: true);
             if (_stopped || _app.Player.CurrentTrack?.TrackKey != t.TrackKey) return;
-            _shell.Main.ViewModel.Player.Cover = bitmap;
+            SetPlayerCover(bitmap);
             _shell.RefreshMediaCover();
         }
         catch (Exception e) { Log.Warn("cover", "加载封面失败", e); }
@@ -108,7 +171,7 @@ public sealed partial class OnlineFeature : IFeature
         _trackRequest?.Cancel(); _trackRequest?.Dispose();
         _trackRequest = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         var ct = _trackRequest.Token;
-        _shell.Main.ViewModel.Player.Cover = null;
+        SetPlayerCover(null);
         if (t is null) return;
         await LoadCover(t);
         var s = _app.Settings.Current;
@@ -163,7 +226,7 @@ public sealed partial class OnlineFeature : IFeature
                     {
                         if (_app.Library.PathOf(t) is { } path && File.Exists(path) && TagWriter.CanWrite(path))
                         {
-                            lock (_stagedSidecar) _stagedSidecar[t.TrackKey] = existing.RawText;
+                            SetStagedSidecar(t.TrackKey, existing.RawText);
                             return true;
                         }
                     }
@@ -208,7 +271,7 @@ public sealed partial class OnlineFeature : IFeature
                     _lifetime.Token.ThrowIfCancellationRequested();
                     if (InUse(t))
                     {
-                        lock (_pendingLyrics) _pendingLyrics[t.TrackKey] = (t, text, true);
+                        SetPendingLyrics(t.TrackKey, (t, text, true));
                         deferred = true;
                         return;
                     }
@@ -325,7 +388,7 @@ public sealed partial class OnlineFeature : IFeature
         }
         if (mode == LyricsSaveLocation.Embed && !t.IsCue && _app.Library.PathOf(t) is { } path)
         {
-            if (InUse(t)) { lock (_pendingLyrics) _pendingLyrics[t.TrackKey] = (t, text, false); }
+            if (InUse(t)) { SetPendingLyrics(t.TrackKey, (t, text, false)); }
             else
             {
                 _app.Library.Watcher.Ignore(path);
@@ -375,6 +438,7 @@ public sealed partial class OnlineFeature : IFeature
             {
                 covers = _pendingCovers.Select(_app.Library.ByKey).OfType<Track>().Where(t => !InUse(t)).ToList();
                 foreach (var t in covers) _pendingCovers.Remove(t.TrackKey);
+                if (_pendingCovers.Count == 0) _pendingCoversOrder.Clear();
             }
             if (covers.Count > 0)
             {
@@ -397,6 +461,7 @@ public sealed partial class OnlineFeature : IFeature
             {
                 lyrics = _pendingLyrics.Values.Where(x => !InUse(x.track)).ToList();
                 foreach (var x in lyrics) _pendingLyrics.Remove(x.track.TrackKey);
+                if (_pendingLyrics.Count == 0) _pendingLyricsOrder.Clear();
             }
             foreach (var x in lyrics)
             {
@@ -534,8 +599,8 @@ public sealed partial class OnlineFeature : IFeature
                                 _lifetime.Token.ThrowIfCancellationRequested();
                                 _app.Db.ClearLyricsCache();
                                 _app.Lyrics.ClearMemoryCache();
-                                lock (_pendingLyrics) _pendingLyrics.Clear();
-                                lock (_stagedSidecar) _stagedSidecar.Clear();
+                                lock (_pendingLyrics) { _pendingLyrics.Clear(); _pendingLyricsOrder.Clear(); }
+                                lock (_stagedSidecar) { _stagedSidecar.Clear(); _stagedSidecarOrder.Clear(); }
                             } }
                             finally { _writes.Release(); }
                         }

@@ -38,6 +38,8 @@ public sealed partial class LibraryDb
         }
     }
 
+    internal const int FeaturesBatchSize = 500;
+
     internal List<FeaturesRow> FeaturesForTracks(IReadOnlyCollection<string> trackKeys)
     {
         lock (Gate)
@@ -56,14 +58,35 @@ public sealed partial class LibraryDb
                 }
                 return list;
             }
-            var filter = trackKeys as HashSet<string> ?? new HashSet<string>(trackKeys, StringComparer.Ordinal);
-            using var all = Command("SELECT track_key, signature, analyzer_version, data, failed FROM track_features");
-            using var allReader = all.ExecuteReader();
-            while (allReader.Read())
+            var unique = trackKeys as ISet<string> ?? new HashSet<string>(trackKeys, StringComparer.Ordinal);
+            var batch = new string[Math.Min(FeaturesBatchSize, unique.Count)];
+            var count = 0;
+            void RunBatch(int length)
             {
-                var key = allReader.GetString(0);
-                if (filter.Contains(key)) list.Add(new FeaturesRow(key, allReader.GetString(1), allReader.GetInt32(2), allReader.Str(3), allReader.Bool(4)));
+                var sql = new System.Text.StringBuilder("SELECT track_key, signature, analyzer_version, data, failed FROM track_features WHERE track_key IN (");
+                for (var i = 0; i < length; i++)
+                {
+                    if (i > 0) sql.Append(',');
+                    sql.Append("$k").Append(i);
+                }
+                sql.Append(')');
+                using var cmd = Command(sql.ToString());
+                for (var i = 0; i < length; i++)
+                    cmd.Parameters.AddWithValue("$k" + i, batch[i]);
+                using var reader = cmd.ExecuteReader();
+                while (reader.Read())
+                    list.Add(new FeaturesRow(reader.GetString(0), reader.GetString(1), reader.GetInt32(2), reader.Str(3), reader.Bool(4)));
             }
+            foreach (var key in unique)
+            {
+                batch[count++] = key;
+                if (count == batch.Length)
+                {
+                    RunBatch(count);
+                    count = 0;
+                }
+            }
+            if (count > 0) RunBatch(count);
             return list;
         }
     }

@@ -388,7 +388,25 @@ public partial class MainWindow : Window
 
     // ── 可见性：窗口不可见时停止刷新进度（设计 §13）──
 
-    void UpdateVisibility() => _vm.Player.ProgressVisible = IsVisible && WindowState != WindowState.Minimized || MiniPlayerVisible;
+    bool _wasMainWindowVisible;
+
+    void UpdateVisibility()
+    {
+        var mainVisible = IsVisible && WindowState != WindowState.Minimized;
+        _vm.Player.ProgressVisible = mainVisible || MiniPlayerVisible;
+        if (!mainVisible)
+        {
+            LibraryBackdrop.ReleaseBitmap();
+            PlayerBackdrop.ReleaseBitmap();
+            if (_wasMainWindowVisible) _app.Memory.OnWindowHidden();
+        }
+        else if (!_wasMainWindowVisible)
+        {
+            LibraryBackdrop.InvalidateVisual();
+            PlayerBackdrop.InvalidateVisual();
+        }
+        _wasMainWindowVisible = mainVisible;
+    }
 
     public bool MiniPlayerVisible { get; set; }
 

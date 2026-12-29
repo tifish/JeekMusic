@@ -6,8 +6,8 @@ namespace JeekMusic.Sync;
 /// <summary>Bounded process-local snapshots. Only usable with a healthy watcher and matching epoch/revision.</summary>
 internal sealed class LanManifestCache
 {
-    internal const long LifetimeMs=900_000;
-    const long MaximumBytes=64L*1024*1024;
+    internal const long LifetimeMs=300_000;
+    internal const long MaximumBytes=24L*1024*1024;
     const int MaximumEntries=16;
     sealed record Snapshot(long Folder,string Root,string Path,string[] Selection,string Revision,long Created,long Bytes,long Version,IReadOnlyList<LanFiles.Entry> Files,IReadOnlyDictionary<string,LanFiles.Entry> Paths);
     sealed record Observation(long Version,LanFiles.Entry File);

@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+
 namespace JeekMusic.Library;
 
 /// <summary>
@@ -6,23 +8,30 @@ namespace JeekMusic.Library;
 /// </summary>
 public sealed class Track
 {
+    string _dir = "";
+    string? _album;
+    string? _albumArtist;
+    string _artistDisplay = "";
+    string? _genre;
+    string? _codec;
+
     public long Id { get; init; }
     /// <summary>稳定键：卷 ID + "|" + 卷内路径（小写）；CUE 虚拟歌曲再加 "#NN"（设计 §4）。</summary>
     public required string TrackKey { get; init; }
     public long FolderId { get; init; }
     /// <summary>相对于音乐文件夹的目录，"\" 分隔、"\" 结尾；根目录为空串。</summary>
-    public required string Dir { get; init; }
+    public required string Dir { get => _dir; init => _dir = value; }
     public required string FileName { get; init; }
 
     public string? TitleTag { get; init; }
     public required string Title { get; init; }
-    public string? Album { get; init; }
-    public string? AlbumArtist { get; init; }
+    public string? Album { get => _album; init => _album = value; }
+    public string? AlbumArtist { get => _albumArtist; init => _albumArtist = value; }
     public string? AlbumKey { get; init; }
     /// <summary>原始艺术家标签，多值以 \u0000 连接；null 表示没有标签。</summary>
     public string? ArtistRaw { get; init; }
     /// <summary>展示用的艺术家；空串时界面显示"未知艺术家"。</summary>
-    public required string ArtistDisplay { get; init; }
+    public required string ArtistDisplay { get => _artistDisplay; init => _artistDisplay = value; }
     public bool ArtistInferred { get; init; }
     /// <summary>拆分后的艺术家（需求 A-2）。</summary>
     public IReadOnlyList<string> Artists { get; init; } = [];
@@ -30,9 +39,9 @@ public sealed class Track
     public int? TrackNo { get; init; }
     public int? DiscNo { get; init; }
     public int? Year { get; init; }
-    public string? Genre { get; init; }
+    public string? Genre { get => _genre; init => _genre = value; }
     public long DurationMs { get; init; }
-    public string? Codec { get; init; }
+    public string? Codec { get => _codec; init => _codec = value; }
     public int? Bitrate { get; init; }
     public int? SampleRate { get; init; }
     public int? BitsPerSample { get; init; }
@@ -57,6 +66,23 @@ public sealed class Track
 
     /// <summary>实际的音频文件名（CUE 虚拟歌曲是整轨文件）；完整路径要加上音乐文件夹的当前根目录。</summary>
     public string RelativePath => Dir + FileName;
+
+    internal void InternStrings(Dictionary<string, string> pool)
+    {
+        static string Intern(Dictionary<string, string> p, string value)
+        {
+            ref var slot = ref CollectionsMarshal.GetValueRefOrAddDefault(p, value, out var exists);
+            if (exists) return slot!;
+            slot = value;
+            return value;
+        }
+        _dir = Intern(pool, _dir);
+        if (_album is not null) _album = Intern(pool, _album);
+        if (_albumArtist is not null) _albumArtist = Intern(pool, _albumArtist);
+        _artistDisplay = Intern(pool, _artistDisplay);
+        if (_genre is not null) _genre = Intern(pool, _genre);
+        if (_codec is not null) _codec = Intern(pool, _codec);
+    }
 
     string? _formatLabel;
     public string FormatLabel

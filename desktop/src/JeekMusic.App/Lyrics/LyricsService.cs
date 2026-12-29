@@ -17,11 +17,27 @@ public sealed record ExistingLyrics(FoundLyrics Found, LyricsOrigin Origin, stri
 /// 歌词（需求 LY-1 ~ LY-7、CUE-7；规则同移动端设计 §8.1）。读取时的优先级：隐藏目录 > 应用内缓存 > 同名 .lrc > 内嵌歌词
 /// （App 保存的在前，手动换的歌词才一定能显示）。CUE 整轨的歌先找 "&lt;音轨号&gt;. &lt;歌名&gt;.lrc"，再找 "&lt;歌名&gt;.lrc"。
 /// </summary>
-public sealed class LyricsService(LibraryService library)
+public sealed class LyricsService
 {
-    readonly Dictionary<string, FoundLyrics?> _cache = new();
-    readonly HashSet<string> _embedded = new();
+    internal const int MemoryCacheLimit = 96;
+    readonly LibraryService _library;
+    readonly LruCache<string, FoundLyrics?> _cache = new(MemoryCacheLimit, StringComparer.Ordinal);
+    readonly HashSet<string> _embedded = new(StringComparer.Ordinal);
     readonly Lock _lock = new();
+
+    public LyricsService(LibraryService library)
+    {
+        _library = library;
+        _library.SnapshotChanged += ClearEmbedded;
+    }
+
+    internal int CacheCount => _cache.Count;
+    internal int EmbeddedCount { get { lock (_lock) return _embedded.Count; } }
+
+    void ClearEmbedded()
+    {
+        lock (_lock) _embedded.Clear();
+    }
 
     /// <summary>某首歌的歌词换了（下载、手动搜索保存、改偏移）。</summary>
     public event Action<Track>? Changed;
@@ -52,10 +68,9 @@ public sealed class LyricsService(LibraryService library)
     /// <summary>读歌词（读文件，在后台线程上调用）。没有歌词时返回 null。结果按歌曲缓存，直到 <see cref="Invalidate"/>。</summary>
     public FoundLyrics? Load(Track t)
     {
-        lock (_lock)
-            if (_cache.TryGetValue(t.TrackKey, out var cached)) return cached;
+        if (_cache.TryGet(t.TrackKey, out var cached)) return cached;
         var found = InspectCore(t)?.Found;
-        lock (_lock) _cache[t.TrackKey] = found;
+        _cache.Set(t.TrackKey, found);
         return found;
     }
 
@@ -63,13 +78,9 @@ public sealed class LyricsService(LibraryService library)
     internal ExistingLyrics? InspectFresh(Track t)
     {
         var result = InspectCore(t);
-        bool changed;
-        lock (_lock)
-        {
-            changed = _cache.TryGetValue(t.TrackKey, out var previous) &&
-                ((previous is null) != (result is null) || previous?.Path != result?.Found.Path || previous?.Source != result?.Found.Source);
-            _cache[t.TrackKey] = result?.Found;
-        }
+        var changed = _cache.TryGet(t.TrackKey, out var previous) &&
+            ((previous is null) != (result is null) || previous?.Path != result?.Found.Path || previous?.Source != result?.Found.Source);
+        _cache.Set(t.TrackKey, result?.Found);
         return result is { } r ? new ExistingLyrics(r.Found, r.Origin, r.RawText, changed) : null;
     }
 
@@ -84,8 +95,8 @@ public sealed class LyricsService(LibraryService library)
 
     (FoundLyrics Found, LyricsOrigin Origin, string RawText)? InspectCore(Track t)
     {
-        var folder = library.Snapshot.Folder(t.FolderId);
-        var offset = library.Db.GetLyricsOffset(t.TrackKey)?.OffsetMs ?? 0;
+        var folder = _library.Snapshot.Folder(t.FolderId);
+        var offset = _library.Db.GetLyricsOffset(t.TrackKey)?.OffsetMs ?? 0;
         FoundLyrics? Make(string text, string source, string? path)
         {
             var parsed = LrcParser.Parse(text);
@@ -102,9 +113,9 @@ public sealed class LyricsService(LibraryService library)
                     if (Make(text, L.T("隐藏目录"), hidden) is { } h) return (h, LyricsOrigin.HiddenFolder, text);
                 }
             }
-            if (library.Db.CachedLyrics(t.TrackKey) is { content: { } cachedText } && Make(cachedText, L.T("应用内缓存"), null) is { } c)
+            if (_library.Db.CachedLyrics(t.TrackKey) is { content: { } cachedText } && Make(cachedText, L.T("应用内缓存"), null) is { } c)
                 return (c, LyricsOrigin.AppCache, cachedText);
-            if (library.PathOf(t) is { } audioPath)
+            if (_library.PathOf(t) is { } audioPath)
             {
                 foreach (var name in SidecarNames(t))
                 {
@@ -116,7 +127,7 @@ public sealed class LyricsService(LibraryService library)
                     }
                 }
                 bool hasEmbedded;
-                lock (_lock) hasEmbedded = t.HasEmbeddedLyrics || library.ByKey(t.TrackKey)?.HasEmbeddedLyrics == true || _embedded.Contains(t.TrackKey);
+                lock (_lock) hasEmbedded = t.HasEmbeddedLyrics || _library.ByKey(t.TrackKey)?.HasEmbeddedLyrics == true || _embedded.Contains(t.TrackKey);
                 if (!t.IsCue && hasEmbedded && TagReader.ReadLyrics(audioPath) is { } embedded && Make(embedded, L.T("内嵌歌词"), null) is { } e)
                     return (e, LyricsOrigin.Embedded, embedded);
             }
@@ -130,20 +141,20 @@ public sealed class LyricsService(LibraryService library)
 
     public void Invalidate(Track t)
     {
-        lock (_lock) _cache.Remove(t.TrackKey);
+        _cache.Remove(t.TrackKey);
         if (Dispatcher.UIThread.CheckAccess()) Changed?.Invoke(t);
         else Dispatcher.UIThread.Post(() => Changed?.Invoke(t));
     }
 
     public void ClearMemoryCache()
     {
-        lock (_lock) _cache.Clear();
+        _cache.Clear();
     }
 
     /// <summary>调整这首歌的歌词偏移（±0.5 秒步进，需求 LY-6），参与同步（需求 SY-2）。</summary>
     public void SetOffset(Track t, int offsetMs)
     {
-        library.Db.SetLyricsOffset(t.TrackKey, offsetMs);
+        _library.Db.SetLyricsOffset(t.TrackKey, offsetMs);
         Invalidate(t);
         OffsetChanged?.Invoke();
     }

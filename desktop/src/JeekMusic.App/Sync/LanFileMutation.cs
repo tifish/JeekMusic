@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -130,12 +131,14 @@ internal sealed class LanFileMutation : IDisposable
             stage=candidate; candidate=null;
         }
         catch { candidate?.Dispose(); if(candidate is null && stage is null) h.Dispose();throw; }
-        var before=FileMetadata.Stamp(input.SafeFileHandle);var buffer=new byte[1024*1024];long copied=stage.Length,checkpointAt=copied;var checkpointTime=System.Diagnostics.Stopwatch.GetTimestamp();int read;
-        while((read=await input.ReadAsync(buffer,ct))>0) { copied=checked(copied+read);if(copied>size) throw new IOException("Upload size changed");Interlocked.Add(ref FileMetadata.TransferBytes,read);await stage.WriteAsync(buffer.AsMemory(0,read),ct);
-            if(copied-checkpointAt>=8L*1024*1024 || System.Diagnostics.Stopwatch.GetElapsedTime(checkpointTime).TotalSeconds>=2) {
-                await stage.FlushAsync(ct);stage.Flush(true);checkpoint?.Invoke(Identity(stage),FileMetadata.Stamp(stage.SafeFileHandle));checkpointAt=copied;checkpointTime=System.Diagnostics.Stopwatch.GetTimestamp();
+        var before=FileMetadata.Stamp(input.SafeFileHandle);var buffer=ArrayPool<byte>.Shared.Rent(1024*1024);long copied=stage.Length,checkpointAt=copied;var checkpointTime=System.Diagnostics.Stopwatch.GetTimestamp();int read;
+        try {
+            while((read=await input.ReadAsync(buffer.AsMemory(0,1024*1024),ct))>0) { copied=checked(copied+read);if(copied>size) throw new IOException("Upload size changed");Interlocked.Add(ref FileMetadata.TransferBytes,read);await stage.WriteAsync(buffer.AsMemory(0,read),ct);
+                if(copied-checkpointAt>=8L*1024*1024 || System.Diagnostics.Stopwatch.GetElapsedTime(checkpointTime).TotalSeconds>=2) {
+                    await stage.FlushAsync(ct);stage.Flush(true);checkpoint?.Invoke(Identity(stage),FileMetadata.Stamp(stage.SafeFileHandle));checkpointAt=copied;checkpointTime=System.Diagnostics.Stopwatch.GetTimestamp();
+                }
             }
-        }
+        } finally { ArrayPool<byte>.Shared.Return(buffer); }
         if(copied!=size || FileMetadata.Stamp(input.SafeFileHandle)!=before) throw new IOException("Upload metadata changed");
         await stage.FlushAsync(ct);stage.Flush(true);SetModified(long.Parse(expected.Split(':')[2]));checkpoint?.Invoke(Identity(stage),FileMetadata.Stamp(stage.SafeFileHandle));
     }

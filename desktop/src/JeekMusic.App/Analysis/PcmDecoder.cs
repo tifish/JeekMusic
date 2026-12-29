@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Globalization;
 using System.Buffers.Binary;
 using System.IO.Pipes;
@@ -12,86 +13,186 @@ public static class PcmDecoder
 {
     public static async Task<float[]> Decode(string path, Track t, CancellationToken ct, int targetRate = Clap2Model.SampleRate)
     {
-        var result = new List<float>();
-        foreach (var (start, end) in PcmMath.Windows(t.StartMs ?? 0, t.DurationMs))
+        var windows = PcmMath.Windows(t.StartMs ?? 0, t.DurationMs);
+        if (windows.Count == 0) return [];
+        using var session = CreateSession();
+        var pooled = ArrayPool<float>.Shared.Rent(Math.Max(1, windows.Count * targetRate * 10));
+        var total = 0;
+        try
         {
-            if (end <= start) continue;
-            var pcm = await Window(path, start, end, ct, targetRate);
-            result.AddRange(pcm);
+            foreach (var (start, end) in windows)
+            {
+                if (end <= start) continue;
+                var pcm = await session.WindowAsync(path, start, end, ct, targetRate).ConfigureAwait(false);
+                if (pcm.Length == 0) continue;
+                if (total + pcm.Length > pooled.Length)
+                {
+                    var grown = ArrayPool<float>.Shared.Rent(Math.Max(pooled.Length * 2, total + pcm.Length));
+                    pooled.AsSpan(0, total).CopyTo(grown);
+                    ArrayPool<float>.Shared.Return(pooled);
+                    pooled = grown;
+                }
+                pcm.CopyTo(pooled, total);
+                total += pcm.Length;
+            }
+            if (total == 0) return [];
+            var result = new float[total];
+            pooled.AsSpan(0, total).CopyTo(result);
+            return result;
         }
-        return result.ToArray();
+        finally
+        {
+            ArrayPool<float>.Shared.Return(pooled);
+        }
     }
+
+    internal static Session CreateSession() => new();
 
     internal static Task<float[]> Window(string path, long startMs, long endMs, CancellationToken ct)
         => Window(path, startMs, endMs, ct, Clap2Model.SampleRate);
 
     internal static async Task<float[]> Window(string path, long startMs, long endMs, CancellationToken ct, int targetRate)
     {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(45));
-        var token = timeout.Token;
-        var name = "JeekMusic-pcm-" + Guid.NewGuid().ToString("N");
-        using var pipe = new NamedPipeServerStream(name, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-        var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var mpv = new Mpv(Mpv.BaseOptions().Concat(new[]
-        {
-            ("ao", "pcm"), ("ao-pcm-file", @"\\.\pipe\" + name), ("ao-pcm-waveheader", "yes"),
-            ("audio-format", "float"), ("audio-channels", "auto"),
-            ("gapless-audio", "no"), ("pause", "no"),
-        }));
-        mpv.FileEnded += (_, reason, error) =>
-        {
-            if (reason == Mpv.EndReason.Error) ended.TrySetException(new IOException(error ?? L.T("解码失败")));
-            else ended.TrySetResult();
-        };
-        var connected = pipe.WaitForConnectionAsync(token);
-        try
-        {
-            mpv.Run("loadfile", path, "replace", "-1", "start=" + (startMs / 1000.0).ToString(CultureInfo.InvariantCulture) + ",end=" + (endMs / 1000.0).ToString(CultureInfo.InvariantCulture));
-            if (await Task.WhenAny(connected, ended.Task) == ended.Task)
-            {
-                await ended.Task;
-                if (!pipe.IsConnected) return [];
-            }
-            await connected;
-            var (rate, channels) = await ReadWaveHeader(pipe, token);
-            var frameBytes = channels * sizeof(float);
-            var buffer = new byte[16384 + frameBytes];
-            var samples = new List<float>();
+        using var session = CreateSession();
+        return await session.WindowAsync(path, startMs, endMs, ct, targetRate).ConfigureAwait(false);
+    }
 
+    /// <summary>复用单个 libmpv 实例与 ArrayPool 缓冲顺序解码同一首或多段窗口。</summary>
+    internal sealed class Session : IDisposable
+    {
+        Mpv? _mpv;
+        volatile TaskCompletionSource? _currentEnded;
+        float[]? _sampleBuffer;
+        byte[]? _readBuffer;
+        internal int MpvCreationCount { get; private set; }
 
-            int carried = 0;
-            long totalBytes = 0;
-            int read;
-            var max = (endMs - startMs + 2000) * rate / 1000 * frameBytes;
-            while ((read = await pipe.ReadAsync(buffer.AsMemory(carried, 16384), token)) > 0)
+        Mpv EnsureMpv()
+        {
+            if (_mpv is not null) return _mpv;
+            var mpv = new Mpv(Mpv.BaseOptions().Concat(new[]
             {
-                totalBytes += read;
-                if (totalBytes > max) throw new InvalidDataException("PCM 超出取样窗口");
-                var bytes = read + carried;
-                var complete = bytes / frameBytes * frameBytes;
-                for (int offset = 0; offset < complete; offset += frameBytes)
-                {
-                    double mono = 0;
-                    for (int channel = 0; channel < channels; channel++)
-                    {
-                        var value = BinaryPrimitives.ReadSingleLittleEndian(buffer.AsSpan(offset + channel * 4, 4));
-                        mono += float.IsFinite(value) ? Math.Clamp(value, -1f, 1f) : 0;
-                    }
-                    samples.Add((float)(mono / channels));
-                }
-                carried = bytes - complete;
-                buffer.AsSpan(complete, carried).CopyTo(buffer);
-            }
-            await ended.Task.WaitAsync(token);
-            return PcmMath.Downsample(samples.Take((int)((endMs - startMs) * rate / 1000)).ToArray(), rate, targetRate);
+                ("ao", "pcm"), ("ao-pcm-waveheader", "yes"),
+                ("audio-format", "float"), ("audio-channels", "auto"),
+                ("gapless-audio", "no"), ("pause", "no"),
+            }));
+            mpv.FileEnded += (_, reason, error) =>
+            {
+                var tcs = _currentEnded;
+                if (tcs is null) return;
+                if (reason == Mpv.EndReason.Error) tcs.TrySetException(new IOException(error ?? L.T("解码失败")));
+                else tcs.TrySetResult();
+            };
+            MpvCreationCount++;
+            return _mpv = mpv;
         }
-        finally
+
+        void ResetMpv()
         {
-            // 先断开管道解除 mpv 写阻塞，再销毁解码实例。
-            pipe.Dispose();
-            timeout.Cancel();
-            try { await connected; } catch (OperationCanceledException) { } catch (IOException) { }
+            _currentEnded = null;
+            _mpv?.Dispose();
+            _mpv = null;
+        }
+
+        void EnsureSampleCapacity(int required)
+        {
+            if (_sampleBuffer is not null && _sampleBuffer.Length >= required) return;
+            var nextSize = Math.Max(required, _sampleBuffer is null ? 65536 : _sampleBuffer.Length * 2);
+            var next = ArrayPool<float>.Shared.Rent(nextSize);
+            if (_sampleBuffer is not null)
+            {
+                _sampleBuffer.AsSpan().CopyTo(next);
+                ArrayPool<float>.Shared.Return(_sampleBuffer);
+            }
+            _sampleBuffer = next;
+        }
+
+        byte[] EnsureReadBuffer(int minSize)
+        {
+            if (_readBuffer is not null && _readBuffer.Length >= minSize) return _readBuffer;
+            if (_readBuffer is not null) ArrayPool<byte>.Shared.Return(_readBuffer);
+            return _readBuffer = ArrayPool<byte>.Shared.Rent(minSize);
+        }
+
+        public Task<float[]> WindowAsync(string path, long startMs, long endMs, CancellationToken ct)
+            => WindowAsync(path, startMs, endMs, ct, Clap2Model.SampleRate);
+
+        public async Task<float[]> WindowAsync(string path, long startMs, long endMs, CancellationToken ct, int targetRate)
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(45));
+            var token = timeout.Token;
+            var name = "JeekMusic-pcm-" + Guid.NewGuid().ToString("N");
+            using var pipe = new NamedPipeServerStream(name, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var mpv = EnsureMpv();
+            _currentEnded = ended;
+            var connected = pipe.WaitForConnectionAsync(token);
+            var healthy = false;
+            try
+            {
+                mpv.Set("ao-pcm-file", @"\\.\pipe\" + name);
+                mpv.Run("loadfile", path, "replace", "-1", "start=" + (startMs / 1000.0).ToString(CultureInfo.InvariantCulture) + ",end=" + (endMs / 1000.0).ToString(CultureInfo.InvariantCulture));
+                if (await Task.WhenAny(connected, ended.Task).ConfigureAwait(false) == ended.Task)
+                {
+                    await ended.Task.ConfigureAwait(false);
+                    if (!pipe.IsConnected) { healthy = true; return []; }
+                }
+                await connected.ConfigureAwait(false);
+                var (rate, channels) = await ReadWaveHeader(pipe, token).ConfigureAwait(false);
+                var frameBytes = channels * sizeof(float);
+                var buffer = EnsureReadBuffer(16384 + frameBytes);
+                var targetSamples = Math.Max(0, (int)((endMs - startMs) * rate / 1000));
+                EnsureSampleCapacity(Math.Max(1, targetSamples + rate));
+
+                var sampleCount = 0;
+                int carried = 0;
+                long totalBytes = 0;
+                int read;
+                var max = (endMs - startMs + 2000) * rate / 1000 * frameBytes;
+                while ((read = await pipe.ReadAsync(buffer.AsMemory(carried, 16384), token).ConfigureAwait(false)) > 0)
+                {
+                    totalBytes += read;
+                    if (totalBytes > max) throw new InvalidDataException("PCM 超出取样窗口");
+                    var bytes = read + carried;
+                    var complete = bytes / frameBytes * frameBytes;
+                    var frames = complete / frameBytes;
+                    if (sampleCount + frames > _sampleBuffer!.Length)
+                        EnsureSampleCapacity(sampleCount + frames);
+                    var dest = _sampleBuffer!;
+                    for (int offset = 0; offset < complete; offset += frameBytes)
+                    {
+                        double mono = 0;
+                        for (int channel = 0; channel < channels; channel++)
+                        {
+                            var value = BinaryPrimitives.ReadSingleLittleEndian(buffer.AsSpan(offset + channel * 4, 4));
+                            mono += float.IsFinite(value) ? Math.Clamp(value, -1f, 1f) : 0;
+                        }
+                        dest[sampleCount++] = (float)(mono / channels);
+                    }
+                    carried = bytes - complete;
+                    buffer.AsSpan(complete, carried).CopyTo(buffer);
+                }
+                await ended.Task.WaitAsync(token).ConfigureAwait(false);
+                healthy = true;
+                var take = Math.Min(sampleCount, targetSamples);
+                return take == 0 ? [] : PcmMath.Downsample(_sampleBuffer!.AsSpan(0, take), rate, targetRate);
+            }
+            finally
+            {
+                // 先断开管道解除 mpv 写阻塞；若中途异常/取消则销毁重建解码实例。
+                _currentEnded = null;
+                pipe.Dispose();
+                timeout.Cancel();
+                try { await connected.ConfigureAwait(false); } catch (OperationCanceledException) { } catch (IOException) { }
+                if (!healthy) ResetMpv();
+            }
+        }
+
+        public void Dispose()
+        {
+            ResetMpv();
+            if (_sampleBuffer is not null) { ArrayPool<float>.Shared.Return(_sampleBuffer); _sampleBuffer = null; }
+            if (_readBuffer is not null) { ArrayPool<byte>.Shared.Return(_readBuffer); _readBuffer = null; }
         }
     }
 

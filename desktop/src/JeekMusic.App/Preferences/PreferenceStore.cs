@@ -17,9 +17,9 @@ public sealed class PreferenceStore : IDisposable
         SQLitePCL.Batteries_V2.Init();
         DeviceId = deviceId;
         db = new(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString()); db.Open();
-        Run("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON;");
+        Run("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON; PRAGMA cache_size=-8000;");
         Run("ATTACH DATABASE $path AS evaluation", ("$path", path == ":memory:" ? ":memory:" : path + ".evaluation"));
-        Run("PRAGMA evaluation.journal_mode=DELETE; PRAGMA evaluation.synchronous=FULL; PRAGMA evaluation.secure_delete=ON;");
+        Run("PRAGMA evaluation.journal_mode=DELETE; PRAGMA evaluation.synchronous=FULL; PRAGMA evaluation.secure_delete=ON; PRAGMA evaluation.cache_size=-8000;");
         var version = Convert.ToInt32(Scalar("PRAGMA user_version"));
         if (version > 3) throw new InvalidDataException("Preference database needs a newer client");
         if (version == 0)

@@ -16,7 +16,7 @@ internal sealed class FileEditTimeStore(string filename):IDisposable
             SQLitePCL.Batteries_V2.Init();Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(filename))!);
             var opened=new SqliteConnection(new SqliteConnectionStringBuilder { DataSource=filename,Pooling=false }.ToString());
             opened.Open();
-            using var create=opened.CreateCommand();create.CommandText="PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS latest_edit(path TEXT PRIMARY KEY COLLATE NOCASE,size INTEGER NOT NULL,modified_ns INTEGER NOT NULL,edited_at_ms INTEGER NOT NULL)";create.ExecuteNonQuery();
+            using var create=opened.CreateCommand();create.CommandText="PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA cache_size=-4000; CREATE TABLE IF NOT EXISTS latest_edit(path TEXT PRIMARY KEY COLLATE NOCASE,size INTEGER NOT NULL,modified_ns INTEGER NOT NULL,edited_at_ms INTEGER NOT NULL)";create.ExecuteNonQuery();
             return connection=opened;
         }
     }

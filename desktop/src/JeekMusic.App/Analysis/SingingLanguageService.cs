@@ -187,10 +187,11 @@ public sealed partial class SingingLanguageService : IDisposable
         var path=ValidateRecording(track);
         async Task<JsonArray> SampleAll(IReadOnlyList<(long StartMs,long EndMs)> windows)
         {
+            using var session=PcmDecoder.CreateSession();
             var samples=new JsonArray();
             foreach(var (from,to) in windows) {
                 ct.ThrowIfCancellationRequested();
-                var pcm=await PcmDecoder.Window(path,from,to,ct,16_000);
+                var pcm=await session.WindowAsync(path,from,to,ct,16_000);
                 if(pcm.Length<(to-from)*16-1600) throw new InvalidDataException("Truncated vocal-language sample");
                 var score=tagger.Analyze(pcm,16_000,ct);
                 var sample=new JsonObject { ["startMs"]=from,["endMs"]=to,["vocalScore"]=score?.Vocal,["language"]=null,["probability"]=null,["speechConfirmed"]=false };

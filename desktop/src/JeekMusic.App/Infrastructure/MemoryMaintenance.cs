@@ -1,19 +1,56 @@
+using System.Runtime;
+
 namespace JeekMusic.Infrastructure;
 
-/// <summary>Release large, short-lived scan/snapshot allocations after work settles; never poll while idle.</summary>
+/// <summary>Release large, short-lived scan/snapshot/sync allocations after work settles; never poll while idle.</summary>
 public sealed class MemoryMaintenance : IDisposable
 {
+    internal const long DefaultThresholdBytes = 64L * 1024 * 1024;
+    internal static readonly TimeSpan DefaultDebounce = TimeSpan.FromSeconds(8);
+
     readonly Lock _gate = new();
+    readonly TimeSpan _debounce;
+    readonly long _thresholdBytes;
+    readonly Action? _onIdleMaintenance;
+    readonly Func<long> _getTotalMemory;
+    readonly Action _collect;
     CancellationTokenSource? _pending;
+    bool _pendingForce;
     bool _stopped;
 
-    public void AfterLibraryWork(int tracks)
+    public MemoryMaintenance(
+        TimeSpan? debounce = null,
+        long thresholdBytes = DefaultThresholdBytes,
+        Action? onIdleMaintenance = null,
+        Func<long>? getTotalMemory = null,
+        Action? collect = null)
     {
-        if (tracks < 10000) return;
+        _debounce = debounce ?? DefaultDebounce;
+        _thresholdBytes = thresholdBytes;
+        _onIdleMaintenance = onIdleMaintenance;
+        _getTotalMemory = getTotalMemory ?? (() => GC.GetTotalMemory(false));
+        _collect = collect ?? CollectCompacting;
+    }
+
+    static void CollectCompacting()
+    {
+        GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+    }
+
+    public void AfterLibraryWork(int tracks = 0) => Schedule(forceBelowThreshold: false);
+
+    public void AfterLanSyncBatch() => Schedule(forceBelowThreshold: false);
+
+    public void OnWindowHidden() => Schedule(forceBelowThreshold: true);
+
+    void Schedule(bool forceBelowThreshold)
+    {
         lock (_gate)
         {
             if (_stopped) return;
             _pending?.Cancel();
+            _pendingForce |= forceBelowThreshold;
             var request = _pending = new CancellationTokenSource();
             _ = Reclaim(request);
         }
@@ -23,14 +60,23 @@ public sealed class MemoryMaintenance : IDisposable
     {
         try
         {
-            await Task.Delay(TimeSpan.FromSeconds(8), request.Token).ConfigureAwait(false);
+            await Task.Delay(_debounce, request.Token).ConfigureAwait(false);
+            bool runCollect;
             lock (_gate)
             {
                 if (_stopped || request.IsCancellationRequested) return;
-                // Large native AOT desktop workloads can leave over 100 MB of dead managed buffers committed.
-                // A single collection after the burst returns that memory without a recurring idle timer.
-                if (GC.GetTotalMemory(false) > 96L * 1024 * 1024)
-                    GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+                runCollect = _pendingForce || _getTotalMemory() > _thresholdBytes;
+                _pendingForce = false;
+            }
+            try { _onIdleMaintenance?.Invoke(); }
+            catch (Exception e) { Log.Warn("memory", "后台空闲维护失败", e); }
+            if (runCollect)
+            {
+                lock (_gate)
+                {
+                    if (_stopped || request.IsCancellationRequested) return;
+                    _collect();
+                }
             }
         }
         catch (OperationCanceledException) { }

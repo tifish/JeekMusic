@@ -12,6 +12,7 @@ public sealed partial class LibraryDb : IDisposable
     internal string StoragePath=>_conn.DataSource;
     SqliteTransaction? _transaction;
     List<Action>? _beforeCommit;
+    bool _disposed;
     internal SqliteTransaction? CurrentTransaction => _transaction;
     public readonly Lock Gate = new();
 
@@ -21,7 +22,7 @@ public sealed partial class LibraryDb : IDisposable
     {
         _conn = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
         _conn.Open();
-        Exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY;");
+        Exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-8000;");
         Migrate();
     }
 
@@ -230,10 +231,26 @@ public sealed partial class LibraryDb : IDisposable
         lock (Gate) Exec("INSERT INTO kv(key, value) VALUES($k, $v) ON CONFLICT(key) DO UPDATE SET value = excluded.value", null, ("$k", key), ("$v", value));
     }
 
+    /// <summary>后台空闲时非阻塞执行 WAL 截断；数据库正忙或处于事务中时立即跳过。</summary>
+    internal bool TryCheckpointIdle()
+    {
+        if (!Gate.TryEnter()) return false;
+        try
+        {
+            if (_disposed || _transaction is not null) return false;
+            Exec("PRAGMA wal_checkpoint(TRUNCATE)");
+            return true;
+        }
+        catch (SqliteException) { return false; }
+        finally { Gate.Exit(); }
+    }
+
     public void Dispose()
     {
         lock (Gate)
         {
+            if (_disposed) return;
+            _disposed = true;
             // WAL 合并回主文件，下次打开更快
             try { Exec("PRAGMA wal_checkpoint(TRUNCATE)"); } catch (SqliteException) { }
             _conn.Dispose();

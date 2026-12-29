@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text.Json.Nodes;
 using JeekMusic.Core.Sync;
 using Avalonia.Media.Imaging;
@@ -9,8 +8,10 @@ namespace JeekMusic.Covers;
 
 public sealed partial class CoverService
 {
-    sealed record CachedFolderResolution(int SnapshotVersion, string Mode, Track? Selected, Track? Effective, string? ImageBase64);
-    readonly ConcurrentDictionary<string, CachedFolderResolution> _folderCoverCache = new(StringComparer.Ordinal);
+    internal const int FolderCoverCacheLimit = 512;
+    sealed record CachedFolderResolution(int SnapshotVersion, string Mode, Track? Selected, Track? Effective, string? ImageMemKey);
+    readonly LruCache<string, CachedFolderResolution> _folderCoverCache = new(FolderCoverCacheLimit, StringComparer.Ordinal);
+    internal int FolderCoverCacheCount => _folderCoverCache.Count;
 
     internal event Action? FolderCoverEdited;
     internal event Action<DirNode?>? FolderCoverChanged;
@@ -31,16 +32,16 @@ public sealed partial class CoverService
     {
         bitmap = null;
         var snapshotVersion = _library.Snapshot.Version;
-        if (!_folderCoverCache.TryGetValue(FolderKey(node), out var cached) || cached.SnapshotVersion != snapshotVersion)
+        if (!_folderCoverCache.TryGet(FolderKey(node), out var cached) || cached.SnapshotVersion != snapshotVersion)
             return false;
         if (cached.Effective is not null)
         {
             bitmap = GetCachedBitmap(CacheKey(cached.Effective) + "S", large: false);
             return bitmap is not null;
         }
-        if (cached.ImageBase64 is not null)
+        if (cached.ImageMemKey is not null)
         {
-            bitmap = GetCachedBitmap("folder-img:" + Sha1(cached.ImageBase64), large: false);
+            bitmap = GetCachedBitmap(cached.ImageMemKey, large: false);
             return bitmap is not null;
         }
         return true;
@@ -121,32 +122,32 @@ public sealed partial class CoverService
         return (choice, Candidates(node, selected).ToList());
     }
 
-    Bitmap? DecodeCachedFolderThumbnail(string base64)
+    (string MemKey, Bitmap Bitmap) DecodeCachedFolderThumbnail(string base64)
     {
         var memKey = "folder-img:" + Sha1(base64);
-        if (GetCachedBitmap(memKey, large: false) is { } cached) return cached;
+        if (GetCachedBitmap(memKey, large: false) is { } cached) return (memKey, cached);
         var bytes = Convert.FromBase64String(base64);
         if (!CoverImages.IsFolderThumbnail(bytes)) throw new ArgumentException("Invalid folder thumbnail");
         using var data = new MemoryStream(bytes);
         var bitmap = new Bitmap(data);
-        return GetOrPutCachedBitmap(memKey, large: false, bitmap);
+        return (memKey, GetOrPutCachedBitmap(memKey, large: false, bitmap));
     }
 
     internal Task<FolderArt> FolderCoverAsync(DirNode node, CancellationToken ct = default) => Task.Run(async () =>
     {
         var snapshotVersion = _library.Snapshot.Version;
         var cacheKey = FolderKey(node);
-        if (_folderCoverCache.TryGetValue(cacheKey, out var cached) && cached.SnapshotVersion == snapshotVersion)
+        if (_folderCoverCache.TryGet(cacheKey, out var cached) && cached.SnapshotVersion == snapshotVersion)
         {
             if (cached.Effective is not null)
             {
                 if (await BitmapAsync(cached.Effective, large: false, ct).ConfigureAwait(false) is { } effectiveBitmap)
                     return new FolderArt(cached.Mode, cached.Selected, cached.Effective, effectiveBitmap);
             }
-            else if (cached.ImageBase64 is not null)
+            else if (cached.ImageMemKey is not null)
             {
-                try { return new FolderArt(cached.Mode, cached.Selected, null, DecodeCachedFolderThumbnail(cached.ImageBase64)); }
-                catch (Exception e) when (e is FormatException or ArgumentException or InvalidOperationException or IOException) { }
+                if (GetCachedBitmap(cached.ImageMemKey, large: false) is { } cachedImg)
+                    return new FolderArt(cached.Mode, cached.Selected, null, cachedImg);
             }
             else
             {
@@ -154,10 +155,9 @@ public sealed partial class CoverService
             }
         }
 
-        void CacheResolution(string m, Track? sel, Track? eff, string? img)
+        void CacheResolution(string m, Track? sel, Track? eff, string? imgMemKey)
         {
-            if (_folderCoverCache.Count >= 4096) _folderCoverCache.Clear();
-            _folderCoverCache[cacheKey] = new CachedFolderResolution(snapshotVersion, m, sel, eff, img);
+            _folderCoverCache.Set(cacheKey, new CachedFolderResolution(snapshotVersion, m, sel, eff, imgMemKey));
         }
 
         var (choice, selected, fallback) = FolderChoice(node);
@@ -173,8 +173,8 @@ public sealed partial class CoverService
             var rawBase64 = fallback ?? choice![ImagePrefix.Length..];
             try
             {
-                var bitmap = DecodeCachedFolderThumbnail(rawBase64);
-                CacheResolution(mode, selected, null, rawBase64);
+                var (memKey, bitmap) = DecodeCachedFolderThumbnail(rawBase64);
+                CacheResolution(mode, selected, null, memKey);
                 return new FolderArt(mode, selected, null, bitmap);
             }
             catch (Exception e) when (e is FormatException or ArgumentException or InvalidOperationException or IOException)
@@ -224,7 +224,7 @@ public sealed partial class CoverService
                 choice = "mesh:" + FolderPayload(relative, image);
         }
         _library.Db.SetValue(FolderKey(current), choice ?? "");
-        _folderCoverCache.TryRemove(FolderKey(current), out _);
+        _folderCoverCache.Remove(FolderKey(current));
         FolderCoverEdited?.Invoke();
         FolderCoverChanged?.Invoke(current);
     }

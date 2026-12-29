@@ -30,29 +30,29 @@ public sealed partial class SongRow : ObservableObject
 
     public bool Available => Track is not null;
 
-    public string Title => Track?.Title ?? (MissingRef is { } r ? Path.GetFileNameWithoutExtension(r.Split('#')[0]) : L.T("（不可用）"));
-    public string Artist => Track is { } t ? Text.Artist(t) : "";
+    public string Title => field ??= Track?.Title ?? (MissingRef is { } r ? Path.GetFileNameWithoutExtension(r.Split('#')[0]) : L.T("（不可用）"));
+    public string Artist => field ??= Track is { } t ? Text.Artist(t) : "";
     public string Album => Track?.Album ?? "";
-    public string Duration => Track is { } t ? Text.Duration(t.DurationMs) : "";
+    public string Duration => field ??= Track is { } t ? Text.Duration(t.DurationMs) : "";
     public string FileName => Track?.FileName ?? MissingRef ?? "";
-    public string Modified => Track is { } t ? Text.Modified(t.Mtime) : "—";
+    public string Modified => field ??= Track is { } t ? Text.Modified(t.Mtime) : "—";
     public string Format => Track?.FormatLabel ?? "";
-    public string TagText => Text.Tags(Tags);
-    public string MoodText => Text.TagCell(Tags, TagDimension.MOOD);
-    public string VoiceText => Text.TagCell(Tags, TagDimension.VOICE);
-    public string GenreText => Text.TagCell(Tags, TagDimension.GENRE);
-    public string CalmnessText => Text.TagCell(Tags, TagDimension.CALMNESS);
+    public string TagText => field ??= Text.Tags(Tags);
+    public string MoodText => field ??= Text.TagCell(Tags, TagDimension.MOOD);
+    public string VoiceText => field ??= Text.TagCell(Tags, TagDimension.VOICE);
+    public string GenreText => field ??= Text.TagCell(Tags, TagDimension.GENRE);
+    public string CalmnessText => field ??= Text.TagCell(Tags, TagDimension.CALMNESS);
     public bool MoodManual => Text.TagValue(Tags, TagDimension.MOOD) is not null && Text.TagManual(Tags, TagDimension.MOOD);
     public bool VoiceManual => Text.TagValue(Tags, TagDimension.VOICE) is not null && Text.TagManual(Tags, TagDimension.VOICE);
     public bool GenreManual => Text.TagValue(Tags, TagDimension.GENRE) is not null && Text.TagManual(Tags, TagDimension.GENRE);
     public bool CalmnessManual => Text.TagValue(Tags, TagDimension.CALMNESS) is not null && Text.TagManual(Tags, TagDimension.CALMNESS);
-    public string MoodSource => Text.TagSource(Tags, TagDimension.MOOD);
-    public string VoiceSource => Text.TagSource(Tags, TagDimension.VOICE);
-    public string GenreSource => Text.TagSource(Tags, TagDimension.GENRE);
-    public string CalmnessSource => Text.TagSource(Tags, TagDimension.CALMNESS);
-    public string MoodActionName => L.T("修正标签") + ": " + L.T("运动") + " · " + MoodText + " · " + MoodSource;
-    public string VoiceActionName => L.T("修正标签") + ": " + L.T("人声") + " · " + VoiceText + " · " + VoiceSource;
-    public string GenreActionName => L.T("修正标签") + ": " + L.T("古典") + " · " + GenreText + " · " + GenreSource;
-    public string CalmnessActionName => L.T("修正标签") + ": " + L.T("安静") + " · " + CalmnessText + " · " + CalmnessSource;
+    public string MoodSource => field ??= Text.TagSource(Tags, TagDimension.MOOD);
+    public string VoiceSource => field ??= Text.TagSource(Tags, TagDimension.VOICE);
+    public string GenreSource => field ??= Text.TagSource(Tags, TagDimension.GENRE);
+    public string CalmnessSource => field ??= Text.TagSource(Tags, TagDimension.CALMNESS);
+    public string MoodActionName => field ??= L.T("修正标签") + ": " + L.T("运动") + " · " + MoodText + " · " + MoodSource;
+    public string VoiceActionName => field ??= L.T("修正标签") + ": " + L.T("人声") + " · " + VoiceText + " · " + VoiceSource;
+    public string GenreActionName => field ??= L.T("修正标签") + ": " + L.T("古典") + " · " + GenreText + " · " + GenreSource;
+    public string CalmnessActionName => field ??= L.T("修正标签") + ": " + L.T("安静") + " · " + CalmnessText + " · " + CalmnessSource;
     public double Opacity => Available ? 1 : 0.45;
 }

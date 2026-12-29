@@ -1,12 +1,14 @@
-using System.Collections.Concurrent;
 using Avalonia.Media.Imaging;
+using JeekMusic.Infrastructure;
 using JeekMusic.Library;
 
 namespace JeekMusic.Covers;
 
 public sealed partial class CoverService
 {
-    readonly ConcurrentDictionary<string, (int SnapshotVersion, Track? Track)> _artistCoverCache = new(StringComparer.Ordinal);
+    internal const int ArtistCoverCacheLimit = 512;
+    readonly LruCache<string, (int SnapshotVersion, Track? Track)> _artistCoverCache = new(ArtistCoverCacheLimit, StringComparer.Ordinal);
+    internal int ArtistCoverCacheCount => _artistCoverCache.Count;
     internal event Action? ArtistCoverChanged;
     internal event Action? ArtistCoverEdited;
 
@@ -42,7 +44,7 @@ public sealed partial class CoverService
     {
         bitmap = null;
         var snapshotVersion = _library.Snapshot.Version;
-        if (!_artistCoverCache.TryGetValue(artist.NameKey, out var cached) || cached.SnapshotVersion != snapshotVersion)
+        if (!_artistCoverCache.TryGet(artist.NameKey, out var cached) || cached.SnapshotVersion != snapshotVersion)
             return false;
         if (cached.Track is null) return true;
         bitmap = GetCachedBitmap(CacheKey(cached.Track) + "S", large: false);
@@ -52,7 +54,7 @@ public sealed partial class CoverService
     internal Task<(Track? Track, Bitmap? Bitmap)> ArtistCoverAsync(ArtistInfo artist, CancellationToken ct = default) => Task.Run<(Track?, Bitmap?)>(async () =>
     {
         var snapshotVersion = _library.Snapshot.Version;
-        if (_artistCoverCache.TryGetValue(artist.NameKey, out var cached) && cached.SnapshotVersion == snapshotVersion)
+        if (_artistCoverCache.TryGet(artist.NameKey, out var cached) && cached.SnapshotVersion == snapshotVersion)
         {
             if (cached.Track is null) return (null, null);
             var cachedBitmap = await BitmapAsync(cached.Track, large: false, ct).ConfigureAwait(false);
@@ -64,13 +66,11 @@ public sealed partial class CoverService
             ct.ThrowIfCancellationRequested();
             if (await BitmapAsync(track, large: false, ct).ConfigureAwait(false) is { } bitmap)
             {
-                if (_artistCoverCache.Count >= 4096) _artistCoverCache.Clear();
-                _artistCoverCache[artist.NameKey] = (snapshotVersion, track);
+                _artistCoverCache.Set(artist.NameKey, (snapshotVersion, track));
                 return (track, bitmap);
             }
         }
-        if (_artistCoverCache.Count >= 4096) _artistCoverCache.Clear();
-        _artistCoverCache[artist.NameKey] = (snapshotVersion, null);
+        _artistCoverCache.Set(artist.NameKey, (snapshotVersion, null));
         return (null, null);
     }, ct);
 

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
 using JeekMusic.Core.Library;
 using JeekMusic.Core.Text;
 
@@ -108,11 +109,20 @@ public sealed class LibrarySnapshot
             if (f.Available) available.Add(f.Id);
         }
         // 所在的盘不可用的音乐文件夹：歌曲行保留在数据库里，但不出现在浏览视图中（需求 L-8）
+        var stringPool = new Dictionary<string, string>(StringComparer.Ordinal);
+        string Intern(string value)
+        {
+            ref var slot = ref CollectionsMarshal.GetValueRefOrAddDefault(stringPool, value, out var exists);
+            if (exists) return slot!;
+            slot = value;
+            return value;
+        }
         var visibleTracks = new List<Track>(tracks.Count);
         var byId = new Dictionary<long, Track>(tracks.Count);
         var byKey = new Dictionary<string, Track>(tracks.Count, StringComparer.Ordinal);
         foreach (var t in tracks)
         {
+            t.InternStrings(stringPool);
             byId[t.Id] = t;
             byKey[t.TrackKey] = t;
             if (available.Contains(t.FolderId)) visibleTracks.Add(t);
@@ -155,8 +165,8 @@ public sealed class LibrarySnapshot
             var sortKey = kv.Key.Length == 0 ? "￿" : SortKeys.SortKeyCached(kv.Value.name);
             return new ArtistInfo
             {
-                Name = kv.Value.name,
-                NameKey = kv.Key,
+                Name = Intern(kv.Value.name),
+                NameKey = Intern(kv.Key),
                 SortKey = sortKey,
                 IndexLetter = kv.Key.Length == 0 ? "#" : SortKeys.IndexLetter(sortKey),
                 Tracks = kv.Value.tracks,
@@ -191,9 +201,10 @@ public sealed class LibrarySnapshot
                 var trimmed = dir.TrimEnd('\\');
                 var slash = trimmed.LastIndexOf('\\');
                 var parent = NodeOf(slash < 0 ? "" : trimmed[..(slash + 1)]);
-                n = new DirNode { Folder = folder, Dir = dir, Name = trimmed[(slash + 1)..] };
+                var internedDir = Intern(dir);
+                n = new DirNode { Folder = folder, Dir = internedDir, Name = trimmed[(slash + 1)..] };
                 parent.Children.Add(n);
-                nodes[dir] = n;
+                nodes[internedDir] = n;
                 return n;
             }
             // 子文件夹按名称排序（中文按拼音，需求 F-4）

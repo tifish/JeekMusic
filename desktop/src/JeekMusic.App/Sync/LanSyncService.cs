@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Net;
 using System.Net.NetworkInformation;
@@ -50,7 +51,16 @@ public sealed partial class LanSyncService : IDisposable
     readonly Dictionary<string, (DateTime LastLog, int Suppressed)> _logThrottle = new(StringComparer.Ordinal);
     readonly HashSet<string> _rejectedKeys = new(StringComparer.Ordinal);
     static string Stamp() => Guid.NewGuid().ToString("N");
+    internal const long PlansMaximumBytes = 32L * 1024 * 1024;
+    internal static readonly TimeSpan PlanLifetime = TimeSpan.FromMinutes(20);
     readonly Dictionary<string, (string Device, string Root, DateTime Expires, IReadOnlyList<LanFiles.Entry> Files, Dictionary<string, LanFiles.Entry> ByPath, IReadOnlyList<string> Selection)> _plans = new();
+    internal int ActivePlanCount { get { lock (_gate) return _plans.Count; } }
+    void RemoveCompletedPlansLocked(string device, string rootId)
+    {
+        var now = DateTime.UtcNow;
+        foreach (var key in _plans.Where(p => (p.Value.Device == device && p.Value.Root == rootId) || p.Value.Expires < now).Select(p => p.Key).ToArray())
+            _plans.Remove(key);
+    }
     readonly string _configPath = Path.Combine(AppPaths.DataDir, "lan-sync.json");
     readonly string _inbox = Path.Combine(AppPaths.DataDir, "lan-inbox");
     string CertPath => Path.Combine(Path.GetDirectoryName(_configPath) ?? AppPaths.DataDir, "lan-tls.pfx.dpapi");
@@ -1306,10 +1316,10 @@ public sealed partial class LanSyncService : IDisposable
                         if (revision != _rootAuthorizationRevision || currentRoot != root) throw new UnauthorizedAccessException();
                         if(!cached && watch==WatchRevision(rootId))_manifestCache.Store(folder,rootId,root,selected,watch,_app.Library.Watcher.IsWatching(folder),Environment.TickCount64,entries,cacheVersion);
                         foreach (var key in _plans.Where(p => p.Value.Device == device || p.Value.Expires < DateTime.UtcNow).Select(p => p.Key).ToArray()) _plans.Remove(key);
-                        if (_plans.Count >= 16 || _plans.Values.Sum(p => p.Files.Count) + entries.Count > 200_000 || _plans.Values.Sum(p => ManifestMemory(p.Files)) + ManifestMemory(entries) > 128L * 1024 * 1024) throw Busy();
+                        if (_plans.Count >= 16 || _plans.Values.Sum(p => p.Files.Count) + entries.Count > 200_000 || _plans.Values.Sum(p => ManifestMemory(p.Files)) + ManifestMemory(entries) > PlansMaximumBytes) throw Busy();
                         var id = Stamp(); var byPath = new Dictionary<string, LanFiles.Entry>(entries.Count, StringComparer.Ordinal);
                         foreach (var e in entries) byPath[e.Path] = e;
-                        _plans[id] = (device, rootId, DateTime.UtcNow.AddHours(2), entries, byPath, selected);
+                        _plans[id] = (device, rootId, DateTime.UtcNow + PlanLifetime, entries, byPath, selected);
                         return new JsonObject { ["plan"] = id, ["total"] = entries.Count, ["bytes"] = entries.Sum(e => e.Size), ["verification"] = "size+mtime-exact",["cacheHit"]=cached,["incremental"]=incremental,["refreshedPaths"]=refreshed,["libraryMetadataReused"]=shared,["scanMs"]=cached&&!incremental?0:elapsed.ElapsedMilliseconds };
                     }
                 }
@@ -1351,12 +1361,17 @@ public sealed partial class LanSyncService : IDisposable
             if (input.Length != entry.Size || FileMetadata.Token(FileMetadata.Observe(root,relative))!=FileMetadata.Version(entry.Size,entry.ModifiedNs)) throw new IOException("Source changed");
             // Fixed, bounded transport chunks only; no custom block-diff algorithm or whole-file allocation.
             input.Position = offset;
-            var buffer = new byte[(int)Math.Min(256 * 1024, input.Length - offset)];
-            await WaitTransferBudgetAsync(device, buffer.Length, cancel);
-            await input.ReadExactlyAsync(buffer, cancel);
-            lock (_gate) { Interlocked.Add(ref FileMetadata.TransferBytes,buffer.Length); _bytesServed += buffer.Length; if (DateTime.UtcNow - _lastNotify > TimeSpan.FromMilliseconds(500)) { _lastNotify = DateTime.UtcNow; Notify(); } }
-            cancel.ThrowIfCancellationRequested();
-            return new JsonObject { ["data"] = Convert.ToBase64String(buffer) };
+            var length = (int)Math.Min(256 * 1024, input.Length - offset);
+            var buffer = ArrayPool<byte>.Shared.Rent(Math.Max(1, length));
+            try
+            {
+                await WaitTransferBudgetAsync(device, length, cancel);
+                await input.ReadExactlyAsync(buffer.AsMemory(0, length), cancel);
+                lock (_gate) { Interlocked.Add(ref FileMetadata.TransferBytes, length); _bytesServed += length; if (DateTime.UtcNow - _lastNotify > TimeSpan.FromMilliseconds(500)) { _lastNotify = DateTime.UtcNow; Notify(); } }
+                cancel.ThrowIfCancellationRequested();
+                return new JsonObject { ["data"] = Convert.ToBase64String(buffer, 0, length) };
+            }
+            finally { ArrayPool<byte>.Shared.Return(buffer); }
             } finally { _work.Release(); }
         }
         if(op=="verify")

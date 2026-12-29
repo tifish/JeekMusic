@@ -41,10 +41,14 @@ public sealed partial class CoverService
     readonly Dictionary<string, LinkedListNode<(string key, Bitmap bitmap)>> _smallLruIndex = new(StringComparer.Ordinal);
     readonly LinkedList<(string key, Bitmap bitmap)> _largeLru = new();
     readonly Dictionary<string, LinkedListNode<(string key, Bitmap bitmap)>> _largeLruIndex = new(StringComparer.Ordinal);
+    readonly Dictionary<Bitmap, int> _activePins = new(ReferenceEqualityComparer.Instance);
+    readonly Dictionary<Bitmap, long> _retiredBitmaps = new(ReferenceEqualityComparer.Instance);
     readonly Lock _lruLock = new();
-    const int SmallLruSize = 128;
-    const int LargeLruSize = 16;
+    bool _disposeScheduled;
+    internal const int SmallLruSize = 80;
+    internal const int LargeLruSize = 6;
     const int MissingKeysLimit = 65_536;
+    internal long DisposeGraceMs { get; set; } = 2500;
 
     SemaphoreSlim GateFor(string key) => _locks[(uint)StringComparer.Ordinal.GetHashCode(key) & 63];
 
@@ -53,6 +57,90 @@ public sealed partial class CoverService
         if (_missingKeys.Count >= MissingKeysLimit) _missingKeys.Clear();
         _missingKeys.TryAdd(key, 0);
     }
+
+    internal void SwapActiveBitmap(Bitmap? previous, Bitmap? next)
+    {
+        if (ReferenceEquals(previous, next)) return;
+        lock (_lruLock)
+        {
+            if (next is not null)
+                _activePins[next] = _activePins.GetValueOrDefault(next) + 1;
+            if (previous is not null && _activePins.TryGetValue(previous, out var count))
+            {
+                if (count <= 1)
+                {
+                    _activePins.Remove(previous);
+                    if (_retiredBitmaps.ContainsKey(previous))
+                    {
+                        _retiredBitmaps[previous] = Environment.TickCount64;
+                        ScheduleDisposeDrainLocked();
+                    }
+                }
+                else
+                {
+                    _activePins[previous] = count - 1;
+                }
+            }
+        }
+    }
+
+    void RetireBitmapLocked(Bitmap bitmap)
+    {
+        _retiredBitmaps[bitmap] = Environment.TickCount64;
+        if (!_activePins.ContainsKey(bitmap))
+            ScheduleDisposeDrainLocked();
+    }
+
+    void ScheduleDisposeDrainLocked()
+    {
+        if (_disposeScheduled || _retiredBitmaps.Count == 0) return;
+        _disposeScheduled = true;
+        var delayMs = (int)Math.Clamp(DisposeGraceMs, 0, 60_000);
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (delayMs > 0) await Task.Delay(delayMs).ConfigureAwait(false);
+                if (Avalonia.Application.Current is not null)
+                    Dispatcher.UIThread.Post(() => DrainRetiredBitmaps());
+                else
+                    DrainRetiredBitmaps();
+            }
+            catch (Exception e) { Log.Warn("cover", "释放淘汰封面失败", e); }
+        });
+    }
+
+    internal int DrainRetiredBitmaps(long? nowTick = null)
+    {
+        var now = nowTick ?? Environment.TickCount64;
+        List<Bitmap>? ready = null;
+        lock (_lruLock)
+        {
+            _disposeScheduled = false;
+            var hasWaitingUnpinned = false;
+            foreach (var (bitmap, retiredAt) in _retiredBitmaps)
+            {
+                if (_activePins.ContainsKey(bitmap)) continue;
+                if (now - retiredAt >= DisposeGraceMs)
+                    (ready ??= []).Add(bitmap);
+                else
+                    hasWaitingUnpinned = true;
+            }
+            if (ready is not null)
+                foreach (var bitmap in ready) _retiredBitmaps.Remove(bitmap);
+            if (hasWaitingUnpinned)
+                ScheduleDisposeDrainLocked();
+        }
+        if (ready is null) return 0;
+        foreach (var bitmap in ready)
+        {
+            try { bitmap.Dispose(); }
+            catch (ObjectDisposedException) { }
+        }
+        return ready.Count;
+    }
+
+    internal int PendingRetiredCount { get { lock (_lruLock) return _retiredBitmaps.Count; } }
 
     internal Bitmap? GetCachedBitmap(string memKey, bool large)
     {
@@ -94,6 +182,7 @@ public sealed partial class CoverService
                 var last = lru.Last!;
                 index.Remove(last.Value.key);
                 lru.RemoveLast();
+                RetireBitmapLocked(last.Value.bitmap);
             }
             return bitmap;
         }
@@ -621,23 +710,19 @@ public sealed partial class CoverService
             if (member.Artists.Count == 0) affectedArtists.Add("");
             else foreach (var artist in member.Artists) affectedArtists.Add(Core.Library.ArtistSplitter.NameKey(artist));
         }
-        foreach (var (folderKey, cached) in _folderCoverCache)
-        {
-            if ((cached.Effective is not null && CacheKey(cached.Effective) == key) ||
-                (cached.Selected is not null && CacheKey(cached.Selected) == key))
-                affectedFolders.Add(folderKey);
-        }
-        foreach (var folderKey in affectedFolders) _folderCoverCache.TryRemove(folderKey, out _);
-        foreach (var (artistKey, cached) in _artistCoverCache)
-        {
-            if (cached.Track is not null && CacheKey(cached.Track) == key)
-                affectedArtists.Add(artistKey);
-        }
-        foreach (var artistKey in affectedArtists) _artistCoverCache.TryRemove(artistKey, out _);
+        _folderCoverCache.RemoveWhere((folderKey, cached) =>
+            affectedFolders.Contains(folderKey) ||
+            (cached.Effective is not null && CacheKey(cached.Effective) == key) ||
+            (cached.Selected is not null && CacheKey(cached.Selected) == key),
+            folderKey => affectedFolders.Add(folderKey));
+        _artistCoverCache.RemoveWhere((artistKey, cached) =>
+            affectedArtists.Contains(artistKey) ||
+            (cached.Track is not null && CacheKey(cached.Track) == key),
+            artistKey => affectedArtists.Add(artistKey));
         lock (_lruLock)
         {
-            RemovePrefix(_smallLru, _smallLruIndex, key);
-            RemovePrefix(_largeLru, _largeLruIndex, key);
+            RemovePrefixLocked(_smallLru, _smallLruIndex, key);
+            RemovePrefixLocked(_largeLru, _largeLruIndex, key);
         }
         var invalidation = new CoverInvalidation(key, affectedFolders, affectedArtists);
         Dispatcher.UIThread.Post(() =>
@@ -647,7 +732,7 @@ public sealed partial class CoverService
         });
     }
 
-    static void RemovePrefix(LinkedList<(string key, Bitmap bitmap)> lru, Dictionary<string, LinkedListNode<(string key, Bitmap bitmap)>> index, string prefix)
+    void RemovePrefixLocked(LinkedList<(string key, Bitmap bitmap)> lru, Dictionary<string, LinkedListNode<(string key, Bitmap bitmap)>> index, string prefix)
     {
         for (var n = lru.First; n is not null;)
         {
@@ -656,6 +741,7 @@ public sealed partial class CoverService
             {
                 index.Remove(n.Value.key);
                 lru.Remove(n);
+                RetireBitmapLocked(n.Value.bitmap);
             }
             n = next;
         }

@@ -12,7 +12,8 @@ public static class TrackAnalyzer
         Func<string, long, long, CancellationToken, Task<float[]>>? decode = null,
         Action<SegmentEvidence, float[]>? observe = null)
     {
-        decode ??= PcmDecoder.Window;
+        using var ownedSession = decode is null ? PcmDecoder.CreateSession() : null;
+        decode ??= ownedSession!.WindowAsync;
         var timer = Stopwatch.StartNew();
         var segments = new List<SegmentEvidence>();
         float[] longest = [];

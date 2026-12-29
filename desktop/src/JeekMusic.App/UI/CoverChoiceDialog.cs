@@ -65,8 +65,15 @@ internal static class CoverChoiceDialog
             };
             button.Click += (_, _) => window.Close(new Selection(track.Id));
             // 虚拟化列表滚出视口就停止读取，不保留整位艺术家的缩略图。
+            void SetImageSource(Avalonia.Media.Imaging.Bitmap? bitmap)
+            {
+                var previous = image.Source as Avalonia.Media.Imaging.Bitmap;
+                if (ReferenceEquals(previous, bitmap)) return;
+                covers.SwapActiveBitmap(previous, bitmap);
+                image.Source = bitmap;
+            }
             CancellationTokenSource? request = null;
-            button.Unloaded += (_, _) => { request?.Cancel(); image.Source = null; button.IsEnabled = false; };
+            button.Unloaded += (_, _) => { request?.Cancel(); SetImageSource(null); button.IsEnabled = false; };
             button.Loaded += async (_, _) =>
             {
                 using var load = new CancellationTokenSource();
@@ -75,7 +82,7 @@ internal static class CoverChoiceDialog
                 {
                     var bitmap = await covers.BitmapAsync(track, large: false, load.Token);
                     if (load.IsCancellationRequested) return;
-                    image.Source = bitmap;
+                    SetImageSource(bitmap);
                     button.IsEnabled = bitmap is not null;
                     subtitle.Text = bitmap is null ? L.T("暂无封面") : track.Album ?? track.FileName;
                 }

@@ -21,8 +21,35 @@ internal sealed class GradientBackdrop : Decorator
 
     static GradientBackdrop() => AffectsRender<GradientBackdrop>(FieldProperty);
 
+    public GradientBackdrop() => RenderOptions.SetBitmapInterpolationMode(this, BitmapInterpolationMode.MediumQuality);
+
+    internal const int MaxBitmapWidth = 512;
+
     WriteableBitmap? _bitmap;
-    (GradientField Field, PixelSize Size, Rect Glow) _key;
+    (GradientField Field, PixelSize Pixels, Size Size, Rect Glow) _key;
+
+    internal bool HasBitmap => _bitmap is not null;
+
+    internal static PixelSize TargetPixelSize(Size logicalSize)
+    {
+        if (logicalSize.Width <= 0 || logicalSize.Height <= 0) return default;
+        var width = logicalSize.Width * 0.25;
+        var height = logicalSize.Height * 0.25;
+        if (width > MaxBitmapWidth)
+        {
+            var ratio = MaxBitmapWidth / width;
+            width = MaxBitmapWidth;
+            height *= ratio;
+        }
+        return new PixelSize(Math.Max(1, (int)Math.Round(width)), Math.Max(1, (int)Math.Round(height)));
+    }
+
+    internal void ReleaseBitmap()
+    {
+        _bitmap?.Dispose();
+        _bitmap = null;
+        _key = default;
+    }
 
     Rect GlowBounds => GlowTarget is { } target && target.TranslatePoint(default, this) is { } origin
         ? new Rect(origin, target.Bounds.Size) : default;
@@ -39,25 +66,23 @@ internal sealed class GradientBackdrop : Decorator
     {
         if (Field is not { } field) return;
         var size = Bounds.Size;
-        var scale = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1;
-        var pixels = new PixelSize((int)Math.Round(size.Width * scale), (int)Math.Round(size.Height * scale));
+        var pixels = TargetPixelSize(size);
         if (pixels.Width <= 0 || pixels.Height <= 0) return;
         var glow = GlowBounds;
-        if (_bitmap == null || _key != (field, pixels, glow))
+        if (_bitmap == null || _key != (field, pixels, size, glow))
         {
             _bitmap?.Dispose();
             _bitmap = new WriteableBitmap(pixels, new Avalonia.Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Opaque);
             using var buffer = _bitmap.Lock();
             new Sampler(field, size, glow).Fill(buffer, size);
-            _key = (field, pixels, glow);
+            _key = (field, pixels, size, glow);
         }
         context.DrawImage(_bitmap, new Rect(size));
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
-        _bitmap?.Dispose();
-        _bitmap = null;
+        ReleaseBitmap();
         base.OnDetachedFromVisualTree(e);
     }
 

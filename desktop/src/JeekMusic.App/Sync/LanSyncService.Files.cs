@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text.Json.Nodes;
 using JeekMusic.Infrastructure;
 
@@ -52,20 +53,23 @@ public sealed partial class LanSyncService
         _=Task.Run(async ()=> {
             try {
                 await Task.Delay(1000);
+                var refreshedAny=false;
                 for(var batch=0;batch<8;batch++) {
                     if(!await _fileWork.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false))return;
                     IReadOnlyList<(string Id,string Root,string Path)> rows;
                     try { if(_disposed)return;_fileStore??=new LanFileSyncStore(Path.Combine(AppPaths.DataDir,"lan-file-sync"));rows=_fileStore.PendingRefresh(); }finally { _fileWork.Release(); }
-                    if(rows.Count==0)return;
+                    if(rows.Count==0)break;
                     var completed=new List<string>();
                     foreach(var group in rows.GroupBy(r=>r.Root)) {
                         long? folderId;lock(_gate)folderId=Roots[group.Key]?["revoked"]?.GetValue<bool>()==true?null:Roots[group.Key]?["folderId"]?.GetValue<long>();
                         if(folderId!=null && await _app.Library.RefreshSyncedFilesAsync(folderId.Value,group.Select(r=>r.Path).Distinct().ToArray()).ConfigureAwait(false))completed.AddRange(group.Select(r=>r.Id));
                     }
-                    if(completed.Count==0)return;
+                    if(completed.Count==0)break;
+                    refreshedAny=true;
                     if(!await _fileWork.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false))return;
                     try { if(!_disposed)_fileStore?.Refreshed(completed); }finally { _fileWork.Release(); }
                 }
+                if(refreshedAny && !_disposed)_app.Memory.AfterLanSyncBatch();
             }catch(Exception e) when(e is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException) { /* Durable refresh receipts remain pending. */ }
             finally { Interlocked.Exchange(ref _refreshingFiles,0); }
         });
@@ -146,7 +150,13 @@ public sealed partial class LanSyncService
                             result=store.Delta(scope,a["cursor"]?.GetValue<string>()??"",plan.Files,plan.Selection,FileEditTimes.Snapshot(root),token);break;
                         }
                         case "file_delta_rows":result=store.DeltaRows(scope,RequireString(a,"cursor"),RequireInt(a,"offset"));break;
-                        case "file_delta_commit":result=store.CommitDelta(scope,RequireString(a,"cursor"));break;
+                        case "file_delta_commit":
+                            result=store.CommitDelta(scope,RequireString(a,"cursor"));
+                            if(result["accepted"]?.GetValue<bool>()==true) {
+                                lock(_gate)RemoveCompletedPlansLocked(auth.Device,rootId);
+                                _app.Memory.AfterLanSyncBatch();
+                            }
+                            break;
                         case "file_revision":result=new() { ["revision"]=WatchRevision(rootId)+":"+store.ConflictRevision(scope),["pollSeconds"]=30,["fallbackSeconds"]=900 };break;
                         case "file_conflict_status":result=store.ConflictStatus(scope,RequireArray(a,"ids"));break;
                         case "file_conflict":result=store.ReportConflict(scope,root,a);break;
@@ -175,8 +185,12 @@ public sealed partial class LanSyncService
                             if(offset<0 || size<0 || size>store.MaximumFileBytes || offset>size)throw new ArgumentException("Invalid file range");
                             await using var input=JeekMusic.Core.Sync.LanFiles.OpenRead(root,path);if(input.Length!=size || JeekMusic.Core.Sync.FileMetadata.Token(JeekMusic.Core.Sync.FileMetadata.Observe(root,path))!=a["sourceVersion"]?.GetValue<string>())throw new LanFileDeferred("source_changed");
                             var count=a["count"]?.GetValue<int>()??262144;if(count is <1 or >262144)throw new ArgumentException("Invalid read count");
-                            input.Position=offset;var bytes=new byte[(int)Math.Min(count,size-offset)];await WaitTransferBudgetAsync(auth.Device,bytes.Length,token);await input.ReadExactlyAsync(bytes,token);
-                            Interlocked.Add(ref JeekMusic.Core.Sync.FileMetadata.TransferBytes,bytes.Length);result=new JsonObject { ["data"]=Convert.ToBase64String(bytes) };break;
+                            input.Position=offset;var length=(int)Math.Min(count,size-offset);var bytes=ArrayPool<byte>.Shared.Rent(Math.Max(1,length));
+                            try {
+                                await WaitTransferBudgetAsync(auth.Device,length,token);await input.ReadExactlyAsync(bytes.AsMemory(0,length),token);
+                                Interlocked.Add(ref JeekMusic.Core.Sync.FileMetadata.TransferBytes,length);result=new JsonObject { ["data"]=Convert.ToBase64String(bytes,0,length) };
+                            } finally { ArrayPool<byte>.Shared.Return(bytes); }
+                            break;
                         }
                         case "file_upload_status":result=store.UploadStatus(scope,RequireString(a,"operation"));break;
                         case "file_finish":result=await store.Finish(scope,root,RequireString(a,"operation"),token,MutationGuard);break;

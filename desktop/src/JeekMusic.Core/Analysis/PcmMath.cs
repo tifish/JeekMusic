@@ -70,6 +70,15 @@ public static class PcmMath
         ArgumentOutOfRangeException.ThrowIfLessThan(sourceRate, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(target, 1);
         if (sourceRate == target) return input;
+        return Downsample(input.AsSpan(), sourceRate, target);
+    }
+
+    /// <summary>Span overload avoiding intermediate array copies when decoding pooled buffers.</summary>
+    public static float[] Downsample(ReadOnlySpan<float> input, int sourceRate, int target)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(sourceRate, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(target, 1);
+        if (sourceRate == target) return input.ToArray();
         var ratio = (double)sourceRate / target;
         var output = new float[(int)(input.Length / ratio)];
         for (var i = 0; i < output.Length; i++)

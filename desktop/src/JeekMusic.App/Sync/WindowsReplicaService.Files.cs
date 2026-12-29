@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text.Json.Nodes;
 using Avalonia.Threading;
 using JeekMusic.Core.Sync;
@@ -137,6 +138,7 @@ public sealed partial class WindowsReplicaService
             var refresh=files.PendingRefresh().Where(r=>r.Root==S(mapping["localRootId"])).ToArray();
             if(refresh.Length>0 && await app.Library.RefreshSyncedFilesAsync(N(mapping["folderId"]),refresh.Select(r=>r.Path).Distinct().ToArray()))files.Refreshed(refresh.Select(r=>r.Id).ToArray());
             Update(id,row=> { row["lastActions"]=changed;row["currentPath"]=""; });
+            app.Memory.AfterLanSyncBatch();
         }
         if(failed || store.Count("pending:"+id)>0 || store.Count("conflict:"+id)>0)
         {
@@ -313,10 +315,13 @@ public sealed partial class WindowsReplicaService
                         {
                             await using var input=OpenCapture(pending);long offset=N(status["offset"]);
                             if(offset<0 || offset>input.Length)throw new LanFileDeferred("invalid_upload_prefix");input.Position=offset;
-                            var buffer=new byte[262144];while(input.Position<input.Length)
-                            {
-                                var count=await input.ReadAsync(buffer,token);await call("file_chunk",new() { ["operation"]=op,["offset"]=offset,["data"]=Convert.ToBase64String(buffer,0,count) });offset+=count;onProgress?.Invoke();
-                            }
+                            var buffer=ArrayPool<byte>.Shared.Rent(262144);
+                            try {
+                                while(input.Position<input.Length)
+                                {
+                                    var count=await input.ReadAsync(buffer.AsMemory(0,262144),token);await call("file_chunk",new() { ["operation"]=op,["offset"]=offset,["data"]=Convert.ToBase64String(buffer,0,count) });offset+=count;onProgress?.Invoke();
+                                }
+                            } finally { ArrayPool<byte>.Shared.Return(buffer); }
                             await CheckCueDependencies(root,pending,call);result=await call("file_finish",new() { ["operation"]=op });
                         }
                     }
@@ -419,14 +424,18 @@ public sealed partial class WindowsReplicaService
         await using var output=LanFileMutation.OpenPrivate(Path.Combine(directory,name+".source"));
         if(output.Length!=0)throw new LanFileDeferred("capture_changed");
         pending["captureIdentity"]=LanFileMutation.Identity(output);store.Put("pending:"+S(mapping["mappingId"]),path,pending);
-        var buffer=new byte[262144];
-        while(true)
+        var buffer=ArrayPool<byte>.Shared.Rent(262144);
+        try
         {
-            var read=await source.ReadAsync(buffer,token);
-            if(read==0)break;
-            await output.WriteAsync(buffer.AsMemory(0,read),token);
-            touch?.Invoke();
+            while(true)
+            {
+                var read=await source.ReadAsync(buffer.AsMemory(0,262144),token);
+                if(read==0)break;
+                await output.WriteAsync(buffer.AsMemory(0,read),token);
+                touch?.Invoke();
+            }
         }
+        finally { ArrayPool<byte>.Shared.Return(buffer); }
         await output.FlushAsync(token);output.Flush(true);
         if(output.Length!=size || FileMetadata.Stamp(source.SafeFileHandle)!=expected)throw new LanFileDeferred("source_changed_during_capture");
         pending["captureStamp"]=FileMetadata.Stamp(output.SafeFileHandle);store.Put("pending:"+S(mapping["mappingId"]),path,pending);

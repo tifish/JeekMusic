@@ -23,7 +23,8 @@ public sealed class LibraryService : ITrackSource, IDisposable
     readonly Scanner _scanner;
     readonly SemaphoreSlim _work = new(1, 1);
     readonly CancellationTokenSource _cts = new();
-    readonly MemoryMaintenance _memory = new();
+    readonly MemoryMaintenance _memory;
+    readonly bool _ownsMemory;
 
     public LibraryDb Db { get; }
     internal Sync.GroupSqlRows SyncRows { get; }
@@ -43,8 +44,10 @@ public sealed class LibraryService : ITrackSource, IDisposable
     public bool Scanning { get; private set; }
     public int UnsupportedCount { get; private set; }
 
-    public LibraryService(LibraryDb db, SettingsStore settings)
+    public LibraryService(LibraryDb db, SettingsStore settings, MemoryMaintenance? memory = null)
     {
+        _memory = memory ?? new MemoryMaintenance();
+        _ownsMemory = memory is null;
         Db = db;
         SyncRows = new(db);
         ArtistCovers = new(SyncRows);
@@ -311,7 +314,7 @@ public sealed class LibraryService : ITrackSource, IDisposable
     public void Dispose()
     {
         _cts.Cancel();
-        _memory.Dispose();
+        if (_ownsMemory) _memory.Dispose();
         Watcher.Dispose();
         _work.Wait(); // Workers only post UI updates; cancellation makes this independent of the dispatcher.
         _work.Release();

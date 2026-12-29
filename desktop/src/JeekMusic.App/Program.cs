@@ -47,5 +47,16 @@ static class Program
     }
 
     public static AppBuilder BuildAvaloniaApp() =>
-        AppBuilder.Configure<App>().UsePlatformDetect().With(Typography.FontOptions()).LogToTrace();
+        AppBuilder.Configure<App>()
+            .UsePlatformDetect()
+            .With(new Win32PlatformOptions
+            {
+                RenderingMode = [Win32RenderingMode.Software],
+            })
+            .With(new SkiaOptions
+            {
+                MaxGpuResourceSizeBytes = 32L * 1024 * 1024,
+            })
+            .With(Typography.FontOptions())
+            .LogToTrace();
 }

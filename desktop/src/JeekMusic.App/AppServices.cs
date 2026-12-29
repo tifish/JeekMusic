@@ -17,6 +17,7 @@ public sealed class AppServices : IDisposable, IAsyncDisposable
     public SettingsStore Settings { get; }
     internal Update.UpdateService Updates { get; set; }
     public LibraryDb Db { get; }
+    internal MemoryMaintenance Memory { get; }
     public LibraryService Library { get; }
     public Analysis.SmartTagService SmartTags { get; }
     public Analysis.SingingLanguageService SingingLanguages { get; }
@@ -72,7 +73,8 @@ public sealed class AppServices : IDisposable, IAsyncDisposable
         }
         Updates = new(Settings);
         using (LifecycleTimings.Measure("startupWork.libraryDb")) Db = db ?? new LibraryDb(AppPaths.Database);
-        Library = new LibraryService(Db, Settings);
+        Memory = new MemoryMaintenance(onIdleMaintenance: () => Db.TryCheckpointIdle());
+        Library = new LibraryService(Db, Settings, Memory);
         SmartTags = new Analysis.SmartTagService(Library);
         SingingLanguages = new Analysis.SingingLanguageService(Library);
         OnExit += SingingLanguages.Dispose;
@@ -112,6 +114,7 @@ public sealed class AppServices : IDisposable, IAsyncDisposable
         Settings.WriteNow();
         Settings.Dispose();
         using (LifecycleTimings.Measure("shutdown.library")) Library.Dispose();
+        Memory.Dispose();
         Db.Dispose();
         Sync.FileEditTimes.Dispose();
         return lanStopped;

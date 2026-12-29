@@ -102,6 +102,7 @@ public sealed partial class Mpv : IPlaybackEngine
         ("volume", "100"), ("replaygain", "no"),          // 软件音量不是 100 就不再逐位一致
         ("audio-pitch-correction", "no"),
         ("sub-auto", "no"), ("audio-file-auto", "no"), ("cover-art-auto", "no"),
+        ("demuxer-max-bytes", "16MiB"), ("demuxer-max-back-bytes", "4MiB"), ("cache-secs", "10"),
     ];
 
     public void Observe(string name) => ObserveProperty(_handle, 0, name, 1 /* MPV_FORMAT_STRING */);

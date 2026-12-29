@@ -132,7 +132,9 @@ class PlaybackService : MediaLibraryService() {
         }
         queue = QueueController(player, scope, sources::tracks, sources::title,
             mediaItemOf = { track, manual -> MediaItemMapper.toMediaItem(track, manual, uriResolver.resolveSync(track)) },
-            onEndedWhileLoading = { sessionPlayer.seekToNextMediaItem() }) { context ->
+            onEndedWhileLoading = { sessionPlayer.seekToNextMediaItem() },
+            tracksByIds = library::tracksByIds,
+            onWindowChanged = ::publishExtras) { context ->
             publishExtras()
             scope.launch { persistence.saveContext(context) }
         }
@@ -242,18 +244,55 @@ class PlaybackService : MediaLibraryService() {
 
     /** 恢复上次的队列，但不开始播放、也不准备，用户点播放时再准备（省电，docs/design.md §7.5）。 */
     private suspend fun restoreQueue(player: Player) {
-        val restored = persistence.restore() ?: return
+        val restored = persistence.restoreEntries() ?: return
         if (queueTouched || player.mediaItemCount > 0) return
-        val items = withContext(Dispatchers.Default) { restored.mediaItems() }
-        if (queueTouched || player.mediaItemCount > 0) return
+        val range = queue.computeWindowRange(restored.entries.size, restored.index)
+        val windowEntries = restored.entries.subList(range.first, range.last + 1)
+        val byId = withContext(Dispatchers.IO) {
+            library.tracksByIds(windowEntries.map { it.trackId }.distinct()).associateBy { it.id }
+        }
+        val windowItems = withContext(Dispatchers.Default) {
+            windowEntries.mapNotNull { entry ->
+                byId[entry.trackId]?.let { track ->
+                    MediaItemMapper.toMediaItem(track, manual = entry.manual, uri = uriResolver.resolve(track))
+                }
+            }
+        }
+        if (windowItems.isEmpty() || queueTouched || player.mediaItemCount > 0) return
+        // 若窗口内个别曲目在恢复瞬间被删除，对齐逻辑队列与窗口范围避免索引错位
+        val validEntries: List<QueueEntry>
+        val validIndex: Int
+        val validOffset: Int
+        if (windowItems.size == windowEntries.size) {
+            validEntries = restored.entries
+            validIndex = restored.index
+            validOffset = range.first
+        } else {
+            val missingWindowIds = windowEntries.mapNotNull { if (it.trackId !in byId) it.trackId else null }.toSet()
+            var adjustedIndex = 0
+            val filtered = ArrayList<QueueEntry>(restored.entries.size)
+            restored.entries.forEachIndexed { idx, entry ->
+                if (entry.trackId in missingWindowIds) return@forEachIndexed
+                if (idx == restored.index) adjustedIndex = filtered.size
+                filtered += entry
+            }
+            validEntries = filtered
+            validIndex = adjustedIndex.coerceIn(0, (filtered.size - 1).coerceAtLeast(0))
+            validOffset = range.first.coerceAtMost((filtered.size - windowItems.size).coerceAtLeast(0))
+        }
         restoring = true
         try {
-            if (!modeTouched) {
-                queue.restoreShuffle(restored.shuffle)
-                player.repeatMode = restored.repeatMode
-            }
-            player.setMediaItems(items, restored.index, restored.positionMs)
-            queue.restoreContext(restored.context)
+            queue.restoreWindowed(
+                entries = validEntries,
+                logicalStartIndex = validIndex,
+                windowItems = windowItems,
+                startOffset = validOffset,
+                positionMs = restored.positionMs,
+                shuffle = restored.shuffle,
+                repeatMode = restored.repeatMode,
+                context = restored.context,
+                applyModes = !modeTouched,
+            )
         } finally {
             restoring = false
         }
@@ -284,7 +323,11 @@ class PlaybackService : MediaLibraryService() {
             putLong(PlaybackCommands.EXTRA_SLEEP_END, status.endElapsedMs)
             putInt(PlaybackCommands.EXTRA_SLEEP_SONGS, status.songsLeft)
             putBoolean(PlaybackCommands.EXTRA_SLEEP_FINISH_SONG, status.finishSong)
-            if (::queue.isInitialized) queue.context?.let { putString(PlaybackCommands.EXTRA_SOURCE_TITLE, it.title) }
+            if (::queue.isInitialized) {
+                queue.context?.let { putString(PlaybackCommands.EXTRA_SOURCE_TITLE, it.title) }
+                putInt(PlaybackCommands.EXTRA_QUEUE_TOTAL, queue.totalCount)
+                putInt(PlaybackCommands.EXTRA_QUEUE_OFFSET, queue.windowStart)
+            }
         }
     }
 
@@ -300,7 +343,7 @@ class PlaybackService : MediaLibraryService() {
             .mapNotNull { MediaItemMapper.trackId(player.getMediaItemAt(it).mediaId) }
         playingFilesJob?.cancel()
         playingFilesJob = scope.launch {
-            val keys = ids.mapNotNull { trackDao.byId(it)?.fileKey }.toSet()
+            val keys = ids.mapNotNull { trackDao.fileKeyById(it) }.toSet()
             embedDownloaded.scheduleFor(playingFiles.update(keys))
         }
     }
@@ -346,10 +389,12 @@ class PlaybackService : MediaLibraryService() {
             .setSlots(CommandButton.SLOT_OVERFLOW)
             .build()
 
-    private fun savedItemsOf(player: Player): List<SavedQueueItem> = List(player.mediaItemCount) { i ->
-        val item = player.getMediaItemAt(i)
-        SavedQueueItem(item.mediaMetadata.extras?.getString(MediaItemMapper.EXTRA_TRACK_KEY).orEmpty(), MediaItemMapper.isManual(item))
-    }.filter { it.trackKey.isNotEmpty() }
+    private fun savedItemsOf(player: Player): List<SavedQueueItem> =
+        if (::queue.isInitialized) queue.savedItems()
+        else List(player.mediaItemCount) { i ->
+            val item = player.getMediaItemAt(i)
+            SavedQueueItem(item.mediaMetadata.extras?.getString(MediaItemMapper.EXTRA_TRACK_KEY).orEmpty(), MediaItemMapper.isManual(item))
+        }.filter { it.trackKey.isNotEmpty() }
 
     private fun saveModes(player: Player) {
         val shuffle = player.shuffleModeEnabled
@@ -358,7 +403,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun saveState(player: Player) {
-        val index = player.currentMediaItemIndex
+        val index = if (::queue.isInitialized) queue.logicalIndex() else player.currentMediaItemIndex
         val position = player.currentPosition
         if (!modeRestored && !modeTouched) {
             scope.launch { persistence.savePosition(index, position) }
@@ -378,7 +423,7 @@ class PlaybackService : MediaLibraryService() {
         }
         val items = if (pendingQueue) savedItemsOf(player) else null
         if (items == null && player.mediaItemCount == 0) return
-        val index = player.currentMediaItemIndex
+        val index = if (::queue.isInitialized) queue.logicalIndex() else player.currentMediaItemIndex
         val position = player.currentPosition
         val saveModes = modeRestored || modeTouched
         val shuffle = player.shuffleModeEnabled
@@ -694,6 +739,8 @@ object PlaybackCommands {
     const val EXTRA_SHUFFLE = "shuffle"
     const val EXTRA_SKIP_CURRENT = "skip_current"
     const val EXTRA_EMPTY = "empty"
+    const val EXTRA_QUEUE_TOTAL = "queue_total"
+    const val EXTRA_QUEUE_OFFSET = "queue_offset"
 }
 
 /** 换歌后等这么久再获取封面和歌词：快速连续切歌时只查最后停下的那首。 */

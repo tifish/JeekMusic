@@ -26,6 +26,7 @@ import com.tinyfish.jeekmusic.di.ApplicationScope
 import com.tinyfish.jeekmusic.playback.ArtworkVersions
 import com.tinyfish.jeekmusic.playback.NativeFfmpegAudio
 import dagger.hilt.android.qualifiers.ApplicationContext
+import com.tinyfish.jeekmusic.util.MemoryTrimRegistry
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -40,8 +41,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.MessageDigest
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -55,6 +56,10 @@ private class BoundedLruCache<K, V>(private val maxSize: Int) {
     @Synchronized fun get(key: K): V? = map[key]
     @Synchronized fun put(key: K, value: V): V? = map.put(key, value)
     @Synchronized fun remove(key: K): V? = map.remove(key)
+    @Synchronized fun removeIf(predicate: (Map.Entry<K, V>) -> Boolean) {
+        map.entries.removeIf(predicate)
+    }
+    @Synchronized fun size(): Int = map.size
     @Synchronized fun evictAll() = map.clear()
 }
 
@@ -134,6 +139,12 @@ class CoverStore private constructor(
     private val onArtworkVersionsBump: (Collection<Long>) -> Unit,
     trackKeyCacheEnabled: Boolean = false,
     coldExtractionConcurrency: Int = DEFAULT_COLD_EXTRACTION_CONCURRENCY,
+    presenceCacheMaxSize: Int = DEFAULT_PRESENCE_CACHE_MAX_SIZE,
+    folderCacheMaxSize: Int = DEFAULT_FOLDER_CACHE_MAX_SIZE,
+    private val maxDiskCacheBytes: Long = DEFAULT_MAX_DISK_CACHE_BYTES,
+    private val diskTrimWriteInterval: Int = DEFAULT_DISK_TRIM_WRITE_INTERVAL,
+    private val touchIntervalMs: Long = DEFAULT_TOUCH_INTERVAL_MS,
+    memoryTrimRegistry: MemoryTrimRegistry? = null,
 ) {
     @Inject constructor(
         @ApplicationContext context: Context,
@@ -144,6 +155,7 @@ class CoverStore private constructor(
         editor: AudioFileEditor,
         uriResolver: AudioUriResolver,
         @ApplicationScope appScope: CoroutineScope,
+        memoryTrimRegistry: MemoryTrimRegistry,
     ) : this(
         context = context,
         trackDao = trackDao,
@@ -158,6 +170,7 @@ class CoverStore private constructor(
         readEmbedded = { track -> readEmbeddedFromDevice(context, track, uriResolver) },
         scaleAndWrite = CoverStore::writeScaledBitmap,
         onArtworkVersionsBump = ArtworkVersions::bump,
+        memoryTrimRegistry = memoryTrimRegistry,
     )
 
     constructor(
@@ -199,6 +212,11 @@ class CoverStore private constructor(
         onArtworkVersionsBump: (Collection<Long>) -> Unit = {},
         trackKeyCacheEnabled: Boolean = true,
         coldExtractionConcurrency: Int = DEFAULT_COLD_EXTRACTION_CONCURRENCY,
+        presenceCacheMaxSize: Int = DEFAULT_PRESENCE_CACHE_MAX_SIZE,
+        folderCacheMaxSize: Int = DEFAULT_FOLDER_CACHE_MAX_SIZE,
+        maxDiskCacheBytes: Long = DEFAULT_MAX_DISK_CACHE_BYTES,
+        diskTrimWriteInterval: Int = DEFAULT_DISK_TRIM_WRITE_INTERVAL,
+        touchIntervalMs: Long = DEFAULT_TOUCH_INTERVAL_MS,
     ) : this(
         context = null,
         trackDao = trackDao,
@@ -215,6 +233,11 @@ class CoverStore private constructor(
         onArtworkVersionsBump = onArtworkVersionsBump,
         trackKeyCacheEnabled = trackKeyCacheEnabled,
         coldExtractionConcurrency = coldExtractionConcurrency,
+        presenceCacheMaxSize = presenceCacheMaxSize,
+        folderCacheMaxSize = folderCacheMaxSize,
+        maxDiskCacheBytes = maxDiskCacheBytes,
+        diskTrimWriteInterval = diskTrimWriteInterval,
+        touchIntervalMs = touchIntervalMs,
     )
 
     // 旧版本只看一首歌就缓存"没有封面"，同专辑其他文件里的封面会被漏掉：换个目录重建缓存
@@ -231,20 +254,26 @@ class CoverStore private constructor(
             }
         }
     }
-    private val locks = ConcurrentHashMap<String, Mutex>()
+    /** 固定 64 槽分段锁：避免大曲库下按专辑键无限增长的 Mutex Map。 */
+    private val lockStripes = Array(LOCK_STRIPE_COUNT) { Mutex() }
+    private fun lockFor(key: String): Mutex = lockStripes[key.hashCode() and (LOCK_STRIPE_COUNT - 1)]
+
     /** 限制并发冷提取数量，避免多首不同专辑歌曲同时冷加载时争抢 SAF/TagLib/解码资源导致集体延迟出图。 */
     private val coldExtractionSemaphore = Semaphore(coldExtractionConcurrency.coerceAtLeast(1))
 
-    /** 内存中的封面存在状态缓存（"$cacheKey:$size" -> 是否有图），避免热点路径反复加锁与磁盘 stat。 */
-    private val presence = ConcurrentHashMap<String, Boolean>()
+    /** 内存中的封面存在状态有界 LRU 缓存（"$cacheKey:$size" -> 是否有图），避免热点路径反复加锁与磁盘 stat。 */
+    private val presence = BoundedLruCache<String, Boolean>(presenceCacheMaxSize.coerceAtLeast(1))
 
     /** trackId -> cacheKey 缓存，供封面快速路径命中正/负缓存时跳过 SQLite 点查。 */
     private val trackCacheKeys = BoundedLruCache<Long, String>(1024)
     private val trackKeyCacheReady = AtomicBoolean(trackKeyCacheEnabled)
     private val trackGeneration = AtomicLong(0)
 
-    /** folderId -> LibraryFolderEntity 缓存，减少封面查找时反复查询 library_folder 表。 */
-    private val folderCache = ConcurrentHashMap<Long, LibraryFolderEntity>()
+    /** folderId -> LibraryFolderEntity 有界 LRU 缓存，减少封面查找时反复查询 library_folder 表。 */
+    private val folderCache = BoundedLruCache<Long, LibraryFolderEntity>(folderCacheMaxSize.coerceAtLeast(1))
+
+    private val diskWritesSinceTrim = AtomicInteger(0)
+    private val diskTrimRunning = AtomicBoolean(false)
 
     private class InFlightListing(
         val deferred: CompletableDeferred<IndexedListResult>,
@@ -259,6 +288,7 @@ class CoverStore private constructor(
     private val listings = BoundedLruCache<String, IndexedDirectoryListing>(64)
 
     init {
+        memoryTrimRegistry?.register { trimMemory() }
         if (db != null && appScope != null) {
             appScope.launch(Dispatchers.IO) {
                 // 仅监听 library_folder 表变更；track 表的非封面字段更新（大小、内嵌歌词标记、修改时间精度、
@@ -269,22 +299,100 @@ class CoverStore private constructor(
                     },
                 )
                 trackKeyCacheReady.set(true)
+                trimDiskCacheIfNeeded(force = true)
             }
         }
     }
 
+    /** 系统内存紧张或退后台时释放可重建的内存索引缓存。 */
+    fun trimMemory() {
+        trackGeneration.incrementAndGet()
+        trackCacheKeys.evictAll()
+        presence.evictAll()
+        folderCache.evictAll()
+        clearAllListings()
+    }
+
+    internal fun presenceCacheSize(): Int = presence.size()
+    internal fun folderCacheSize(): Int = folderCache.size()
+
     internal fun onTablesInvalidated(tables: Set<String>) {
         if ("library_folder" in tables) {
-            folderCache.clear()
+            folderCache.evictAll()
             trackGeneration.incrementAndGet()
             trackCacheKeys.evictAll()
             clearAllListings()
-            presence.entries.removeIf { !it.value }
+            presence.removeIf { !it.value }
         }
     }
 
     private suspend fun cachedFolder(id: Long): LibraryFolderEntity? =
-        folderCache[id] ?: folderDao.byId(id)?.also { folderCache[id] = it }
+        folderCache.get(id) ?: folderDao.byId(id)?.also { folderCache.put(id, it) }
+
+    private fun touchCacheFile(file: File) {
+        val now = System.currentTimeMillis()
+        if (touchIntervalMs <= 0L || now - file.lastModified() >= touchIntervalMs) {
+            file.setLastModified(now)
+        }
+    }
+
+    private fun onDiskCacheWritten() {
+        if (maxDiskCacheBytes <= 0L) return
+        val writes = diskWritesSinceTrim.incrementAndGet()
+        if (diskTrimWriteInterval <= 1 || writes >= diskTrimWriteInterval) {
+            diskWritesSinceTrim.set(0)
+            trimDiskCacheIfNeeded(force = true)
+        }
+    }
+
+    /**
+     * 按 LRU 清理 `cacheDir/artwork2`：总字节超过 [maxDiskCacheBytes] 时按 `lastModified` 升序删旧文件，
+     * 收缩至 80% 目标水位并同步移除对应的 [presence] 条目，避免频繁触发磁盘扫描。
+     */
+    internal fun trimDiskCacheIfNeeded(force: Boolean = false) {
+        if (maxDiskCacheBytes <= 0L) return
+        if (!force && diskWritesSinceTrim.get() < diskTrimWriteInterval) return
+        if (!diskTrimRunning.compareAndSet(false, true)) return
+        try {
+            val files = cacheDir.listFiles { file ->
+                file.isFile && file.name != NONE_MIGRATION_MARKER
+            } ?: return
+            var totalBytes = 0L
+            for (f in files) totalBytes += f.length()
+            if (totalBytes <= maxDiskCacheBytes) return
+            val targetBytes = (maxDiskCacheBytes * DISK_TRIM_TARGET_RATIO).toLong().coerceAtLeast(0L)
+            files.sortBy { it.lastModified() }
+            for (f in files) {
+                if (totalBytes <= targetBytes) break
+                val len = f.length()
+                if (f.delete()) {
+                    totalBytes -= len
+                    evictPresenceForFileName(f.name)
+                }
+            }
+        } finally {
+            diskTrimRunning.set(false)
+        }
+    }
+
+    private fun evictPresenceForFileName(name: String) {
+        when {
+            name.endsWith(".jpg") -> {
+                val base = name.removeSuffix(".jpg")
+                val sep = base.lastIndexOf('_')
+                if (sep > 0) {
+                    val key = base.substring(0, sep)
+                    val size = base.substring(sep + 1)
+                    presence.remove("$key:$size")
+                }
+            }
+            name.endsWith(NONE_SUFFIX) -> {
+                val key = name.removeSuffix(NONE_SUFFIX)
+                presence.remove("$key:$SMALL_PX")
+                presence.remove("$key:$LARGE_PX")
+            }
+        }
+    }
 
     private data class FastLookupHit(val file: File?)
 
@@ -293,11 +401,12 @@ class CoverStore private constructor(
         val key = trackCacheKeys.get(trackId) ?: return null
         val size = if (large) LARGE_PX else SMALL_PX
         val stateKey = "$key:$size"
-        return when (presence[stateKey]) {
+        return when (presence.get(stateKey)) {
             false -> FastLookupHit(null)
             true -> {
                 val file = File(cacheDir, "${key}_$size.jpg").takeIf { it.exists() }
                 if (file != null) {
+                    touchCacheFile(file)
                     FastLookupHit(file)
                 } else {
                     presence.remove(stateKey)
@@ -350,21 +459,28 @@ class CoverStore private constructor(
         val stateKey = "$key:$size"
         val file = File(cacheDir, "${key}_$size.jpg")
         val otherFile = File(cacheDir, "${key}_$otherSize.jpg")
-        when (presence[stateKey]) {
-            true -> if (file.exists()) return file else presence.remove(stateKey)
+        when (presence.get(stateKey)) {
+            true -> if (file.exists()) {
+                touchCacheFile(file)
+                return file
+            } else {
+                presence.remove(stateKey)
+            }
             false -> return null
             null -> {}
         }
         if (file.exists()) {
-            presence[stateKey] = true
+            presence.put(stateKey, true)
+            touchCacheFile(file)
             return file
         }
         val none = File(cacheDir, "$key$NONE_SUFFIX")
         if (none.exists()) {
-            presence[stateKey] = false
+            presence.put(stateKey, false)
             return null
         }
-        locks.getOrPut(key) { Mutex() }.withLock {
+        var wroteDisk = false
+        lockFor(key).withLock {
             if (!file.exists() && !none.exists()) {
                 coldExtractionSemaphore.withPermit {
                     if (!file.exists() && !none.exists()) {
@@ -372,7 +488,10 @@ class CoverStore private constructor(
                             is CoverLookup.Found -> {
                                 // 写缓存失败（存储空间满）返回 null，不记"没有封面"；
                                 // 仅当图片本身不可解码（false）且另一尺寸无有效缓存时才记无封面。
-                                if (scaleAndWrite(lookup.bytes, size, file) == false && !otherFile.exists()) {
+                                val written = scaleAndWrite(lookup.bytes, size, file)
+                                if (written == true) {
+                                    wroteDisk = true
+                                } else if (written == false && !otherFile.exists()) {
                                     runCatching { none.createNewFile() }
                                 }
                             }
@@ -387,13 +506,14 @@ class CoverStore private constructor(
                 }
             }
         }
+        if (wroteDisk) onDiskCacheWritten()
         return if (file.exists()) {
-            presence[stateKey] = true
+            presence.put(stateKey, true)
             file
         } else {
             if (none.exists()) {
-                presence[stateKey] = false
-                if (!otherFile.exists()) presence["$key:$otherSize"] = false
+                presence.put(stateKey, false)
+                if (!otherFile.exists()) presence.put("$key:$otherSize", false)
             }
             null
         }
@@ -540,15 +660,15 @@ class CoverStore private constructor(
         trackGeneration.incrementAndGet()
         trackCacheKeys.evictAll()
         clearAllListings()
-        folderCache.clear()
-        presence.entries.removeIf { !it.value }
+        folderCache.evictAll()
+        presence.removeIf { !it.value }
     }
 
     /** 艺术家/归属规则重建后（如 [com.tinyfish.jeekmusic.data.scanner.LibraryScanner.rebuildArtists]），仅清理曲目键与负缓存。 */
     fun invalidateTrackKeys() {
         trackGeneration.incrementAndGet()
         trackCacheKeys.evictAll()
-        presence.entries.removeIf { !it.value }
+        presence.removeIf { !it.value }
     }
 
     /** 曲目从数据库删除后移除对应 trackId 的键缓存，不影响其他曲目。 */
@@ -592,7 +712,7 @@ class CoverStore private constructor(
         for (track in updated.distinctBy { cacheKey(it) }) {
             val key = cacheKey(track)
             updatedKeys += key
-            locks.getOrPut(key) { Mutex() }.withLock {
+            lockFor(key).withLock {
                 deleteNoneMarkers(key)
                 for (size in listOf(SMALL_PX, LARGE_PX)) {
                     File(cacheDir, "${key}_$size.jpg").delete()
@@ -605,10 +725,10 @@ class CoverStore private constructor(
             val key = cacheKey(track)
             if (key in updatedKeys) continue
             var clearedNegative = false
-            locks.getOrPut(key) { Mutex() }.withLock {
+            lockFor(key).withLock {
                 if (deleteNoneMarkers(key)) clearedNegative = true
                 for (size in listOf(SMALL_PX, LARGE_PX)) {
-                    if (presence["$key:$size"] == false) {
+                    if (presence.get("$key:$size") == false) {
                         presence.remove("$key:$size")
                         clearedNegative = true
                     }
@@ -682,7 +802,7 @@ class CoverStore private constructor(
         val bumpIds = LinkedHashSet<Long>()
         for (track in affectedTracks.values.distinctBy { cacheKey(it) }) {
             val key = cacheKey(track)
-            locks.getOrPut(key) { Mutex() }.withLock {
+            lockFor(key).withLock {
                 deleteNoneMarkers(key)
                 for (size in listOf(SMALL_PX, LARGE_PX)) {
                     File(cacheDir, "${key}_$size.jpg").delete()
@@ -903,7 +1023,7 @@ class CoverStore private constructor(
 
     private suspend fun invalidate(track: TrackEntity) {
         val key = cacheKey(track)
-        locks.getOrPut(key) { Mutex() }.withLock {
+        lockFor(key).withLock {
             deleteNoneMarkers(key)
             for (size in listOf(SMALL_PX, LARGE_PX)) {
                 File(cacheDir, "${key}_$size.jpg").delete()
@@ -931,15 +1051,21 @@ class CoverStore private constructor(
 
     private suspend fun replaceCache(track: TrackEntity, jpeg: ByteArray) {
         val key = cacheKey(track)
-        locks.getOrPut(key) { Mutex() }.withLock {
+        var wroteDisk = false
+        lockFor(key).withLock {
             deleteNoneMarkers(key)
             for (size in listOf(SMALL_PX, LARGE_PX)) {
                 val file = File(cacheDir, "${key}_$size.jpg")
                 file.delete()
-                if (scaleAndWrite(jpeg, size, file) == true) presence["$key:$size"] = true
-                else presence.remove("$key:$size")
+                if (scaleAndWrite(jpeg, size, file) == true) {
+                    presence.put("$key:$size", true)
+                    wroteDisk = true
+                } else {
+                    presence.remove("$key:$size")
+                }
             }
         }
+        if (wroteDisk) onDiskCacheWritten()
         onArtworkVersionsBump(coverGroupIds(track))
     }
 
@@ -951,6 +1077,13 @@ class CoverStore private constructor(
         private const val LEGACY_NONE_SUFFIX = ".none"
         private const val NONE_SUFFIX = ".none2"
         private const val NONE_MIGRATION_MARKER = ".none2_migrated"
+        private const val LOCK_STRIPE_COUNT = 64
+        private const val DISK_TRIM_TARGET_RATIO = 0.80
+        internal const val DEFAULT_PRESENCE_CACHE_MAX_SIZE = 2048
+        internal const val DEFAULT_FOLDER_CACHE_MAX_SIZE = 2048
+        internal const val DEFAULT_MAX_DISK_CACHE_BYTES = 128L * 1024 * 1024
+        internal const val DEFAULT_DISK_TRIM_WRITE_INTERVAL = 32
+        internal const val DEFAULT_TOUCH_INTERVAL_MS = 60_000L
         internal const val DEFAULT_COLD_EXTRACTION_CONCURRENCY = 4
 
         /** 找同专辑封面时最多看几个文件：专辑一般不会更大，避免误把几百首归成一张"专辑"时逐个读文件。 */

@@ -44,6 +44,29 @@ data class TrackSignature(
     @ColumnInfo(name = "media_store_id") val mediaStoreId: Long = 0L,
 )
 
+/** 断点续播恢复队列时用于校验存在性的轻量投影，避免一次拉取全量 26 列 TrackEntity。 */
+data class TrackQueueRef(
+    val id: Long,
+    @ColumnInfo(name = "track_key") val trackKey: String,
+)
+
+/** 文件夹封面同步所需的轻量卷与目录投影。 */
+data class TrackVolumePath(
+    @ColumnInfo(name = "track_key") val trackKey: String,
+    @ColumnInfo(name = "volume_name") val volumeName: String,
+    @ColumnInfo(name = "relative_path") val relativePath: String,
+)
+
+/** 用户数据与分析特征同步所需的轻量曲目投影（6 列替代全表 26 列）。 */
+data class TrackSyncInfo(
+    @ColumnInfo(name = "track_key") val trackKey: String,
+    val size: Long,
+    @ColumnInfo(name = "duration_ms") val durationMs: Long,
+    @ColumnInfo(name = "start_ms") val startMs: Long?,
+    @ColumnInfo(name = "cue_track_no") val cueTrackNo: Int?,
+    @ColumnInfo(name = "date_modified") val dateModified: Long,
+)
+
 @Dao
 interface FolderDao {
     @Insert
@@ -123,6 +146,21 @@ interface TrackDao {
 
     @Query("SELECT * FROM track WHERE track_key IN (:keys)")
     suspend fun byTrackKeys(keys: List<String>): List<TrackEntity>
+
+    @Query("SELECT id, track_key FROM track WHERE track_key IN (:keys)")
+    suspend fun queueRefsByTrackKeys(keys: List<String>): List<TrackQueueRef>
+
+    @Query("SELECT file_key FROM track WHERE id = :id")
+    suspend fun fileKeyById(id: Long): String?
+
+    @Query("SELECT track_key FROM track")
+    suspend fun allTrackKeys(): List<String>
+
+    @Query("SELECT track_key, volume_name, relative_path FROM track")
+    suspend fun allVolumePaths(): List<TrackVolumePath>
+
+    @Query("SELECT track_key, size, duration_ms, start_ms, cue_track_no, date_modified FROM track")
+    suspend fun allSyncInfo(): List<TrackSyncInfo>
 
     @Query("SELECT * FROM track")
     suspend fun all(): List<TrackEntity>

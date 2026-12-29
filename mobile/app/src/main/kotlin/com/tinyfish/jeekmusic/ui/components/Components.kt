@@ -64,6 +64,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -72,6 +73,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import coil3.compose.LocalPlatformContext
+import coil3.request.ImageRequest
+import coil3.size.Precision
 import com.tinyfish.jeekmusic.R
 import com.tinyfish.jeekmusic.data.cover.ArtworkRequest
 import com.tinyfish.jeekmusic.ui.theme.activeSurface
@@ -101,14 +105,21 @@ fun Artwork(uri: Uri?, size: Dp, modifier: Modifier = Modifier, cornerRadius: Dp
             // App 内歌曲封面通过挂起式 ArtworkFetcher 直连 CoverStore（绕过 ArtworkProvider 的同步阻塞）；
             // 文件夹自定义本地图片等非 track URI 仍走默认 Coil Fetcher。
             // 换过封面的歌曲版本号递增，只有受影响的封面缓存键变化并重新加载（需求 C-3）。
+            val context = LocalPlatformContext.current
+            val targetPx = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(1) }
             val versions = ArtworkVersions.versions.collectAsState()
-            val model by remember(uri) {
+            val request by remember(uri, targetPx, context) {
                 derivedStateOf {
-                    ArtworkRequest.fromUri(uri, versions.value) ?: ArtworkVersions.withVersion(uri, versions.value)
+                    val data = ArtworkRequest.fromUri(uri, versions.value) ?: ArtworkVersions.withVersion(uri, versions.value)
+                    ImageRequest.Builder(context)
+                        .data(data)
+                        .size(targetPx, targetPx)
+                        .precision(Precision.INEXACT)
+                        .build()
                 }
             }
             AsyncImage(
-                model = model,
+                model = request,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),

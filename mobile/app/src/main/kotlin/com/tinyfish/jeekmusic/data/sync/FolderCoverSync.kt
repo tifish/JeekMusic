@@ -9,7 +9,7 @@ import androidx.room.withTransaction
 import com.tinyfish.jeekmusic.data.cover.CoverStore
 import com.tinyfish.jeekmusic.data.cover.folderCovers
 import com.tinyfish.jeekmusic.data.db.JeekDatabase
-import com.tinyfish.jeekmusic.data.db.TrackEntity
+import com.tinyfish.jeekmusic.util.StreamingIo
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
@@ -63,7 +63,7 @@ internal class FolderCoverSync(
         if (info.outWidth !in 1..512 || info.outHeight !in 1..512) return null
         val tmp = File.createTempFile("incoming-", ".tmp", images.apply { mkdirs() })
         try {
-            tmp.writeBytes(bytes)
+            StreamingIo.writeFileBytes(tmp, bytes)
             if (!tmp.renameTo(file) && !file.isFile) throw IOException("Cannot save folder thumbnail")
         } finally { tmp.delete() }
         return hash
@@ -75,7 +75,7 @@ internal class FolderCoverSync(
         val seeds = mutableMapOf<String, GroupSeed>()
         private val unresolved = mutableSetOf<String>()
 
-        suspend fun capture(tracks: Map<String, TrackEntity>) {
+        suspend fun capture(trackKeys: Set<String>) {
             for (map in routes) {
                 val names = before.asMap().keys.map { it.name.removePrefix("edit:") }
                     .filter { it.startsWith(map.local) }.distinct()
@@ -92,10 +92,10 @@ internal class FolderCoverSync(
                     val file = when {
                         choice.startsWith("image:cover-") && '/' !in choice -> File(images, choice.removePrefix("image:"))
                         track.isNotEmpty() && GroupUserData.isCoverReference(key.removePrefix(GroupUserData.FOLDER_COVER_PREFIX) + track) ->
-                            tracks[choice]?.let { covers.cachedFile(it, false) }
+                            if (choice in trackKeys) db.trackDao().byTrackKey(choice)?.let { covers.cachedFile(it, false) } else null
                         else -> null
                     }
-                    val bytes = try { file?.takeIf { it.length() in 1..300000 }?.readBytes() } catch (_: IOException) { null }
+                    val bytes = try { file?.let { StreamingIo.readFileBytesLimited(it, 300_000) } } catch (_: IOException) { null }
                     if (bytes == null) { unresolved += name; continue }
                     val value = JSONObject().put("track", track).put("image", Base64.getEncoder().encodeToString(bytes))
                     seeds[key] = GroupSeed(GroupUserData.canonical(value), file!!.lastModified())
@@ -143,12 +143,12 @@ internal class FolderCoverSync(
         }
     }
 
-    suspend fun frame(tracks: Map<String, TrackEntity>) = Frame(store.data.first(), mappings()).also { it.capture(tracks) }
+    suspend fun frame(trackKeys: Set<String>) = Frame(store.data.first(), mappings()).also { it.capture(trackKeys) }
 
     suspend fun refreshAutomatic(peer: String, client: LanProtocol) {
         val routes = mappings(peer)
         if (routes.isEmpty()) return
-        val tracks = db.trackDao().all()
+        val tracks = db.trackDao().allVolumePaths()
         for (map in routes) {
             val paths = mutableSetOf("")
             for (song in tracks) {

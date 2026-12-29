@@ -5,6 +5,7 @@ import android.util.AtomicFile
 import com.jeektools.sync.DiscoveredLanServer
 import com.jeektools.sync.LanServerIdentity
 import com.jeektools.sync.MeshTrust
+import com.tinyfish.jeekmusic.util.AtomicFileCommit
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -82,28 +83,24 @@ class LanSyncStore @Inject constructor(@ApplicationContext context: Context, pri
     private val _liveRoutes = MutableStateFlow<Map<String, LanConnectionRoute>>(emptyMap())
     val liveRoutes = _liveRoutes.asStateFlow()
     init {
-        val bytes = try { file.readFully() } catch (e: FileNotFoundException) {
+        val rawText = try { AtomicFileCommit.readUtf8(file) } catch (e: FileNotFoundException) {
             if (file.baseFile.exists() || File(file.baseFile.path + ".bak").exists() || File(file.baseFile.path + ".new").exists()) throw e
             null
         }
-        val original = bytes?.let { JSONObject(it.toString(Charsets.UTF_8)) } ?: JSONObject()
+        val original = rawText?.let(::JSONObject) ?: JSONObject()
         val migrated = LanPeerSettings.migrate(original)
-        if (migrated.toString() != original.toString()) {
-            if (bytes != null && original.optInt("schemaVersion") < LanPeerSettings.VERSION) {
+        val migratedText = migrated.toString()
+        if (migratedText != original.toString()) {
+            if (rawText != null && original.optInt("schemaVersion") < LanPeerSettings.VERSION) {
                 val backup = AtomicFile(File(context.filesDir, "lan-sync-v1.json"))
-                if (!backup.baseFile.exists()) writeFile(backup, bytes)
+                if (!backup.baseFile.exists()) writeFile(backup, rawText)
             }
-            writeFile(file, migrated.toString().toByteArray(Charsets.UTF_8))
+            writeFile(file, migratedText)
         }
         data = migrated
     }
-    private fun writeFile(target: AtomicFile, bytes: ByteArray) {
-        val stream = target.startWrite()
-        try {
-            stream.write(bytes); stream.fd.sync(); target.finishWrite(stream)
-            if (File(target.baseFile.path + ".new").exists() || !target.baseFile.readBytes().contentEquals(bytes))
-                throw IOException("Sync settings commit verification failed")
-        } catch (e: Exception) { target.failWrite(stream); throw e }
+    private fun writeFile(target: AtomicFile, content: CharSequence) {
+        AtomicFileCommit.writeUtf8AndVerify(target, content, "Sync settings commit verification failed")
     }
     @Synchronized fun read(): JSONObject = JSONObject(data.toString())
     @Synchronized fun update(acceptLegacyConnection: Boolean = true, change: (JSONObject) -> Unit) {
@@ -112,7 +109,7 @@ class LanSyncStore @Inject constructor(@ApplicationContext context: Context, pri
         change(next)
         if (acceptLegacyConnection && before != next.optJSONObject("connection")?.toString()) LanPeerSettings.importLegacyConnection(next)
         LanPeerSettings.normalize(next)
-        writeFile(file, next.toString().toByteArray(Charsets.UTF_8)); data = next
+        writeFile(file, next.toString()); data = next
         _revision.update { it + 1 }
     }
     fun peers(): List<JSONObject> = LanPeerSettings.rows(read())

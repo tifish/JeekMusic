@@ -844,4 +844,75 @@ class CoverStoreTest {
         assertEquals(2, store.albumOf(c2).size)
         assertArrayEquals("comp-cover".toByteArray(), store.cachedFileByIdBlocking(c2.id, large = false)!!.readBytes())
     }
+
+    @Test
+    fun presenceAndFolderCache_areBoundedByMaxSize_andTrimMemoryClearsThem() = runBlocking {
+        val folders = (1L..10L).map { id -> folder(id) }
+        val tracks = (1L..10L).map { id -> track(id, folderId = id, album = "Album$id") }
+        val store = CoverStore(
+            cacheRoot = temp.newFolder("cache-bounded-maps"),
+            trackDao = fakeTrackDao({ tracks }),
+            folderDao = fakeFolderDao({ folders }),
+            readEmbedded = { t -> CoverLookup.Found("img-${t.id}".toByteArray()) },
+            presenceCacheMaxSize = 4,
+            folderCacheMaxSize = 3,
+        )
+
+        for (t in tracks) {
+            assertNotNull(store.cachedFile(t, large = false))
+        }
+        assertTrue(store.presenceCacheSize() <= 4)
+        assertTrue(store.folderCacheSize() <= 3)
+
+        store.trimMemory()
+        assertEquals(0, store.presenceCacheSize())
+        assertEquals(0, store.folderCacheSize())
+    }
+
+    @Test
+    fun diskCacheLru_evictsOldestFilesWhenExceedingBudget_andClearsPresence() = runBlocking {
+        val cacheRoot = temp.newFolder("cache-disk-lru")
+        val tracks = (1L..5L).map { id -> track(id, album = "DiskAlbum$id") }
+        val payload = ByteArray(100) { it.toByte() }
+        val extractionCalls = AtomicInteger(0)
+        val store = CoverStore(
+            cacheRoot = cacheRoot,
+            trackDao = fakeTrackDao({ tracks }),
+            folderDao = fakeFolderDao({ listOf(folder()) }),
+            readEmbedded = {
+                extractionCalls.incrementAndGet()
+                CoverLookup.Found(payload)
+            },
+            maxDiskCacheBytes = 350L,
+            diskTrimWriteInterval = 1,
+            touchIntervalMs = 0L,
+        )
+
+        val artworkDir = File(cacheRoot, "artwork2")
+        val files = ArrayList<File>()
+        for ((index, t) in tracks.take(3).withIndex()) {
+            val file = store.cachedFile(t, large = false)!!
+            file.setLastModified(1_000L + index * 1_000L)
+            files += file
+        }
+        // 访问第 1 首使其变新（模拟 LRU 命中刷新 lastModified）
+        assertNotNull(store.cachedFile(tracks[0], large = false))
+        files[0].setLastModified(10_000L)
+
+        // 写入第 4 首（总计 400B > 350B），应按 LRU 淘汰最旧的第 2 首（tracks[1]）并收缩至 <= 80%（<= 280B）
+        val fourth = store.cachedFile(tracks[3], large = false)!!
+        fourth.setLastModified(20_000L)
+        store.trimDiskCacheIfNeeded(force = true)
+
+        val remainingJpgs = artworkDir.listFiles { f -> f.isFile && f.name.endsWith(".jpg") }.orEmpty()
+        assertTrue(remainingJpgs.sumOf { it.length() } <= 350L)
+        assertTrue(files[0].exists())
+        assertTrue(fourth.exists())
+        assertFalse(files[1].exists())
+
+        // 被淘汰的 tracks[1] 对应的 presence 也应已清理，再次访问可重新提取恢复
+        val beforeCalls = extractionCalls.get()
+        assertNotNull(store.cachedFile(tracks[1], large = false))
+        assertEquals(beforeCalls + 1, extractionCalls.get())
+    }
 }

@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
@@ -40,6 +41,17 @@ internal fun ColorScheme.backgroundStops(background: MusicBackground): List<Colo
             if (dark) surface else shade(surfaceContainerLow, 0.035f),
             field,
         )
+    }
+}
+
+/** 按归一化纵向位置 [fraction]（0=顶部，1=底部）插值返回 NowPlaying 渐变背景色。 */
+internal fun ColorScheme.nowPlayingColorAt(fraction: Float): Color {
+    val stops = backgroundStops(MusicBackground.NowPlaying)
+    val clamped = fraction.coerceIn(0f, 1f)
+    return if (clamped <= 0.5f) {
+        lerp(stops[0], stops[1], clamped * 2f)
+    } else {
+        lerp(stops[1], stops[2], (clamped - 0.5f) * 2f)
     }
 }
 

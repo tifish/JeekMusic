@@ -5,6 +5,7 @@ import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
@@ -44,11 +45,34 @@ class PlayerFactory @Inject constructor(
             .build()
 
         return ExoPlayer.Builder(context, renderersFactory)
+            .setLoadControl(createAudioLoadControl())
             .setMediaSourceFactory(JeekMediaSourceFactory(context, uriResolver))
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .setSkipSilenceEnabled(false)
             .build()
+    }
+
+    internal companion object {
+        const val MIN_BUFFER_MS = 5_000
+        const val MAX_BUFFER_MS = 15_000
+        const val BUFFER_FOR_PLAYBACK_MS = 1_000
+        const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 2_000
+        const val TARGET_BUFFER_BYTES = 6 * 1024 * 1024
+
+        /** 面向本地纯音频的缓冲控制，收紧默认视频向 50s / 131MB 内存占用。 */
+        @OptIn(UnstableApi::class)
+        fun createAudioLoadControl(): DefaultLoadControl =
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    MIN_BUFFER_MS,
+                    MAX_BUFFER_MS,
+                    BUFFER_FOR_PLAYBACK_MS,
+                    BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
+                )
+                .setTargetBufferBytes(TARGET_BUFFER_BYTES)
+                .setPrioritizeTimeOverSizeThresholds(false)
+                .build()
     }
 }

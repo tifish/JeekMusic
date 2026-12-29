@@ -10,6 +10,7 @@ import com.tinyfish.jeekmusic.data.db.TrackSearchEntry
 import com.tinyfish.jeekmusic.data.scanner.MediaStoreSource
 import com.tinyfish.jeekmusic.data.scanner.SortKeys
 import com.tinyfish.jeekmusic.di.ApplicationScope
+import com.tinyfish.jeekmusic.util.MemoryTrimRegistry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -106,6 +107,7 @@ class LibrarySearch @Inject constructor(
     private val dao: SearchDao,
     private val trackDao: TrackDao,
     @param:ApplicationScope private val appScope: CoroutineScope,
+    memoryTrimRegistry: MemoryTrimRegistry,
 ) {
     private val matcher by lazy { InitialsMatcher(SortKeys.android()) }
     private val trackGeneration = AtomicLong(0L)
@@ -115,6 +117,10 @@ class LibrarySearch @Inject constructor(
     @Volatile private var cachedArtists: List<ArtistEntity>? = null
 
     init {
+        memoryTrimRegistry.register {
+            cachedTracks = null
+            cachedArtists = null
+        }
         appScope.launch(Dispatchers.IO) {
             db.invalidationTracker.addObserver(
                 object : InvalidationTracker.Observer(arrayOf("track", "artist")) {

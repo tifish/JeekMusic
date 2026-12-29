@@ -1,18 +1,21 @@
 package com.tinyfish.jeekmusic
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.util.Log
 import androidx.room.InvalidationTracker
 import androidx.work.Configuration
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
+import coil3.memory.MemoryCache
 import com.tinyfish.jeekmusic.data.cover.ArtworkFetcher
 import com.tinyfish.jeekmusic.data.cover.ArtworkKeyer
 import com.tinyfish.jeekmusic.data.cover.CoverStore
 import com.tinyfish.jeekmusic.data.db.JeekDatabase
 import com.tinyfish.jeekmusic.data.filter.SongSorter
 import com.tinyfish.jeekmusic.startup.StartupSnapshot
+import com.tinyfish.jeekmusic.util.MemoryTrimRegistry
 import dagger.Lazy
 import dagger.hilt.android.HiltAndroidApp
 import javax.inject.Inject
@@ -29,14 +32,30 @@ class JeekApp : Application(), Configuration.Provider, SingletonImageLoader.Fact
     @Inject lateinit var lanSync: Lazy<com.tinyfish.jeekmusic.data.sync.LanSyncService>
     @Inject lateinit var songSorter: Lazy<SongSorter>
     @Inject lateinit var coverStore: Lazy<CoverStore>
+    @Inject lateinit var memoryTrimRegistry: MemoryTrimRegistry
 
     override fun newImageLoader(context: PlatformContext): ImageLoader =
         ImageLoader.Builder(context)
+            .memoryCache {
+                MemoryCache.Builder()
+                    .maxSizeBytes(coilMemoryCacheBytes(Runtime.getRuntime().maxMemory()))
+                    .build()
+            }
+            // App 内封面均由 CoverStore 持久化在 cacheDir/artwork2，禁用 Coil 默认磁盘缓存避免双份落盘
+            .diskCache(null)
             .components {
                 add(ArtworkKeyer())
                 add(ArtworkFetcher.Factory { coverStore.get() })
             }
             .build()
+
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            memoryTrimRegistry.dispatch(level)
+        }
+    }
 
     /**
      * 主线程上只发起两个后台任务，都不等待（docs/design.md §9.2）：
@@ -67,7 +86,15 @@ class JeekApp : Application(), Configuration.Provider, SingletonImageLoader.Fact
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder().setMinimumLoggingLevel(Log.INFO).build()
 
-    private companion object {
+    internal companion object {
+        const val COIL_MEMORY_CACHE_PERCENT = 0.10
+        const val COIL_MEMORY_CACHE_MIN_BYTES = 16L * 1024 * 1024
+        const val COIL_MEMORY_CACHE_MAX_BYTES = 32L * 1024 * 1024
+
+        fun coilMemoryCacheBytes(maxHeapBytes: Long): Long =
+            (maxHeapBytes * COIL_MEMORY_CACHE_PERCENT).toLong()
+                .coerceIn(COIL_MEMORY_CACHE_MIN_BYTES, COIL_MEMORY_CACHE_MAX_BYTES)
+
         val CORE_OBSERVED_TABLES = arrayOf(
             "library_folder",
             "track",

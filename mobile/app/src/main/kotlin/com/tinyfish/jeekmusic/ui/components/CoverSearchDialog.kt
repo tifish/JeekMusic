@@ -1,7 +1,9 @@
 package com.tinyfish.jeekmusic.ui.components
 
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import androidx.core.graphics.scale
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -85,7 +87,7 @@ fun CoverSearchDialog(track: TrackEntity, viewModel: TrackMenuViewModel, onlineC
                             val bytes = viewModel.coverThumbnail(c)
                             val thumb = if (bytes != null) {
                                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                                    decodeSampledCoverThumbnail(bytes, COVER_THUMB_MAX_PX)?.asImageBitmap()
                                 }
                             } else null
                             if (thumb != null && results.none { it.first.thumbUrl == c.thumbUrl }) {
@@ -175,4 +177,36 @@ private fun CoverCell(candidate: CoverCandidate, thumb: ImageBitmap, onClick: ()
             maxLines = 1,
         )
     }
+}
+
+private const val COVER_THUMB_MAX_PX = 256
+
+/** 计算 2 的幂次下采样倍数，确保解码尺寸贴近但不远大于目标边长 [targetSidePx]。 */
+internal fun calculateCoverSampleSize(width: Int, height: Int, targetSidePx: Int): Int {
+    if (width <= 0 || height <= 0 || targetSidePx <= 0) return 1
+    var sampleSize = 1
+    val maxSide = maxOf(width, height)
+    while (maxSide / (sampleSize * 2) >= targetSidePx) {
+        sampleSize *= 2
+    }
+    return sampleSize
+}
+
+/** 按目标边长下采样解码封面缩略图，避免高分辨率原图整块解码引发 OOM。 */
+private fun decodeSampledCoverThumbnail(bytes: ByteArray, targetSidePx: Int): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    val options = BitmapFactory.Options().apply {
+        inSampleSize = calculateCoverSampleSize(bounds.outWidth, bounds.outHeight, targetSidePx)
+    }
+    val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
+    val maxSide = maxOf(decoded.width, decoded.height)
+    if (maxSide <= targetSidePx) return decoded
+    val scale = targetSidePx.toFloat() / maxSide
+    val w = (decoded.width * scale).toInt().coerceAtLeast(1)
+    val h = (decoded.height * scale).toInt().coerceAtLeast(1)
+    val scaled = decoded.scale(w, h)
+    if (scaled !== decoded) decoded.recycle()
+    return scaled
 }

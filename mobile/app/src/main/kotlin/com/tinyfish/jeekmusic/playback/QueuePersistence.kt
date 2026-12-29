@@ -36,6 +36,16 @@ data class RestoredQueue(
     val context: QueueContext? = null,
 )
 
+/** 轻量断点续播快照：仅校验 id 与 track_key，窗口外曲目不加载完整 TrackEntity。 */
+data class RestoredQueueEntries(
+    val entries: List<QueueEntry>,
+    val index: Int,
+    val positionMs: Long,
+    val shuffle: Boolean,
+    val repeatMode: Int,
+    val context: QueueContext? = null,
+)
+
 /** 保存的队列条目：歌曲的 track_key 和是否手动添加的。 */
 data class SavedQueueItem(val trackKey: String, val manual: Boolean)
 
@@ -111,6 +121,35 @@ class QueuePersistence @Inject constructor(
         return RestoredModes(
             shuffle = prefs[Keys.SHUFFLE] ?: false,
             repeatMode = prefs[Keys.REPEAT] ?: 0,
+        )
+    }
+
+    /** 轻量恢复队列条目（仅查 id/track_key 投影），供滑动窗口按需加载窗口内曲目。 */
+    suspend fun restoreEntries(): RestoredQueueEntries? {
+        val keys = queueDao.trackKeys()
+        if (keys.isEmpty()) return null
+        val byKey = keys.chunked(500).flatMap { trackDao.queueRefsByTrackKeys(it) }.associateBy { it.trackKey }
+        val prefs = context.playbackStore.data.first()
+        val savedIndex = prefs[Keys.INDEX] ?: 0
+        val savedManual = prefs[Keys.MANUAL].orEmpty().split(',').mapNotNull { it.toIntOrNull() }.toSet()
+        val entries = ArrayList<QueueEntry>(keys.size)
+        var index = 0
+        var positionMs = prefs[Keys.POSITION] ?: 0L
+        keys.forEachIndexed { i, key ->
+            val ref = byKey[key] ?: return@forEachIndexed
+            if (i == savedIndex) index = entries.size
+            entries += QueueEntry(ref.id, ref.trackKey, manual = i in savedManual)
+        }
+        if (entries.isEmpty()) return null
+        if (byKey[keys.getOrNull(savedIndex)] == null) positionMs = 0
+        val source = QueueSource.decode(prefs[Keys.SOURCE])
+        return RestoredQueueEntries(
+            entries = entries,
+            index = index.coerceIn(0, entries.lastIndex),
+            positionMs = positionMs,
+            shuffle = prefs[Keys.SHUFFLE] ?: false,
+            repeatMode = prefs[Keys.REPEAT] ?: 0,
+            context = source?.let { QueueContext(it, prefs[Keys.SOURCE_TITLE].orEmpty(), prefs[Keys.SOURCE_ANCHOR], prefs[Keys.SOURCE_PENDING] ?: false) },
         )
     }
 

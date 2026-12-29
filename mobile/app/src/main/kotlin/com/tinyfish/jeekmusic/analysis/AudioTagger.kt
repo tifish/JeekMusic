@@ -21,6 +21,8 @@ class AudioTagger @Inject constructor(
     @param:ApplicationContext private val context: Context,
 ) {
     private var session: OrtSession? = null
+    /** 跨 10 秒切片复用的堆外缓冲区，避免逐片重复 allocateDirect。 */
+    private var validBuffer: ByteBuffer? = null
 
     @Synchronized
     fun analyze(pcm: FloatArray, sampleRate: Int = SAMPLE_RATE, checkCancelled: () -> Unit = {}): ModelScores? {
@@ -46,13 +48,14 @@ class AudioTagger @Inject constructor(
         val ort = session ?: createSession(env).also { session = it }
         val windows = ArrayList<ModelScores>(chunks.size)
         val sum = DoubleArray(Clap2Model.EMBEDDING_DIM)
+        val validBytes = validBuffer ?: ByteBuffer.allocateDirect(Clap2Model.MAX_PATCHES).also { validBuffer = it }
 
         for ((start, len) in chunks) {
             checkCancelled()
             val patch = Clap2Model.extractPatches(pcm, start, len)
-            val validBytes = ByteBuffer.allocateDirect(Clap2Model.MAX_PATCHES)
+            validBytes.clear()
             for (b in patch.patchValid) validBytes.put(if (b) 1.toByte() else 0.toByte())
-            validBytes.rewind()
+            validBytes.flip()
             OnnxTensor.createTensor(env, FloatBuffer.wrap(patch.patches), PATCHES_SHAPE).use { tPatches ->
                 OnnxTensor.createTensor(env, LongBuffer.wrap(patch.patchCoord), COORD_SHAPE).use { tCoord ->
                     OnnxTensor.createTensor(env, validBytes, VALID_SHAPE, ai.onnxruntime.OnnxJavaType.BOOL).use { tValid ->
@@ -78,6 +81,7 @@ class AudioTagger @Inject constructor(
     fun close() {
         session?.close()
         session = null
+        validBuffer = null
     }
 
     private fun createSession(env: OrtEnvironment): OrtSession {

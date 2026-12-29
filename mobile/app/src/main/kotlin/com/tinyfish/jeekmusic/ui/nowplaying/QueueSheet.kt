@@ -101,7 +101,7 @@ fun QueueSheet(viewModel: PlayerViewModel, state: PlayerUiState, onDismiss: () -
                     contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                 ) {
                     Text(
-                        stringResource(R.string.queue_count, state.currentIndex + 1, state.queue.size),
+                        stringResource(R.string.queue_count, state.queueOffset + state.currentIndex + 1, state.displayQueueSize),
                         Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                         style = MaterialTheme.typography.labelSmall,
                     )

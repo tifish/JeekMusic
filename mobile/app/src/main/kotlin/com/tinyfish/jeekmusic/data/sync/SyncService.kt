@@ -21,6 +21,8 @@ import com.tinyfish.jeekmusic.data.scanner.LibraryScanner
 import com.tinyfish.jeekmusic.data.settings.ScanConfig
 import com.tinyfish.jeekmusic.data.settings.SettingsRepository
 import com.tinyfish.jeekmusic.di.ApplicationScope
+import com.tinyfish.jeekmusic.util.AtomicFileCommit
+import com.tinyfish.jeekmusic.util.StreamingIo
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -124,7 +126,7 @@ class SyncService @Inject constructor(
         if (loaded) return
         val stored = db.syncJournalDao().read()
         if(!adapterSettings.contains("legacy_directory")) adapterSettings.edit().putBoolean("legacy_directory",stored!=null || journal.baseFile.exists()).apply()
-        metadata = stored?.let(::JSONObject) ?: runCatching { JSONObject(journal.readFully().toString(Charsets.UTF_8)) }.getOrDefault(JSONObject())
+        metadata = stored?.let(::JSONObject) ?: runCatching { JSONObject(AtomicFileCommit.readUtf8(journal)) }.getOrDefault(JSONObject())
         lastSavedJournal = stored
         previous = metadata.optJSONObject("state")?.let(SyncFormat::stateFromJson) ?: SyncState()
         ids = metadata.optJSONObject("playlist_ids") ?: JSONObject()
@@ -233,7 +235,7 @@ class SyncService @Inject constructor(
                 val folders = db.folderDao().all()
                 if (folders.isEmpty() && incoming==null && directory) return@withLock 0
                 val roots = folders.map { BackupRefs.Root(it.volumeName, it.relativePath) }
-                val tracks = db.trackDao().all()
+                val tracks = db.trackDao().allSyncInfo()
                 val refToKey = tracks.map { reference(it.trackKey, roots).lowercase() to it.trackKey }.groupBy { it.first }
                     .filterValues { it.size == 1 }.mapValues { it.value.single().second }
                 val matcher = BackupRefs.Matcher(refToKey)
@@ -242,7 +244,7 @@ class SyncService @Inject constructor(
                 val remotes = mutableListOf<SyncFile>()
                 incoming?.let { remotes += it.copy(state = SyncMerge.normalizeReferences(it.state, ::canonical)) }
                 if(directory) File(context.filesDir, "lan-inbox.json").takeIf { it.exists() }?.let { file ->
-                    SyncFormat.parse(file.readText())?.let { f -> remotes += f.copy(state = SyncMerge.normalizeReferences(f.state, ::canonical)) }
+                    StreamingIo.readFileUtf8Limited(file, MAX_SYNC_FILE_BYTES)?.let(SyncFormat::parse)?.let { f -> remotes += f.copy(state = SyncMerge.normalizeReferences(f.state, ::canonical)) }
                 }
                 for (folder in if(directory) folders else emptyList()) {
                     val files = tree.list(folder, DocumentTree.appPath(folder, "sync")).filter { it.name.endsWith(".json") && !it.name.endsWith(".features.json") }
@@ -379,14 +381,14 @@ class SyncService @Inject constructor(
         return false
     }
 
-    private suspend fun shareFeatures(folders: List<LibraryFolderEntity>, tracks: List<TrackEntity>, roots: List<BackupRefs.Root>, match: (String) -> String?, incoming: JSONObject? = null, export: Boolean = false, notify: Boolean = true): JSONObject {
+    private suspend fun shareFeatures(folders: List<LibraryFolderEntity>, tracks: List<TrackSyncInfo>, roots: List<BackupRefs.Root>, match: (String) -> String?, incoming: JSONObject? = null, export: Boolean = false, notify: Boolean = true): JSONObject {
         if(folders.isEmpty() && incoming==null && !export) return JSONObject()
         val byKey = tracks.associateBy { it.trackKey }
         var imported = false
         val featureInputs = folders.flatMap { folder -> tree.list(folder, DocumentTree.appPath(folder, "sync")).filter { it.name.endsWith(".features.json") && it.name != SyncFormat.featuresFileName(device.id) }
             .mapNotNull { file -> runCatching { JSONObject(tree.readLimited(folder, file.documentId, 32_000_000)?.toString(Charsets.UTF_8) ?: "") }.getOrNull() } }.toMutableList()
         incoming?.let(featureInputs::add)
-        if(incoming==null) File(context.filesDir, "lan-inbox.features.json").takeIf { it.exists() }?.let { file -> runCatching { JSONObject(file.readText()) }.getOrNull()?.let(featureInputs::add) }
+        if(incoming==null) File(context.filesDir, "lan-inbox.features.json").takeIf { it.exists() }?.let { file -> runCatching { StreamingIo.readFileUtf8Limited(file, MAX_SYNC_FILE_BYTES)?.let(::JSONObject) }.getOrNull()?.let(featureInputs::add) }
         for (json in featureInputs) {
             if (json.optInt("format") != 2 || json.optInt("analyzer_version") != TagRepository.ANALYZER_VERSION) continue
             val items = json.optJSONObject("items") ?: continue
@@ -441,7 +443,7 @@ class SyncService @Inject constructor(
             val result = JSONObject().put("state", SyncFormat.toJson(SyncFile(device, System.currentTimeMillis(), state)))
             val roots=folders.map { BackupRefs.Root(it.volumeName,it.relativePath) }
             result.getJSONObject("state").put("vocal_languages", LanguageExchange(db).export { reference(it, roots) })
-            if(includeFeatures) result.put("features",shareFeatures(emptyList(),db.trackDao().all(),roots,{ null },export=true))
+            if(includeFeatures) result.put("features",shareFeatures(emptyList(),db.trackDao().allSyncInfo(),roots,{ null },export=true))
             saveJournal()
             result
         }
@@ -452,8 +454,8 @@ class SyncService @Inject constructor(
         syncNow(directoryRequested=false,incoming=state,incomingFeatures=payload.optJSONObject("features"))
         mutex.withLock {
             val roots = db.folderDao().all().map { BackupRefs.Root(it.volumeName,it.relativePath) }
-            val references = db.trackDao().all().groupBy { reference(it.trackKey,roots).lowercase() }
-                .filterValues { it.size == 1 }.mapValues { it.value.single().trackKey }
+            val references = db.trackDao().allTrackKeys().groupBy { reference(it,roots).lowercase() }
+                .filterValues { it.size == 1 }.mapValues { it.value.single() }
             val matcher = BackupRefs.Matcher(references)
             LanguageExchange(db).accept(payload.getJSONObject("state").optJSONObject("vocal_languages")) { matcher.match(it.lowercase()) }
         }
@@ -521,10 +523,10 @@ class SyncService @Inject constructor(
         val roots = db.folderDao().all().map { BackupRefs.Root(it.volumeName, it.relativePath) }
         val rows = GroupSqlRows(db)
         db.withTransaction {
-            for (track in db.trackDao().all()) {
-                val raw = reference(track.trackKey, roots)
-                val old = if (BackupRefs.isManagedReference(raw)) canonicalMeshReference(raw) else "device:${device.id}/local:${track.trackKey}"
-                rows.put("binding-references", track.trackKey, JSONObject().put("reference", old).toString())
+            for (trackKey in db.trackDao().allTrackKeys()) {
+                val raw = reference(trackKey, roots)
+                val old = if (BackupRefs.isManagedReference(raw)) canonicalMeshReference(raw) else "device:${device.id}/local:$trackKey"
+                rows.put("binding-references", trackKey, JSONObject().put("reference", old).toString())
             }
             metadata.put("group_pending_binding", mapping); saveJournal()
         }
@@ -567,9 +569,9 @@ class SyncService @Inject constructor(
         val roots = folders.map { BackupRefs.Root(it.volumeName, it.relativePath) }
         var historicalMap = emptyMap<String, String>()
         fun canonical(value: String): String = canonicalMeshReference(value).let { historicalMap[it] ?: historicalMap[value] ?: it }
-        val tracks = db.trackDao().all()
+        val tracks = db.trackDao().allSyncInfo()
         val byKey = tracks.associateBy { it.trackKey }
-        val folderFrame = if (captureLocal) folderArt.frame(byKey) else null
+        val folderFrame = if (captureLocal) folderArt.frame(byKey.keys) else null
         val librarySignatures = tracks.map { "${it.trackKey}:${it.size}:${it.dateModified}:${it.durationMs}:${it.startMs}" }
         val references = tracks.associate { track ->
             val reference = reference(track.trackKey, roots)
@@ -587,7 +589,7 @@ class SyncService @Inject constructor(
             }
             historicalMap = moves
         }
-        fun cachedFeatureSeed(row: TrackFeaturesEntity, track: TrackEntity): Pair<String, String> {
+        fun cachedFeatureSeed(row: TrackFeaturesEntity, track: TrackSyncInfo): Pair<String, String> {
             val startMs = track.startMs ?: 0L
             val cached = featureSeedCache[row.trackKey]
             if (cached != null && cached.row == row && cached.size == track.size && cached.durationMs == track.durationMs && cached.startMs == startMs) {
@@ -734,13 +736,13 @@ class SyncService @Inject constructor(
             val restored = p.copy(updatedAt = System.currentTimeMillis())
             val nextPrevious = previous.copy(playlists = previous.playlists + (p.uid to restored))
             val roots = db.folderDao().all().map { BackupRefs.Root(it.volumeName, it.relativePath) }
-            val tracks = db.trackDao().all()
-            val references = tracks.associate { track ->
-                val ref = reference(track.trackKey, roots)
-                track.trackKey to if (BackupRefs.isManagedReference(ref)) canonicalMeshReference(ref) else "device:${device.id}/local:${track.trackKey}"
+            val tracks = db.trackDao().allTrackKeys()
+            val references = tracks.associate { trackKey ->
+                val ref = reference(trackKey, roots)
+                trackKey to if (BackupRefs.isManagedReference(ref)) canonicalMeshReference(ref) else "device:${device.id}/local:$trackKey"
             }
             val canonicalIndex = references.entries.groupBy { it.value }.filterValues { it.size == 1 }.mapValues { it.value.single().key }
-            val matcher = BackupRefs.Matcher(tracks.associate { reference(it.trackKey, roots).lowercase() to it.trackKey })
+            val matcher = BackupRefs.Matcher(tracks.associate { reference(it, roots).lowercase() to it })
             fun matchRestored(value: String) = canonicalIndex[value] ?: canonicalIndex[canonicalMeshReference(value)] ?: matcher.match(value.lowercase())
             var committed = false
             try {
@@ -764,6 +766,8 @@ class SyncService @Inject constructor(
     )
 
     companion object {
+        private const val MAX_SYNC_FILE_BYTES = 32_000_000
+
         internal fun materializeCacheBatch(
             cacheMutations: List<GroupMutation>,
             stamp: Long,

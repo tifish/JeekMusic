@@ -2,11 +2,13 @@ package com.tinyfish.jeekmusic.data.online
 
 import android.os.SystemClock
 import com.tinyfish.jeekmusic.BuildConfig
+import com.tinyfish.jeekmusic.util.StreamingIo
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -25,6 +27,8 @@ object Http {
     private const val TIMEOUT_MS = 15_000
     private const val RETRIES = 2
     private const val RETRY_DELAY_MS = 2_000L
+    private const val MAX_TEXT_BYTES = 8 * 1024 * 1024
+    private const val MAX_BINARY_BYTES = 16 * 1024 * 1024
 
     /** 服务暂时不可用（503，多半是限流）。 */
     class Unavailable(url: String) : IOException("HTTP 503 for $url")
@@ -36,17 +40,21 @@ object Http {
     fun text(url: String, headers: Map<String, String> = emptyMap(), body: String? = null, timeoutMs: Int = TIMEOUT_MS): String? {
         repeat(RETRIES) {
             try {
-                return connect(url, headers, body, timeoutMs) { it.readBytes().toString(Charsets.UTF_8) }
+                return connect(url, headers, body, timeoutMs) {
+                    StreamingIo.readUtf8Limited(it, MAX_TEXT_BYTES, throwOnExceed = true)
+                }
             } catch (_: Unavailable) {
                 Thread.sleep(RETRY_DELAY_MS)
             }
         }
-        return connect(url, headers, body, timeoutMs) { it.readBytes().toString(Charsets.UTF_8) }
+        return connect(url, headers, body, timeoutMs) {
+            StreamingIo.readUtf8Limited(it, MAX_TEXT_BYTES, throwOnExceed = true)
+        }
     }
 
     /** 下载图片等二进制内容；失败时返回 null。 */
     fun bytes(url: String, headers: Map<String, String> = emptyMap(), timeoutMs: Int = TIMEOUT_MS): ByteArray? =
-        runCatching { connect(url, headers, null, timeoutMs) { it.readBytes() } }.getOrNull()
+        runCatching { connect(url, headers, null, timeoutMs) { StreamingIo.readBytesLimited(it, MAX_BINARY_BYTES) } }.getOrNull()
 
     fun <T> connect(url: String, headers: Map<String, String>, body: String?, timeoutMs: Int, read: (InputStream) -> T): T? {
         val connection = URL(url).openConnection() as HttpURLConnection
@@ -59,7 +67,9 @@ object Http {
                 connection.requestMethod = "POST"
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
-                connection.outputStream.use { it.write(body.toByteArray()) }
+                connection.outputStream.use { out ->
+                    OutputStreamWriter(out, Charsets.UTF_8).use { writer -> writer.write(body) }
+                }
             }
             return when (val code = connection.responseCode) {
                 200 -> connection.inputStream.use(read)

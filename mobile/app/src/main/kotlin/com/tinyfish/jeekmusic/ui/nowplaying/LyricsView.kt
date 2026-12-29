@@ -30,18 +30,21 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -55,6 +58,7 @@ import com.tinyfish.jeekmusic.data.lyrics.LrcParser
 import com.tinyfish.jeekmusic.data.lyrics.Lyrics
 import com.tinyfish.jeekmusic.ui.components.formatDuration
 import com.tinyfish.jeekmusic.ui.components.verticalScrollbar
+import com.tinyfish.jeekmusic.ui.theme.nowPlayingColorAt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlin.math.abs
@@ -131,9 +135,24 @@ fun LyricsView(
                 }
             }
         }
+        var topFraction by remember { mutableFloatStateOf(DEFAULT_LYRICS_TOP_FRACTION) }
+        var bottomFraction by remember { mutableFloatStateOf(DEFAULT_LYRICS_BOTTOM_FRACTION) }
+        val colorScheme = MaterialTheme.colorScheme
+        val topFadeColor = remember(colorScheme, topFraction) { colorScheme.nowPlayingColorAt(topFraction) }
+        val bottomFadeColor = remember(colorScheme, bottomFraction) { colorScheme.nowPlayingColorAt(bottomFraction) }
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize().verticalEdgeFade(),
+            modifier = Modifier
+                .fillMaxSize()
+                .onGloballyPositioned { coords ->
+                    val rootHeight = coords.findRootCoordinates().size.height
+                    if (rootHeight > 0) {
+                        val bounds = coords.boundsInRoot()
+                        topFraction = (bounds.top / rootHeight).coerceIn(0f, 1f)
+                        bottomFraction = (bounds.bottom / rootHeight).coerceIn(0f, 1f)
+                    }
+                }
+                .verticalEdgeFade(topFadeColor, bottomFadeColor),
             // 上下各留半屏，第一行和最后一行也能滚到中间
             contentPadding = PaddingValues(vertical = maxHeight / 2),
         ) {
@@ -220,21 +239,40 @@ private fun SeekGuide(timeMs: Long, onPlay: () -> Unit, modifier: Modifier = Mod
     }
 }
 
-/** 上下边缘渐变淡出：避免歌词在页头与控制区之间生硬截断。 */
-private fun Modifier.verticalEdgeFade(): Modifier = this
-    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-    .drawWithContent {
-        drawContent()
-        drawRect(
-            brush = Brush.verticalGradient(
-                0f to Color.Transparent,
-                0.10f to Color.Black,
-                0.90f to Color.Black,
-                1f to Color.Transparent,
-            ),
-            blendMode = BlendMode.DstIn,
-        )
-    }
+/**
+ * 上下边缘渐变淡出：直接在内容之上叠加与当前播放页背景色对齐的垂直渐变遮罩，
+ * 避免 [androidx.compose.ui.graphics.CompositingStrategy.Offscreen] 整屏离屏离画布分配。
+ */
+private fun Modifier.verticalEdgeFade(
+    topColor: Color,
+    bottomColor: Color,
+    edgeFraction: Float = 0.10f,
+): Modifier = this.drawWithContent {
+    drawContent()
+    val fadeHeight = size.height * edgeFraction
+    if (fadeHeight <= 0f) return@drawWithContent
+    drawRect(
+        brush = Brush.verticalGradient(
+            colors = listOf(topColor, topColor.copy(alpha = 0f)),
+            startY = 0f,
+            endY = fadeHeight,
+        ),
+        topLeft = Offset.Zero,
+        size = Size(size.width, fadeHeight),
+    )
+    drawRect(
+        brush = Brush.verticalGradient(
+            colors = listOf(bottomColor.copy(alpha = 0f), bottomColor),
+            startY = size.height - fadeHeight,
+            endY = size.height,
+        ),
+        topLeft = Offset(0f, size.height - fadeHeight),
+        size = Size(size.width, fadeHeight),
+    )
+}
+
+private const val DEFAULT_LYRICS_TOP_FRACTION = 0.22f
+private const val DEFAULT_LYRICS_BOTTOM_FRACTION = 0.72f
 
 /** 把第 [index] 行的中心滚到 [anchor]（相对列表顶部的像素）。不在屏幕上时先跳过去再微调。 */
 private suspend fun LazyListState.centerOn(index: Int, anchor: Int) {
@@ -250,11 +288,24 @@ private suspend fun LazyListState.centerOn(index: Int, anchor: Int) {
 @Composable
 private fun PlainLyrics(lyrics: Lyrics, onTap: () -> Unit, modifier: Modifier) {
     val listState = rememberLazyListState()
+    var topFraction by remember { mutableFloatStateOf(DEFAULT_LYRICS_TOP_FRACTION) }
+    var bottomFraction by remember { mutableFloatStateOf(DEFAULT_LYRICS_BOTTOM_FRACTION) }
+    val colorScheme = MaterialTheme.colorScheme
+    val topFadeColor = remember(colorScheme, topFraction) { colorScheme.nowPlayingColorAt(topFraction) }
+    val bottomFadeColor = remember(colorScheme, bottomFraction) { colorScheme.nowPlayingColorAt(bottomFraction) }
     LazyColumn(
         modifier
             .fillMaxSize()
             .pointerInput(onTap) { detectTapGestures { onTap() } }
-            .verticalEdgeFade()
+            .onGloballyPositioned { coords ->
+                val rootHeight = coords.findRootCoordinates().size.height
+                if (rootHeight > 0) {
+                    val bounds = coords.boundsInRoot()
+                    topFraction = (bounds.top / rootHeight).coerceIn(0f, 1f)
+                    bottomFraction = (bounds.bottom / rootHeight).coerceIn(0f, 1f)
+                }
+            }
+            .verticalEdgeFade(topFadeColor, bottomFadeColor)
             .verticalScrollbar(listState)
             .testTag("lyrics"),
         state = listState,

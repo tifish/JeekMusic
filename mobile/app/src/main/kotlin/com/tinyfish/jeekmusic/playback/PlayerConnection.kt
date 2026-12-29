@@ -63,10 +63,17 @@ data class PlayerUiState(
     val repeat: RepeatMode = RepeatMode.OFF,
     val queue: List<QueueItem> = emptyList(),
     val currentIndex: Int = -1,
+    /** 完整逻辑队列总曲目数（窗口化超长队列时大于等于 [queue].size）。 */
+    val queueTotal: Int = 0,
+    /** 当前 [queue] 在完整逻辑队列中的起始偏移。 */
+    val queueOffset: Int = 0,
     val sleepTimer: SleepTimerState = SleepTimerState(),
     /** 队列来自的列表的名称（需求 P-15）；null 表示没有。 */
     val sourceTitle: String? = null,
-)
+) {
+    val displayQueueSize: Int
+        get() = maxOf(queueTotal, queue.size)
+}
 
 /**
  * 睡眠定时状态（需求 P-8）：[endElapsedMs] 是 SystemClock.elapsedRealtime() 时间，0 表示不按时间；
@@ -335,6 +342,8 @@ class PlayerConnection @Inject constructor(
         _state.value = _state.value.copy(
             sleepTimer = sleepTimerFrom(extras),
             sourceTitle = extras.getString(PlaybackCommands.EXTRA_SOURCE_TITLE),
+            queueTotal = extras.getInt(PlaybackCommands.EXTRA_QUEUE_TOTAL, _state.value.queue.size),
+            queueOffset = extras.getInt(PlaybackCommands.EXTRA_QUEUE_OFFSET, 0),
         )
     }
 
@@ -372,6 +381,8 @@ class PlayerConnection @Inject constructor(
             },
             queue = if (rebuildQueue) buildQueue(player) else previous.queue,
             currentIndex = player.currentMediaItemIndex,
+            queueTotal = extras?.getInt(PlaybackCommands.EXTRA_QUEUE_TOTAL, previous.queueTotal) ?: previous.queueTotal,
+            queueOffset = extras?.getInt(PlaybackCommands.EXTRA_QUEUE_OFFSET, previous.queueOffset) ?: previous.queueOffset,
             sleepTimer = extras?.let(::sleepTimerFrom) ?: previous.sleepTimer,
             sourceTitle = previous.sourceTitle,
         )

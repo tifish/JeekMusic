@@ -28,7 +28,9 @@ import com.tinyfish.jeekmusic.data.settings.SettingsRepository
 import com.tinyfish.jeekmusic.data.settings.SongSort
 import com.tinyfish.jeekmusic.data.settings.TagFilter
 import com.tinyfish.jeekmusic.di.ApplicationScope
+import com.tinyfish.jeekmusic.util.MemoryTrimRegistry
 import com.tinyfish.jeekmusic.util.NaturalOrderComparator
+import com.tinyfish.jeekmusic.util.WeightedLruCache
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -71,27 +73,37 @@ class LibraryRepository @Inject constructor(
     private val sorter: SongSorter,
     private val settings: SettingsRepository,
     @param:ApplicationScope private val appScope: CoroutineScope,
+    memoryTrimRegistry: MemoryTrimRegistry,
 ) {
-    private data class DirectoryCacheKey(
-        val folderId: Long,
-        val path: String,
-        val filter: TagFilter,
-        val order: SongOrder,
-    )
+    private sealed interface TrackListCacheKey {
+        data class Directory(
+            val folderId: Long,
+            val path: String,
+            val filter: TagFilter,
+            val order: SongOrder,
+        ) : TrackListCacheKey
 
-    private data class ArtistTracksCacheKey(
-        val nameKey: String,
-        val filter: TagFilter,
-        val order: SongOrder,
-    )
+        data class ArtistTracks(
+            val nameKey: String,
+            val filter: TagFilter,
+            val order: SongOrder,
+        ) : TrackListCacheKey
+    }
 
-    private val directoryCache = LruCache<DirectoryCacheKey, DirectoryContent>(32)
-    private val artistTracksCache = LruCache<ArtistTracksCacheKey, List<TrackEntity>>(32)
+    /** 按总 TrackEntity 条数共享限容（上限 4,000 条），避免多目录/多艺术家大列表驻留内存。 */
+    private val trackListCache = WeightedLruCache<TrackListCacheKey, Any>(MAX_CACHED_TRACKS) { value ->
+        when (value) {
+            is DirectoryContent -> value.tracks.size.coerceAtLeast(1)
+            is List<*> -> value.size.coerceAtLeast(1)
+            else -> 1
+        }
+    }
     private val artistCache = LruCache<String, ArtistEntity>(64)
     private val dbGeneration = AtomicLong(0L)
     private val cacheReady = AtomicBoolean(false)
 
     init {
+        memoryTrimRegistry.register { clearCaches() }
         // 异步注册表失效监听，避免构造阶段在主线程等待数据库打开锁；就绪前不写缓存，保证绝无陈旧数据。
         appScope.launch(Dispatchers.IO) {
             db.invalidationTracker.addObserver(
@@ -100,8 +112,7 @@ class LibraryRepository @Inject constructor(
                 ) {
                     override fun onInvalidated(tables: Set<String>) {
                         dbGeneration.incrementAndGet()
-                        directoryCache.evictAll()
-                        artistTracksCache.evictAll()
+                        trackListCache.evictAll()
                         if ("artist" in tables || "track_artist" in tables || "track" in tables) {
                             artistCache.evictAll()
                         }
@@ -110,6 +121,12 @@ class LibraryRepository @Inject constructor(
             )
             cacheReady.set(true)
         }
+    }
+
+    /** 系统退后台或内存紧张时清空可重建的曲目/目录/艺术家缓存。 */
+    fun clearCaches() {
+        trackListCache.evictAll()
+        artistCache.evictAll()
     }
 
     /** 根级音乐文件夹；歌曲数只算符合筛选的（需求 M-6），文件夹本身总是显示。 */
@@ -190,8 +207,8 @@ class LibraryRepository @Inject constructor(
     fun cachedDirectory(folderId: Long, path: String): DirectoryContent? {
         if (!cacheReady.get()) return null
         val current = settings.latest ?: return null
-        val key = DirectoryCacheKey(folderId, path, current.tagFilter, SongOrder(current.songSort, current.sortReversed))
-        return directoryCache.get(key)
+        val key = TrackListCacheKey.Directory(folderId, path, current.tagFilter, SongOrder(current.songSort, current.sortReversed))
+        return trackListCache.get(key) as? DirectoryContent
     }
 
     fun directory(folderId: Long, path: String): Flow<DirectoryContent> {
@@ -228,7 +245,7 @@ class LibraryRepository @Inject constructor(
                 tracks = sortDirectoryTracks(tracks, sort),
             )
             if (cacheReady.get() && dbGeneration.get() == gen) {
-                directoryCache.put(DirectoryCacheKey(folderId, path, filter, sort), content)
+                trackListCache.put(TrackListCacheKey.Directory(folderId, path, filter, sort), content)
             }
             content
         }.distinctUntilChanged().flowOn(Dispatchers.Default)
@@ -238,7 +255,7 @@ class LibraryRepository @Inject constructor(
     fun directoryTracks(folderId: Long, path: String): Flow<List<TrackEntity>> =
         combine(trackDao.observeInDirectory(folderId, path), tagFilter.allowedKeys, tagFilter.filter, sorter.order) { direct, allowed, filter, sort ->
             if (cacheReady.get()) {
-                directoryCache.get(DirectoryCacheKey(folderId, path, filter, sort))?.let { return@combine it.tracks }
+                (trackListCache.get(TrackListCacheKey.Directory(folderId, path, filter, sort)) as? DirectoryContent)?.let { return@combine it.tracks }
             }
             sortDirectoryTracks(direct.filterByTags(allowed) { it.trackKey }, sort)
         }.distinctUntilChanged().flowOn(Dispatchers.Default)
@@ -270,11 +287,12 @@ class LibraryRepository @Inject constructor(
     fun cachedArtist(nameKey: String): ArtistEntity? = if (cacheReady.get()) artistCache.get(nameKey) else null
 
     /** 命中最近打开过的同艺术家且筛选/排序/曲库均未变化时，供界面首帧直接展示，避免切标签白屏。 */
+    @Suppress("UNCHECKED_CAST")
     fun cachedArtistTracks(nameKey: String): List<TrackEntity>? {
         if (!cacheReady.get()) return null
         val current = settings.latest ?: return null
-        val key = ArtistTracksCacheKey(nameKey, current.tagFilter, SongOrder(current.songSort, current.sortReversed))
-        return artistTracksCache.get(key)
+        val key = TrackListCacheKey.ArtistTracks(nameKey, current.tagFilter, SongOrder(current.songSort, current.sortReversed))
+        return trackListCache.get(key) as? List<TrackEntity>
     }
 
     fun artist(nameKey: String): Flow<ArtistEntity?> = artistDao.observeByNameKey(nameKey).map { entity ->
@@ -290,7 +308,7 @@ class LibraryRepository @Inject constructor(
             val gen = dbGeneration.get()
             val sorted = sorter.sorted(tracks.filterByTags(allowed) { it.trackKey }, sort) { it }
             if (cacheReady.get() && dbGeneration.get() == gen) {
-                artistTracksCache.put(ArtistTracksCacheKey(nameKey, filter, sort), sorted)
+                trackListCache.put(TrackListCacheKey.ArtistTracks(nameKey, filter, sort), sorted)
             }
             sorted
         }.distinctUntilChanged().flowOn(Dispatchers.Default)
@@ -323,5 +341,9 @@ class LibraryRepository @Inject constructor(
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
             )
         }
+    }
+
+    internal companion object {
+        const val MAX_CACHED_TRACKS = 4_000
     }
 }

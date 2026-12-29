@@ -451,11 +451,11 @@ private fun Controls(viewModel: PlayerViewModel, state: PlayerUiState) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ToggleIconButton(
-            checked = state.shuffle,
-            onClick = viewModel::toggleShuffle,
-            icon = R.drawable.ic_shuffle,
-            contentDescription = stringResource(R.string.action_shuffle_mode),
-            modifier = Modifier.testTag("shuffle"),
+            checked = state.repeat != RepeatMode.OFF,
+            onClick = viewModel::cycleRepeat,
+            icon = if (state.repeat == RepeatMode.ONE) R.drawable.ic_repeat_one else R.drawable.ic_repeat,
+            contentDescription = stringResource(R.string.action_repeat),
+            modifier = Modifier.testTag("repeat"),
         )
         IconButton(onClick = viewModel::previous, modifier = Modifier.size(54.dp)) {
             Icon(painterResource(R.drawable.ic_skip_previous), contentDescription = stringResource(R.string.action_previous), modifier = Modifier.size(32.dp))
@@ -477,11 +477,11 @@ private fun Controls(viewModel: PlayerViewModel, state: PlayerUiState) {
             Icon(painterResource(R.drawable.ic_skip_next), contentDescription = stringResource(R.string.action_next), modifier = Modifier.size(32.dp))
         }
         ToggleIconButton(
-            checked = state.repeat != RepeatMode.OFF,
-            onClick = viewModel::cycleRepeat,
-            icon = if (state.repeat == RepeatMode.ONE) R.drawable.ic_repeat_one else R.drawable.ic_repeat,
-            contentDescription = stringResource(R.string.action_repeat),
-            modifier = Modifier.testTag("repeat"),
+            checked = state.shuffle,
+            onClick = viewModel::toggleShuffle,
+            icon = R.drawable.ic_shuffle,
+            contentDescription = stringResource(R.string.action_shuffle_mode),
+            modifier = Modifier.testTag("shuffle"),
         )
     }
 }

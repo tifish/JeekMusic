@@ -5,7 +5,6 @@ import android.content.Context
 import android.net.Uri
 import android.os.Bundle
 import androidx.compose.runtime.Immutable
-import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
@@ -49,9 +48,6 @@ data class NowPlaying(
     val albumKey: String?,
 )
 
-@Immutable
-data class QueueItem(val uid: String, val trackId: Long, val title: String, val artist: String?, val manual: Boolean = false)
-
 enum class RepeatMode { OFF, ALL, ONE }
 
 @Immutable
@@ -61,19 +57,10 @@ data class PlayerUiState(
     val durationMs: Long = 0,
     val shuffle: Boolean = false,
     val repeat: RepeatMode = RepeatMode.OFF,
-    val queue: List<QueueItem> = emptyList(),
-    val currentIndex: Int = -1,
-    /** 完整逻辑队列总曲目数（窗口化超长队列时大于等于 [queue].size）。 */
-    val queueTotal: Int = 0,
-    /** 当前 [queue] 在完整逻辑队列中的起始偏移。 */
-    val queueOffset: Int = 0,
     val sleepTimer: SleepTimerState = SleepTimerState(),
     /** 队列来自的列表的名称（需求 P-15）；null 表示没有。 */
     val sourceTitle: String? = null,
-) {
-    val displayQueueSize: Int
-        get() = maxOf(queueTotal, queue.size)
-}
+)
 
 /**
  * 睡眠定时状态（需求 P-8）：[endElapsedMs] 是 SystemClock.elapsedRealtime() 时间，0 表示不按时间；
@@ -92,6 +79,7 @@ data class SleepTimerState(val endElapsedMs: Long = 0, val songsLeft: Int = 0, v
 class PlayerConnection @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val snapshot: StartupSnapshot,
+    private val logicalQueueStore: LogicalQueueStore,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var controllerDeferred: Deferred<MediaController>? = null
@@ -100,6 +88,9 @@ class PlayerConnection @Inject constructor(
 
     private val _state = MutableStateFlow(PlayerUiState())
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
+
+    /** 完整逻辑队列的轻量快照（不含曲目展示文本），供队列弹窗按需加载可视区间元数据。 */
+    val queueSnapshot: StateFlow<LogicalQueueSnapshot> = logicalQueueStore.snapshot
 
     /** 播放出错时的歌曲标题，界面据此弹出提示。 */
     private val _errors = MutableSharedFlow<String>(extraBufferCapacity = 4)
@@ -290,26 +281,43 @@ class PlayerConnection @Inject constructor(
         }
     }
 
+    /** 跳转到完整逻辑队列中的 [index]（支持窗口外曲目重定位）。 */
     fun skipToQueueItem(index: Int) = withController {
-        if (index !in 0 until mediaItemCount) return@withController
-        seekToDefaultPosition(index)
-        if (playbackState == Player.STATE_IDLE) prepare()
-        play()
+        if (index < 0) return@withController
+        sendCustomCommand(
+            SessionCommand(PlaybackCommands.QUEUE_SKIP_TO, Bundle.EMPTY),
+            Bundle().apply { putInt(PlaybackCommands.EXTRA_INDEX, index) },
+        )
     }
 
+    /** 从完整逻辑队列中移除 [index]（支持窗口外曲目）。 */
     fun removeQueueItem(index: Int) = withController {
-        if (index in 0 until mediaItemCount) removeMediaItem(index)
+        if (index < 0) return@withController
+        sendCustomCommand(
+            SessionCommand(PlaybackCommands.QUEUE_REMOVE, Bundle.EMPTY),
+            Bundle().apply { putInt(PlaybackCommands.EXTRA_INDEX, index) },
+        )
     }
 
-    /** 从队列里去掉这些歌（文件被删除后，需求 F-10）。 */
+    /** 从完整逻辑队列里去掉这些歌（文件被删除后，需求 F-10）。 */
     fun removeTracks(trackIds: Set<Long>) = withController {
-        for (i in mediaItemCount - 1 downTo 0) {
-            if (MediaItemMapper.trackId(getMediaItemAt(i).mediaId) in trackIds) removeMediaItem(i)
-        }
+        if (trackIds.isEmpty()) return@withController
+        sendCustomCommand(
+            SessionCommand(PlaybackCommands.QUEUE_REMOVE_TRACKS, Bundle.EMPTY),
+            Bundle().apply { putLongArray(PlaybackCommands.EXTRA_TRACK_IDS, trackIds.toLongArray()) },
+        )
     }
 
+    /** 在完整逻辑队列中拖动重排（支持窗口内、窗口外与跨窗口）。 */
     fun moveQueueItem(from: Int, to: Int) = withController {
-        if (from in 0 until mediaItemCount && to in 0 until mediaItemCount && from != to) moveMediaItem(from, to)
+        if (from < 0 || to < 0 || from == to) return@withController
+        sendCustomCommand(
+            SessionCommand(PlaybackCommands.QUEUE_MOVE, Bundle.EMPTY),
+            Bundle().apply {
+                putInt(PlaybackCommands.EXTRA_FROM_INDEX, from)
+                putInt(PlaybackCommands.EXTRA_TO_INDEX, to)
+            },
+        )
     }
 
     private fun <T> withController(block: MediaController.() -> T) {
@@ -330,11 +338,10 @@ class PlayerConnection @Inject constructor(
         this.controller = controller
         controller.addListener(object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
-                val queueChanged = events.contains(Player.EVENT_TIMELINE_CHANGED)
-                update(player, rebuildQueue = queueChanged)
+                update(player)
             }
         })
-        update(controller, rebuildQueue = true)
+        update(controller)
         updateExtras(controller.sessionExtras)
     }
 
@@ -342,8 +349,6 @@ class PlayerConnection @Inject constructor(
         _state.value = _state.value.copy(
             sleepTimer = sleepTimerFrom(extras),
             sourceTitle = extras.getString(PlaybackCommands.EXTRA_SOURCE_TITLE),
-            queueTotal = extras.getInt(PlaybackCommands.EXTRA_QUEUE_TOTAL, _state.value.queue.size),
-            queueOffset = extras.getInt(PlaybackCommands.EXTRA_QUEUE_OFFSET, 0),
         )
     }
 
@@ -353,7 +358,7 @@ class PlayerConnection @Inject constructor(
         finishSong = extras.getBoolean(PlaybackCommands.EXTRA_SLEEP_FINISH_SONG),
     )
 
-    private fun update(player: Player, rebuildQueue: Boolean) {
+    private fun update(player: Player) {
         val item = player.currentMediaItem
         val metadata = player.mediaMetadata
         val nowPlaying = item?.let {
@@ -379,26 +384,11 @@ class PlayerConnection @Inject constructor(
                 Player.REPEAT_MODE_ONE -> RepeatMode.ONE
                 else -> RepeatMode.OFF
             },
-            queue = if (rebuildQueue) buildQueue(player) else previous.queue,
-            currentIndex = player.currentMediaItemIndex,
-            queueTotal = extras?.getInt(PlaybackCommands.EXTRA_QUEUE_TOTAL, previous.queueTotal) ?: previous.queueTotal,
-            queueOffset = extras?.getInt(PlaybackCommands.EXTRA_QUEUE_OFFSET, previous.queueOffset) ?: previous.queueOffset,
             sleepTimer = extras?.let(::sleepTimerFrom) ?: previous.sleepTimer,
             sourceTitle = previous.sourceTitle,
         )
         if (nowPlaying?.trackId != previous.nowPlaying?.trackId) {
             scope.launch { snapshot.saveNowPlaying(nowPlaying?.trackId ?: -1, nowPlaying?.title, nowPlaying?.artist) }
         }
-    }
-
-    private fun buildQueue(player: Player): List<QueueItem> = List(player.mediaItemCount) { i ->
-        val item: MediaItem = player.getMediaItemAt(i)
-        QueueItem(
-            uid = "$i:${item.mediaId}",
-            trackId = MediaItemMapper.trackId(item.mediaId) ?: -1,
-            title = item.mediaMetadata.title?.toString().orEmpty(),
-            artist = item.mediaMetadata.artist?.toString(),
-            manual = MediaItemMapper.isManual(item),
-        )
     }
 }

@@ -1,6 +1,7 @@
 package com.tinyfish.jeekmusic.playback
 
 import androidx.annotation.OptIn
+import androidx.compose.runtime.Immutable
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
@@ -15,12 +16,19 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
+
+private val queueEntryUidSeq = AtomicLong(1L)
+
+internal fun nextQueueEntryUid(): Long = queueEntryUidSeq.getAndIncrement()
 
 /** 队列中的轻量曲目索引项：避免在 QueueController 中长期持有完整 TrackEntity（26 字段）或上万个重型 MediaItem。 */
+@Immutable
 data class QueueEntry(
     val trackId: Long,
     val trackKey: String,
     val manual: Boolean = false,
+    val uid: Long = nextQueueEntryUid(),
 )
 
 /**
@@ -46,7 +54,7 @@ class QueueController(
     private val tracksByIds: suspend (List<Long>) -> List<TrackEntity> = { emptyList() },
     private val windowRadius: Int = DEFAULT_WINDOW_RADIUS,
     private val windowThreshold: Int = DEFAULT_WINDOW_THRESHOLD,
-    private val onWindowChanged: () -> Unit = {},
+    private val onQueueChanged: (structureChanged: Boolean) -> Unit = {},
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
@@ -61,6 +69,7 @@ class QueueController(
     private var sourceJob: Job? = null
     private var windowJob: Job? = null
     private var generation = 0L
+    private var mutationVersion = 0L
     private var pendingNavigation: (() -> Unit)? = null
 
     /** 完整逻辑播放队列（实际播放顺序），与 ExoPlayer 当前窗口 `[windowStart, windowEnd)` 保持同步。 */
@@ -75,9 +84,17 @@ class QueueController(
         get() = if (logicalQueue.isNotEmpty()) logicalQueue.size else player.mediaItemCount
 
     fun logicalIndex(): Int {
+        if (logicalQueue.isEmpty()) {
+            return if (player.mediaItemCount == 0) -1 else player.currentMediaItemIndex.coerceAtLeast(0)
+        }
         val c = player.currentMediaItemIndex
-        if (logicalQueue.isEmpty()) return c.coerceAtLeast(0)
         return (windowStart + c).coerceIn(0, logicalQueue.lastIndex)
+    }
+
+    /** 导出完整逻辑队列的轻量快照供队列弹窗使用（仅索引项，不含展示文本或 TrackEntity）。 */
+    fun logicalSnapshot(): List<QueueEntry> {
+        ensureLogicalInitialized()
+        return logicalQueue.toList()
     }
 
     /** 导出完整逻辑队列供持久化保存（超长队列不会因窗口化丢失窗口外曲目）。 */
@@ -153,7 +170,8 @@ class QueueController(
         windowStart = 0
         windowEnd = logicalQueue.size
         lastLogicalIndex = 0
-        onWindowChanged()
+        mutationVersion++
+        notifyQueueChanged(structureChanged = true)
         setContext(context, initial = null)
     }
 
@@ -198,7 +216,8 @@ class QueueController(
         logicalQueue.addAll(entries)
         windowStart = startOffset
         windowEnd = startOffset + windowItems.size
-        lastLogicalIndex = logicalStartIndex.coerceIn(0, (entries.size - 1).coerceAtLeast(0))
+        lastLogicalIndex = if (entries.isEmpty()) -1 else logicalStartIndex.coerceIn(0, entries.lastIndex)
+        mutationVersion++
         if (applyModes) {
             restoreShuffle(shuffle)
             player.repeatMode = repeatMode
@@ -207,7 +226,7 @@ class QueueController(
         withWindowMutation {
             player.setMediaItems(windowItems, playerIndex, positionMs)
         }
-        onWindowChanged()
+        notifyQueueChanged(structureChanged = true)
         restoreContext(context)
     }
 
@@ -252,6 +271,7 @@ class QueueController(
         windowStart = range.first
         windowEnd = range.last + 1
         lastLogicalIndex = current
+        mutationVersion++
 
         setShuffle(random)
         withWindowMutation {
@@ -259,7 +279,7 @@ class QueueController(
         }
         player.prepare()
         player.play()
-        onWindowChanged()
+        notifyQueueChanged(structureChanged = true)
         setContext(QueueContext(source, title), initial = tracks.map { QueueEntry(it.id, it.trackKey, false) })
     }
 
@@ -303,10 +323,11 @@ class QueueController(
         val insertLogicalIdx = (windowStart + insertPlayerIdx).coerceIn(0, logicalQueue.size)
         logicalQueue.addAll(insertLogicalIdx, newEntries)
         windowEnd += newEntries.size
+        mutationVersion++
         withWindowMutation {
             player.addMediaItems(insertPlayerIdx, newItems)
         }
-        onWindowChanged()
+        notifyQueueChanged(structureChanged = true)
     }
 
     /** "添加到队列"：加到手动添加的歌的最后，也就是来自列表的歌前面。 */
@@ -321,10 +342,314 @@ class QueueController(
         val insertLogicalIdx = (windowStart + insertPlayerIdx).coerceIn(0, logicalQueue.size)
         logicalQueue.addAll(insertLogicalIdx, newEntries)
         windowEnd += newEntries.size
+        mutationVersion++
         withWindowMutation {
             player.addMediaItems(insertPlayerIdx, newItems)
         }
-        onWindowChanged()
+        notifyQueueChanged(structureChanged = true)
+    }
+
+    /** 跳转到完整逻辑队列中的 [logicalIndex] 并立即播放；超出当前窗口时重定位并滑动 ExoPlayer 窗口。 */
+    fun skipTo(logicalIndex: Int) {
+        ensureLogicalInitialized()
+        if (logicalQueue.isEmpty() || logicalIndex !in logicalQueue.indices) return
+        cancelNavigation()
+        if (logicalIndex in windowStart until windowEnd) {
+            val playerIdx = logicalIndex - windowStart
+            if (playerIdx !in 0 until player.mediaItemCount) return
+            lastLogicalIndex = logicalIndex
+            player.seekToDefaultPosition(playerIdx)
+            if (player.playbackState == Player.STATE_IDLE) player.prepare()
+            player.play()
+            removeDepartedAnchor()
+            notifyQueueChanged(structureChanged = false)
+            maybeSlideWindow()
+        } else {
+            reloadWindowAround(targetLogicalIndex = logicalIndex, playWhenReady = true)
+        }
+    }
+
+    /** 从完整逻辑队列中移除 [logicalIndex] 处的曲目（支持窗口内与窗口外），并同步 ExoPlayer 窗口。 */
+    fun removeAt(logicalIndex: Int) {
+        ensureLogicalInitialized()
+        if (logicalIndex !in logicalQueue.indices) return
+        windowJob?.cancel()
+        val removed = logicalQueue.removeAt(logicalIndex)
+        mutationVersion++
+        if (logicalIndex == 0 && context?.anchorTrackId == removed.trackId) {
+            context = context?.copy(anchorTrackId = null)
+            onContextChanged(context)
+        }
+        when {
+            logicalIndex < windowStart -> {
+                windowStart--
+                windowEnd--
+            }
+            logicalIndex >= windowEnd -> Unit
+            else -> {
+                val playerIdx = logicalIndex - windowStart
+                windowEnd--
+                withWindowMutation {
+                    if (playerIdx in 0 until player.mediaItemCount) {
+                        player.removeMediaItem(playerIdx)
+                    }
+                }
+            }
+        }
+        if (logicalQueue.isEmpty()) {
+            windowStart = 0
+            windowEnd = 0
+            lastLogicalIndex = -1
+            notifyQueueChanged(structureChanged = true)
+            return
+        }
+        if (player.mediaItemCount == 0) {
+            notifyQueueChanged(structureChanged = true)
+            reloadWindowAround(logicalIndex.coerceAtMost(logicalQueue.lastIndex), playWhenReady = player.playWhenReady)
+            return
+        }
+        lastLogicalIndex = logicalIndex()
+        notifyQueueChanged(structureChanged = true)
+        maybeSlideWindow()
+    }
+
+    /** 从完整逻辑队列中移除指定曲目（文件被删除后），同时清理窗口内与窗口外条目。 */
+    fun removeTracks(trackIds: Set<Long>) {
+        if (trackIds.isEmpty()) return
+        ensureLogicalInitialized()
+        if (logicalQueue.isEmpty() || logicalQueue.none { it.trackId in trackIds }) return
+        windowJob?.cancel()
+        var removedBeforeWindow = 0
+        val playerIndicesToRemove = ArrayList<Int>()
+        val oldStart = windowStart
+        val oldEnd = windowEnd
+        for (i in logicalQueue.lastIndex downTo 0) {
+            if (logicalQueue[i].trackId in trackIds) {
+                logicalQueue.removeAt(i)
+                when {
+                    i < oldStart -> removedBeforeWindow++
+                    i < oldEnd -> playerIndicesToRemove.add(i - oldStart)
+                }
+            }
+        }
+        mutationVersion++
+        val anchor = context?.anchorTrackId
+        if (anchor != null && anchor in trackIds) {
+            context = context?.copy(anchorTrackId = null)
+            onContextChanged(context)
+        }
+        windowStart = (oldStart - removedBeforeWindow).coerceAtLeast(0)
+        windowEnd = (oldEnd - removedBeforeWindow - playerIndicesToRemove.size).coerceAtLeast(windowStart)
+        if (playerIndicesToRemove.isNotEmpty()) {
+            withWindowMutation {
+                for (playerIdx in playerIndicesToRemove) {
+                    if (playerIdx in 0 until player.mediaItemCount) {
+                        player.removeMediaItem(playerIdx)
+                    }
+                }
+            }
+        }
+        if (logicalQueue.isEmpty()) {
+            windowStart = 0
+            windowEnd = 0
+            lastLogicalIndex = -1
+            notifyQueueChanged(structureChanged = true)
+            return
+        }
+        if (player.mediaItemCount == 0) {
+            notifyQueueChanged(structureChanged = true)
+            reloadWindowAround(windowStart.coerceAtMost(logicalQueue.lastIndex), playWhenReady = player.playWhenReady)
+            return
+        }
+        lastLogicalIndex = logicalIndex()
+        notifyQueueChanged(structureChanged = true)
+        maybeSlideWindow()
+    }
+
+    /** 在完整逻辑队列中把 [fromLogical] 处曲目移动到 [toLogical]（支持窗口内、窗口外及跨窗口拖拽）。 */
+    fun move(fromLogical: Int, toLogical: Int) {
+        ensureLogicalInitialized()
+        if (fromLogical !in logicalQueue.indices || toLogical !in logicalQueue.indices || fromLogical == toLogical) return
+        val s = windowStart
+        val e = windowEnd
+        val logicalCur = logicalIndex()
+        windowJob?.cancel()
+
+        fun clearAnchorIfMoved() {
+            val anchor = context?.anchorTrackId ?: return
+            if (logicalQueue.firstOrNull()?.trackId != anchor) {
+                context = context?.copy(anchorTrackId = null)
+                onContextChanged(context)
+            }
+        }
+
+        // 1) 同侧窗口外移动：ExoPlayer 窗口与偏移不变
+        if ((fromLogical < s && toLogical < s) || (fromLogical >= e && toLogical >= e)) {
+            logicalQueue.add(toLogical, logicalQueue.removeAt(fromLogical))
+            mutationVersion++
+            clearAnchorIfMoved()
+            notifyQueueChanged(structureChanged = true)
+            return
+        }
+        // 2) 窗口前越过窗口移到窗口后（含紧贴窗口右侧 to == e - 1）
+        if (fromLogical < s && toLogical >= e - 1) {
+            logicalQueue.add(toLogical, logicalQueue.removeAt(fromLogical))
+            windowStart = s - 1
+            windowEnd = e - 1
+            lastLogicalIndex = logicalIndex()
+            mutationVersion++
+            clearAnchorIfMoved()
+            notifyQueueChanged(structureChanged = true)
+            return
+        }
+        // 3) 窗口后越过窗口移到窗口前（含紧贴窗口左侧 to == s）
+        if (fromLogical >= e && toLogical <= s) {
+            logicalQueue.add(toLogical, logicalQueue.removeAt(fromLogical))
+            windowStart = s + 1
+            windowEnd = e + 1
+            lastLogicalIndex = logicalIndex()
+            mutationVersion++
+            clearAnchorIfMoved()
+            notifyQueueChanged(structureChanged = true)
+            return
+        }
+        // 4) 窗口内移动
+        if (fromLogical in s until e && toLogical in s until e) {
+            logicalQueue.add(toLogical, logicalQueue.removeAt(fromLogical))
+            withWindowMutation {
+                player.moveMediaItem(fromLogical - s, toLogical - s)
+            }
+            lastLogicalIndex = logicalIndex()
+            mutationVersion++
+            clearAnchorIfMoved()
+            notifyQueueChanged(structureChanged = true)
+            return
+        }
+        // 5) 窗口内非当前曲目移出窗口
+        if (fromLogical in s until e && fromLogical != logicalCur) {
+            logicalQueue.add(toLogical, logicalQueue.removeAt(fromLogical))
+            withWindowMutation {
+                player.removeMediaItem(fromLogical - s)
+            }
+            if (toLogical < s) {
+                windowStart = s + 1
+                windowEnd = e
+            } else {
+                windowStart = s
+                windowEnd = e - 1
+            }
+            lastLogicalIndex = logicalIndex()
+            mutationVersion++
+            clearAnchorIfMoved()
+            notifyQueueChanged(structureChanged = true)
+            maybeSlideWindow()
+            return
+        }
+        // 6) 正在播放的当前曲目被拖到窗口外：保持当前播放不中断，围绕新逻辑位置重建两侧窗口
+        if (fromLogical == logicalCur) {
+            moveCurrentOutsideWindow(fromLogical, toLogical)
+            return
+        }
+        // 7) 窗口外曲目拖入窗口内：按需加载该单曲 MediaItem 后原子写入逻辑队列与 ExoPlayer
+        moveOutsideIntoWindow(fromLogical, toLogical)
+    }
+
+    private fun moveCurrentOutsideWindow(fromLogical: Int, toLogical: Int) {
+        val newLogical = ArrayList(logicalQueue)
+        val moved = newLogical.removeAt(fromLogical)
+        newLogical.add(toLogical, moved)
+        val range = computeWindowRange(newLogical.size, toLogical)
+        val beforeEntries = newLogical.subList(range.first, toLogical).toList()
+        val afterEntries = newLogical.subList(toLogical + 1, range.last + 1).toList()
+        val existing = items().associateBy { idOf(it) to MediaItemMapper.isManual(it) }
+        val missingIds = (beforeEntries + afterEntries)
+            .filter { (it.trackId to it.manual) !in existing }
+            .map { it.trackId }
+            .distinct()
+
+        fun apply(resolved: Map<Long, TrackEntity>) {
+            fun itemFor(entry: QueueEntry): MediaItem? =
+                existing[entry.trackId to entry.manual] ?: resolved[entry.trackId]?.let { mediaItemOf(it, entry.manual) }
+
+            val curIdx = player.currentMediaItemIndex
+            if (curIdx !in 0 until player.mediaItemCount) return
+            val newBefore = beforeEntries.mapNotNull(::itemFor)
+            val newAfter = afterEntries.mapNotNull(::itemFor)
+            val missingWindowIds = (beforeEntries + afterEntries)
+                .mapNotNull { if (itemFor(it) == null) it.trackId else null }
+                .toSet()
+            val finalLogical = if (missingWindowIds.isEmpty()) newLogical else ArrayList(newLogical.filterNot { it.trackId in missingWindowIds })
+            val finalCurrentIdx = finalLogical.indexOfFirst { it.uid == moved.uid }.coerceAtLeast(0)
+            logicalQueue.clear()
+            logicalQueue.addAll(finalLogical)
+            windowStart = (finalCurrentIdx - newBefore.size).coerceAtLeast(0)
+            windowEnd = windowStart + newBefore.size + 1 + newAfter.size
+            lastLogicalIndex = finalCurrentIdx
+            mutationVersion++
+            withWindowMutation {
+                player.replaceMediaItems(curIdx + 1, player.mediaItemCount, newAfter)
+                player.replaceMediaItems(0, curIdx, newBefore)
+            }
+            val anchor = context?.anchorTrackId
+            if (anchor != null && logicalQueue.firstOrNull()?.trackId != anchor) {
+                context = context?.copy(anchorTrackId = null)
+                onContextChanged(context)
+            }
+            notifyQueueChanged(structureChanged = true)
+        }
+
+        if (missingIds.isEmpty()) {
+            apply(emptyMap())
+        } else {
+            val gen = generation
+            val snapVersion = mutationVersion
+            windowJob = scope.launch {
+                val resolved = withContext(ioDispatcher) { tracksByIds(missingIds) }.associateBy { it.id }
+                withContext(mainDispatcher) {
+                    if (gen != generation || snapVersion != mutationVersion) return@withContext
+                    apply(resolved)
+                }
+            }
+        }
+    }
+
+    private fun moveOutsideIntoWindow(fromLogical: Int, toLogical: Int) {
+        val s = windowStart
+        val e = windowEnd
+        val entry = logicalQueue[fromLogical]
+        val insertPlayerIdx = if (fromLogical < s) toLogical - (s - 1) else toLogical - s
+        val gen = generation
+        val snapVersion = mutationVersion
+        windowJob = scope.launch {
+            val track = withContext(ioDispatcher) { tracksByIds(listOf(entry.trackId)).firstOrNull() }
+            withContext(mainDispatcher) {
+                if (gen != generation || snapVersion != mutationVersion) return@withContext
+                if (fromLogical !in logicalQueue.indices || toLogical !in logicalQueue.indices) return@withContext
+                if (track == null) {
+                    removeAt(fromLogical)
+                    return@withContext
+                }
+                val item = mediaItemOf(track, entry.manual)
+                logicalQueue.add(toLogical, logicalQueue.removeAt(fromLogical))
+                if (fromLogical < s) {
+                    windowStart = s - 1
+                } else {
+                    windowEnd = e + 1
+                }
+                withWindowMutation {
+                    player.addMediaItems(insertPlayerIdx.coerceIn(0, player.mediaItemCount), listOf(item))
+                }
+                lastLogicalIndex = logicalIndex()
+                mutationVersion++
+                val anchor = context?.anchorTrackId
+                if (anchor != null && logicalQueue.firstOrNull()?.trackId != anchor) {
+                    context = context?.copy(anchorTrackId = null)
+                    onContextChanged(context)
+                }
+                notifyQueueChanged(structureChanged = true)
+                maybeSlideWindow()
+            }
+        }
     }
 
     private fun playWithoutSource(tracks: List<TrackEntity>) {
@@ -337,12 +662,13 @@ class QueueController(
         windowStart = range.first
         windowEnd = range.last + 1
         lastLogicalIndex = 0
+        mutationVersion++
         withWindowMutation {
             player.setMediaItems(windowItems, 0, 0)
         }
         player.prepare()
         player.play()
-        onWindowChanged()
+        notifyQueueChanged(structureChanged = true)
         setContext(null, initial = null)
     }
 
@@ -419,13 +745,14 @@ class QueueController(
         windowStart = range.first
         windowEnd = range.last + 1
         lastLogicalIndex = newCurrentIdx
+        mutationVersion++
 
         context = context?.copy(title = title, pending = false, anchorTrackId = if (plan.anchor) idOf(current) else null)
         withWindowMutation {
             player.replaceMediaItems(c + 1, player.mediaItemCount, manual + afterItems)
             player.replaceMediaItems(0, c, beforeItems)
         }
-        onWindowChanged()
+        notifyQueueChanged(structureChanged = true)
         onContextChanged(context)
     }
 
@@ -440,9 +767,10 @@ class QueueController(
             logicalQueue.removeAt(0)
             windowEnd = (windowEnd - 1).coerceAtLeast(0)
             if (lastLogicalIndex > 0) lastLogicalIndex--
+            mutationVersion++
         }
         context = context?.copy(anchorTrackId = null)
-        onWindowChanged()
+        notifyQueueChanged(structureChanged = true)
         onContextChanged(context)
     }
 
@@ -450,8 +778,7 @@ class QueueController(
     internal fun handleMediaItemTransition() {
         if (player.mediaItemCount == 0) return
         // 超长窗口队列在队尾通过 REPEAT_MODE_ALL 或"下一首"回绕到 player index 0 时，切回逻辑队首窗口
-        if (logicalQueue.size > windowThreshold &&
-            windowStart > 0 &&
+        if (windowStart > 0 &&
             windowEnd == logicalQueue.size &&
             lastLogicalIndex == logicalQueue.lastIndex &&
             player.currentMediaItemIndex == 0
@@ -463,12 +790,25 @@ class QueueController(
         ensureLogicalInitialized()
         if (logicalQueue.isEmpty()) return
         lastLogicalIndex = (windowStart + player.currentMediaItemIndex).coerceIn(0, logicalQueue.lastIndex)
+        notifyQueueChanged(structureChanged = false)
         maybeSlideWindow()
     }
 
-    /** 用户在队列弹窗拖动重排或删除条目时，把窗口变更同步回完整逻辑队列。 */
+    /** 外部控制器直接修改播放器队列（如清空/编辑）时，把窗口变更同步回完整逻辑队列。 */
     private fun reconcileExternalTimelineMutation() {
-        val windowEntries = List(player.mediaItemCount) { entryOf(player.getMediaItemAt(it)) }
+        val count = player.mediaItemCount
+        if (count == 0) {
+            if (logicalQueue.isEmpty() && windowStart == 0 && windowEnd == 0) return
+            windowJob?.cancel()
+            logicalQueue.clear()
+            windowStart = 0
+            windowEnd = 0
+            lastLogicalIndex = -1
+            mutationVersion++
+            notifyQueueChanged(structureChanged = true)
+            return
+        }
+        val windowEntries = List(count) { entryOf(player.getMediaItemAt(it)) }
         if (logicalQueue.isEmpty()) {
             logicalQueue.addAll(windowEntries)
             windowStart = 0
@@ -479,12 +819,13 @@ class QueueController(
             windowEnd = windowStart + windowEntries.size
         }
         lastLogicalIndex = if (logicalQueue.isEmpty()) -1 else (windowStart + player.currentMediaItemIndex).coerceIn(0, logicalQueue.lastIndex)
-        onWindowChanged()
+        mutationVersion++
+        notifyQueueChanged(structureChanged = true)
     }
 
     /** 当播放位置接近当前窗口边界且逻辑队列外仍有曲目时，异步加载相邻段并裁剪远端。 */
     internal fun maybeSlideWindow() {
-        if (logicalQueue.size <= windowThreshold || player.mediaItemCount == 0) return
+        if (player.mediaItemCount == 0 || (windowStart == 0 && windowEnd >= logicalQueue.size)) return
         val margin = (windowRadius / 2).coerceAtLeast(1)
         val playerIdx = player.currentMediaItemIndex
         val needAhead = windowEnd < logicalQueue.size && (player.mediaItemCount - 1 - playerIdx) < margin
@@ -492,6 +833,7 @@ class QueueController(
         if (!needAhead && !needBehind) return
 
         val gen = generation
+        val snapVersion = mutationVersion
         val snapStart = windowStart
         val snapEnd = windowEnd
         val aheadEntries = if (needAhead) {
@@ -511,18 +853,45 @@ class QueueController(
                     behindEntries.mapNotNull { e -> resolved[e.trackId]?.let { mediaItemOf(it, e.manual) } }
             }
             withContext(mainDispatcher) {
-                if (gen != generation || windowStart != snapStart || windowEnd != snapEnd) return@withContext
-                var changed = false
+                if (gen != generation || snapVersion != mutationVersion || windowStart != snapStart || windowEnd != snapEnd) {
+                    return@withContext
+                }
+                var prunedMissing = false
                 withWindowMutation {
-                    if (aheadItems.isNotEmpty() && aheadItems.size == aheadEntries.size) {
-                        player.addMediaItems(aheadItems)
-                        windowEnd += aheadItems.size
-                        changed = true
+                    if (aheadEntries.isNotEmpty()) {
+                        if (aheadItems.size != aheadEntries.size) {
+                            for (i in (snapEnd + aheadEntries.size - 1) downTo snapEnd) {
+                                if (logicalQueue[i].trackId !in resolved) {
+                                    logicalQueue.removeAt(i)
+                                    prunedMissing = true
+                                }
+                            }
+                        }
+                        if (aheadItems.isNotEmpty()) {
+                            player.addMediaItems(aheadItems)
+                            windowEnd += aheadItems.size
+                        }
                     }
-                    if (behindItems.isNotEmpty() && behindItems.size == behindEntries.size) {
-                        player.addMediaItems(0, behindItems)
-                        windowStart -= behindItems.size
-                        changed = true
+                    if (behindEntries.isNotEmpty()) {
+                        val behindStart = snapStart - behindEntries.size
+                        var removedBehind = 0
+                        if (behindItems.size != behindEntries.size) {
+                            for (i in (snapStart - 1) downTo behindStart) {
+                                if (logicalQueue[i].trackId !in resolved) {
+                                    logicalQueue.removeAt(i)
+                                    removedBehind++
+                                    prunedMissing = true
+                                }
+                            }
+                            if (removedBehind > 0) {
+                                windowStart -= removedBehind
+                                windowEnd -= removedBehind
+                            }
+                        }
+                        if (behindItems.isNotEmpty()) {
+                            player.addMediaItems(0, behindItems)
+                            windowStart -= behindItems.size
+                        }
                     }
                     val curIdx = player.currentMediaItemIndex
                     val maxKeep = windowRadius * 2
@@ -531,7 +900,6 @@ class QueueController(
                         if (trimFront > 0) {
                             player.removeMediaItems(0, trimFront)
                             windowStart += trimFront
-                            changed = true
                         }
                     }
                     val curAfterFront = player.currentMediaItemIndex
@@ -541,19 +909,52 @@ class QueueController(
                         if (trimBack > 0) {
                             player.removeMediaItems(player.mediaItemCount - trimBack, player.mediaItemCount)
                             windowEnd -= trimBack
-                            changed = true
                         }
                     }
                 }
-                if (changed) onWindowChanged()
+                if (prunedMissing) {
+                    mutationVersion++
+                    lastLogicalIndex = logicalIndex()
+                    notifyQueueChanged(structureChanged = true)
+                }
             }
         }
     }
 
     private fun reloadWindowAround(targetLogicalIndex: Int, playWhenReady: Boolean) {
         if (logicalQueue.isEmpty()) return
+        var target = targetLogicalIndex.coerceIn(0, logicalQueue.lastIndex)
+        var anchorRemoved = false
+        val anchor = context?.anchorTrackId
+        if (anchor != null && target > 0 && logicalQueue.firstOrNull()?.trackId == anchor) {
+            logicalQueue.removeAt(0)
+            if (windowStart == 0 && windowEnd > 0) {
+                withWindowMutation {
+                    if (player.mediaItemCount > 0 && idOf(player.getMediaItemAt(0)) == anchor) {
+                        player.removeMediaItem(0)
+                    }
+                }
+                windowEnd = (windowEnd - 1).coerceAtLeast(0)
+            } else if (windowStart > 0) {
+                windowStart--
+                windowEnd--
+            }
+            target--
+            mutationVersion++
+            context = context?.copy(anchorTrackId = null)
+            onContextChanged(context)
+            anchorRemoved = true
+        }
+        if (logicalQueue.isEmpty()) {
+            windowStart = 0
+            windowEnd = 0
+            lastLogicalIndex = -1
+            notifyQueueChanged(structureChanged = true)
+            return
+        }
+        target = target.coerceIn(0, logicalQueue.lastIndex)
         val gen = generation
-        val target = targetLogicalIndex.coerceIn(0, logicalQueue.lastIndex)
+        val snapVersion = mutationVersion
         val range = computeWindowRange(logicalQueue.size, target)
         val targetEntries = logicalQueue.subList(range.first, range.last + 1).toList()
         val ids = targetEntries.map { it.trackId }.distinct()
@@ -564,18 +965,49 @@ class QueueController(
                 targetEntries.mapNotNull { e -> resolved[e.trackId]?.let { mediaItemOf(it, e.manual) } }
             }
             withContext(mainDispatcher) {
-                if (gen != generation || items.size != targetEntries.size) return@withContext
-                windowStart = range.first
-                windowEnd = range.last + 1
-                lastLogicalIndex = target
+                if (gen != generation || snapVersion != mutationVersion || items.isEmpty()) return@withContext
+                var structureChanged = anchorRemoved
+                val finalStart: Int
+                val finalTarget: Int
+                if (items.size == targetEntries.size) {
+                    finalStart = range.first
+                    finalTarget = target
+                } else {
+                    val missingIds = targetEntries.mapNotNull { if (it.trackId !in resolved) it.trackId else null }.toSet()
+                    var adjustedTarget = 0
+                    val filtered = ArrayList<QueueEntry>(logicalQueue.size)
+                    logicalQueue.forEachIndexed { idx, entry ->
+                        if (entry.trackId in missingIds) return@forEachIndexed
+                        if (idx == target) adjustedTarget = filtered.size
+                        filtered += entry
+                    }
+                    logicalQueue.clear()
+                    logicalQueue.addAll(filtered)
+                    mutationVersion++
+                    structureChanged = true
+                    if (logicalQueue.isEmpty()) {
+                        windowStart = 0
+                        windowEnd = 0
+                        lastLogicalIndex = -1
+                        withWindowMutation { player.clearMediaItems() }
+                        notifyQueueChanged(structureChanged = true)
+                        return@withContext
+                    }
+                    finalTarget = adjustedTarget.coerceIn(0, logicalQueue.lastIndex)
+                    finalStart = range.first.coerceAtMost((logicalQueue.size - items.size).coerceAtLeast(0))
+                }
+                windowStart = finalStart
+                windowEnd = finalStart + items.size
+                lastLogicalIndex = finalTarget
+                val playerIdx = (finalTarget - windowStart).coerceIn(0, items.lastIndex)
                 withWindowMutation {
-                    player.setMediaItems(items, target - windowStart, 0)
+                    player.setMediaItems(items, playerIdx, 0)
                 }
                 if (playWhenReady) {
                     player.prepare()
                     player.play()
                 }
-                onWindowChanged()
+                notifyQueueChanged(structureChanged = structureChanged)
             }
         }
     }
@@ -657,8 +1089,8 @@ class QueueController(
         val c = player.currentMediaItemIndex
         val current = player.currentMediaItem ?: return
         val currentId = idOf(current)
-        val currentEntry = entryOf(current)
         val logicalCur = logicalIndex()
+        val currentEntry = logicalQueue.getOrNull(logicalCur)?.takeIf { it.trackId == currentId } ?: entryOf(current)
         val keyById = HashMap<Long, String>(list.size + logicalQueue.size)
         for (e in logicalQueue) if (e.trackKey.isNotEmpty()) keyById[e.trackId] = e.trackKey
         for (e in list) if (e.trackKey.isNotEmpty()) keyById[e.trackId] = e.trackKey
@@ -688,7 +1120,11 @@ class QueueController(
         }
 
         val manualItems = manualAfterCurrent()
-        val manualEntries = manualItems.map(::entryOf)
+        val manualEntries = manualItems.mapIndexed { idx, item ->
+            logicalQueue.getOrNull(logicalCur + 1 + idx)
+                ?.takeIf { it.trackId == idOf(item) && it.manual }
+                ?: entryOf(item)
+        }
         val oldBefore = logicalQueue.take(logicalCur)
         val oldAfter = logicalQueue.drop(logicalCur + 1)
         if (oldBefore.map { it.trackId } == beforeIds && oldBefore.none { it.manual } &&
@@ -720,31 +1156,42 @@ class QueueController(
             val curIdx = player.currentMediaItemIndex
             val newBeforeItems = windowBeforeIds.mapNotNull(::itemFor)
             val newAfterItems = windowAfterIds.mapNotNull(::itemFor)
+            val missingWindowIds = (windowBeforeIds + windowAfterIds)
+                .filter { itemFor(it) == null }
+                .toSet()
+            val finalLogical = if (missingWindowIds.isEmpty()) newLogical else ArrayList(newLogical.filterNot { it.trackId in missingWindowIds && it.uid != currentEntry.uid })
+            val finalCurrentIdx = finalLogical.indexOfFirst { it.uid == currentEntry.uid }.coerceAtLeast(0)
             logicalQueue.clear()
-            logicalQueue.addAll(newLogical)
-            windowStart = range.first
-            windowEnd = range.first + newBeforeItems.size + 1 + manualItems.size + newAfterItems.size
-            lastLogicalIndex = newCurrentIdx
+            logicalQueue.addAll(finalLogical)
+            windowStart = (finalCurrentIdx - newBeforeItems.size).coerceAtLeast(0)
+            windowEnd = windowStart + newBeforeItems.size + 1 + manualItems.size + newAfterItems.size
+            lastLogicalIndex = finalCurrentIdx
+            mutationVersion++
             withWindowMutation {
                 player.replaceMediaItems(curIdx + 1, player.mediaItemCount, manualItems + newAfterItems)
                 player.replaceMediaItems(0, curIdx, newBeforeItems)
             }
-            onWindowChanged()
+            notifyQueueChanged(structureChanged = true)
         }
 
         if (missingIds.isEmpty()) {
             applyWindowItems(emptyMap())
         } else {
             val gen = generation
+            val snapVersion = mutationVersion
             windowJob?.cancel()
             windowJob = scope.launch {
                 val resolved = withContext(ioDispatcher) { tracksByIds(missingIds) }.associateBy { it.id }
                 withContext(mainDispatcher) {
-                    if (gen != generation) return@withContext
+                    if (gen != generation || snapVersion != mutationVersion) return@withContext
                     applyWindowItems(resolved)
                 }
             }
         }
+    }
+
+    private fun notifyQueueChanged(structureChanged: Boolean) {
+        onQueueChanged(structureChanged)
     }
 
     private inline fun withWindowMutation(block: () -> Unit) {

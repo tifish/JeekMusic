@@ -3,8 +3,12 @@ package com.tinyfish.jeekmusic.ui.nowplaying
 import androidx.lifecycle.ViewModel
 import com.tinyfish.jeekmusic.data.db.ArtistEntity
 import com.tinyfish.jeekmusic.data.db.SearchDao
+import com.tinyfish.jeekmusic.data.db.TrackQueueDisplay
+import com.tinyfish.jeekmusic.playback.LogicalQueueSnapshot
 import com.tinyfish.jeekmusic.playback.PlayerConnection
 import com.tinyfish.jeekmusic.playback.PlayerUiState
+import com.tinyfish.jeekmusic.playback.QueueDisplayCache
+import com.tinyfish.jeekmusic.playback.QueueEntry
 import com.tinyfish.jeekmusic.playback.SleepTimerState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.Flow
@@ -134,6 +138,23 @@ class PlayerViewModel @Inject constructor(
     }
 
     val state: StateFlow<PlayerUiState> = player.state
+    val queueSnapshot: StateFlow<LogicalQueueSnapshot> = player.queueSnapshot
+
+    private val queueDisplayCache = QueueDisplayCache(fetchByIds = trackDao::queueDisplayByIds)
+    val queueDisplays: StateFlow<Map<Long, TrackQueueDisplay>> = queueDisplayCache.displays
+
+    suspend fun ensureQueueDisplaysLoaded(entries: List<QueueEntry>, visibleRange: IntRange) {
+        queueDisplayCache.ensureLoaded(entries, visibleRange)
+    }
+
+    fun clearQueueDisplayCache() {
+        queueDisplayCache.clear()
+    }
+
+    override fun onCleared() {
+        queueDisplayCache.clear()
+        super.onCleared()
+    }
 
     /** 窄切片状态流：供主界面顶栏等局部订阅，切歌/播放进度/队列变化时不触发整页重组。 */
     val sleepTimer: StateFlow<SleepTimerState> = player.state.map { it.sleepTimer }.distinctUntilChanged()

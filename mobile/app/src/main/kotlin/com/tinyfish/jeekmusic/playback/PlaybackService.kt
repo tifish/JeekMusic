@@ -67,6 +67,7 @@ class PlaybackService : MediaLibraryService() {
     @Inject lateinit var embedDownloaded: EmbedDownloadedScheduler
     @Inject lateinit var playbackLog: PlaybackLog
     @Inject lateinit var uriResolver: com.tinyfish.jeekmusic.data.scanner.AudioUriResolver
+    @Inject lateinit var logicalQueueStore: LogicalQueueStore
 
     private val scope = CoroutineScope(
         SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, error ->
@@ -134,7 +135,7 @@ class PlaybackService : MediaLibraryService() {
             mediaItemOf = { track, manual -> MediaItemMapper.toMediaItem(track, manual, uriResolver.resolveSync(track)) },
             onEndedWhileLoading = { sessionPlayer.seekToNextMediaItem() },
             tracksByIds = library::tracksByIds,
-            onWindowChanged = ::publishExtras) { context ->
+            onQueueChanged = { structureChanged -> syncLogicalQueue(player, structureChanged) }) { context ->
             publishExtras()
             scope.launch { persistence.saveContext(context) }
         }
@@ -221,6 +222,7 @@ class PlaybackService : MediaLibraryService() {
         navigationController?.let(MediaController::releaseFuture)
         navigationController = null
         session?.run {
+            if (player.mediaItemCount == 0) logicalQueueStore.clear()
             player.release()
             release()
         }
@@ -316,6 +318,28 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    /** 同步完整逻辑队列快照到进程内存储；窗口外逻辑变更也触发防抖持久化，避免漏保存。 */
+    private fun syncLogicalQueue(player: Player, structureChanged: Boolean) {
+        if (!::queue.isInitialized) return
+        if (structureChanged) {
+            logicalQueueStore.updateStructure(queue.logicalSnapshot(), queue.logicalIndex())
+            scheduleSaveQueue(player)
+        } else {
+            logicalQueueStore.updateCurrentIndex(queue.logicalIndex())
+        }
+    }
+
+    private fun scheduleSaveQueue(player: Player) {
+        if (restoring) return
+        queueTouched = true
+        saveQueueJob?.cancel()
+        saveQueueJob = scope.launch {
+            delay(1_000)
+            persistence.saveQueue(savedItemsOf(player))
+            saveState(player)
+        }
+    }
+
     /** 睡眠定时状态和队列来自的列表名称，界面通过会话的 extras 读取。 */
     private fun publishExtras() {
         val status = sleepStatus
@@ -325,8 +349,6 @@ class PlaybackService : MediaLibraryService() {
             putBoolean(PlaybackCommands.EXTRA_SLEEP_FINISH_SONG, status.finishSong)
             if (::queue.isInitialized) {
                 queue.context?.let { putString(PlaybackCommands.EXTRA_SOURCE_TITLE, it.title) }
-                putInt(PlaybackCommands.EXTRA_QUEUE_TOTAL, queue.totalCount)
-                putInt(PlaybackCommands.EXTRA_QUEUE_OFFSET, queue.windowStart)
             }
         }
     }
@@ -443,13 +465,7 @@ class PlaybackService : MediaLibraryService() {
     private inner class PersistenceListener(private val player: Player) : Player.Listener {
         override fun onTimelineChanged(timeline: Timeline, reason: Int) {
             if (restoring || reason != Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) return
-            queueTouched = true
-            saveQueueJob?.cancel()
-            saveQueueJob = scope.launch {
-                delay(1_000)
-                persistence.saveQueue(savedItemsOf(player))
-                saveState(player)
-            }
+            scheduleSaveQueue(player)
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -539,6 +555,10 @@ class PlaybackService : MediaLibraryService() {
                         .add(SessionCommand(PlaybackCommands.PLAY_FILTERED, Bundle.EMPTY))
                         .add(SessionCommand(PlaybackCommands.PLAY_NEXT, Bundle.EMPTY))
                         .add(SessionCommand(PlaybackCommands.ADD_TO_QUEUE, Bundle.EMPTY))
+                        .add(SessionCommand(PlaybackCommands.QUEUE_SKIP_TO, Bundle.EMPTY))
+                        .add(SessionCommand(PlaybackCommands.QUEUE_REMOVE, Bundle.EMPTY))
+                        .add(SessionCommand(PlaybackCommands.QUEUE_MOVE, Bundle.EMPTY))
+                        .add(SessionCommand(PlaybackCommands.QUEUE_REMOVE_TRACKS, Bundle.EMPTY))
                 }
                 builder.setAvailableSessionCommands(commands.build())
             }
@@ -582,6 +602,16 @@ class PlaybackService : MediaLibraryService() {
                 }
                 PlaybackCommands.PLAY_NEXT -> withTracks(args) { queue.playNext(it) }
                 PlaybackCommands.ADD_TO_QUEUE -> withTracks(args) { queue.addToQueue(it) }
+                PlaybackCommands.QUEUE_SKIP_TO -> queue.skipTo(args.getInt(PlaybackCommands.EXTRA_INDEX, -1))
+                PlaybackCommands.QUEUE_REMOVE -> queue.removeAt(args.getInt(PlaybackCommands.EXTRA_INDEX, -1))
+                PlaybackCommands.QUEUE_MOVE -> queue.move(
+                    args.getInt(PlaybackCommands.EXTRA_FROM_INDEX, -1),
+                    args.getInt(PlaybackCommands.EXTRA_TO_INDEX, -1),
+                )
+                PlaybackCommands.QUEUE_REMOVE_TRACKS -> {
+                    val ids = args.getLongArray(PlaybackCommands.EXTRA_TRACK_IDS)?.toSet().orEmpty()
+                    queue.removeTracks(ids)
+                }
                 else -> return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
             }
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
@@ -723,6 +753,10 @@ object PlaybackCommands {
     const val PLAY_FILTERED = "jeek.queue.play_filtered"
     const val PLAY_NEXT = "jeek.queue.play_next"
     const val ADD_TO_QUEUE = "jeek.queue.add"
+    const val QUEUE_SKIP_TO = "jeek.queue.skip_to"
+    const val QUEUE_REMOVE = "jeek.queue.remove"
+    const val QUEUE_MOVE = "jeek.queue.move"
+    const val QUEUE_REMOVE_TRACKS = "jeek.queue.remove_tracks"
     const val EVENT_PLAYBACK_ERROR = "jeek.event.playback_error"
 
     const val EXTRA_MINUTES = "minutes"
@@ -739,8 +773,9 @@ object PlaybackCommands {
     const val EXTRA_SHUFFLE = "shuffle"
     const val EXTRA_SKIP_CURRENT = "skip_current"
     const val EXTRA_EMPTY = "empty"
-    const val EXTRA_QUEUE_TOTAL = "queue_total"
-    const val EXTRA_QUEUE_OFFSET = "queue_offset"
+    const val EXTRA_INDEX = "index"
+    const val EXTRA_FROM_INDEX = "from_index"
+    const val EXTRA_TO_INDEX = "to_index"
 }
 
 /** 换歌后等这么久再获取封面和歌词：快速连续切歌时只查最后停下的那首。 */

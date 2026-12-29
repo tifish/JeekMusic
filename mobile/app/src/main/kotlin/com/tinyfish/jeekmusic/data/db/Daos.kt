@@ -1,5 +1,6 @@
 package com.tinyfish.jeekmusic.data.db
 
+import androidx.compose.runtime.Immutable
 import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Embedded
@@ -48,6 +49,14 @@ data class TrackSignature(
 data class TrackQueueRef(
     val id: Long,
     @ColumnInfo(name = "track_key") val trackKey: String,
+)
+
+/** 播放队列弹窗按需渲染可视区间曲目时的轻量投影（仅 3 列，避免拉取全量 TrackEntity）。 */
+@Immutable
+data class TrackQueueDisplay(
+    val id: Long,
+    val title: String,
+    @ColumnInfo(name = "artist_display") val artistDisplay: String,
 )
 
 /** 文件夹封面同步所需的轻量卷与目录投影。 */
@@ -149,6 +158,9 @@ interface TrackDao {
 
     @Query("SELECT id, track_key FROM track WHERE track_key IN (:keys)")
     suspend fun queueRefsByTrackKeys(keys: List<String>): List<TrackQueueRef>
+
+    @Query("SELECT id, title, artist_display FROM track WHERE id IN (:ids)")
+    suspend fun queueDisplayByIds(ids: List<Long>): List<TrackQueueDisplay>
 
     @Query("SELECT file_key FROM track WHERE id = :id")
     suspend fun fileKeyById(id: Long): String?

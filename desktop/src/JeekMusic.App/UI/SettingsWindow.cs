@@ -634,7 +634,7 @@ public sealed class SettingsWindow : Window
         }
         var associationCard = Card(
             L.T("文件关联"),
-            L.T("把 Jeek Music 加入音频文件的“打开方式”。默认播放器由你在 Windows 设置中选择；移动程序目录后可再次注册。"),
+            L.T("把极客音乐加入音频文件的“打开方式”。默认播放器由你在 Windows 设置中选择；移动程序目录后可再次注册。"),
             SubCard(status),
             ActionRow(
                 PrimaryAction(L.T("注册打开方式"), () => RunAssociation(FileAssociations.Register)),

@@ -37,6 +37,8 @@ public static class L
             language == "auto" && !CultureInfo.CurrentUICulture.Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
         Localizer.Language = isEnglish ? "en" : "zh";
     }
+    public const string AppNameKey = "极客音乐";
+    public static string AppName => T(AppNameKey);
     public static string T(string text) => Localizer.Get(text);
     public static string F(FormattableString text) => Localizer.Format(text);
     internal static IReadOnlyDictionary<string, string> EnglishResources => English.Value;

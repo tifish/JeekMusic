@@ -4,7 +4,7 @@
         xmlns:ui="using:JeekMusic.UI"
         x:Class="JeekMusic.UI.MiniPlayerWindow"
         x:DataType="vm:PlayerViewModel"
-        Title="Jeek Music" Width="376" Height="112" CanResize="False"
+        Title="{ui:Tr &apos;极客音乐&apos;}" Width="376" Height="112" CanResize="False"
         ExtendClientAreaToDecorationsHint="True"
         TransparencyLevelHint="Mica" Background="Transparent"
         Icon="avares://JeekMusic/Assets/JeekMusic.ico">

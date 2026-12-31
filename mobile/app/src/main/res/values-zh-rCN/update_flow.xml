@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="update_download_ready">已下载并校验，点击更新即可安装。</string>
-    <string name="update_download_wifi_progress">正在 WiFi 下下载，可继续使用 JeekMusic。</string>
+    <string name="update_download_wifi_progress">正在 WiFi 下下载，可继续使用极客音乐。</string>
     <string name="update_download_wifi_summary">开启自动检查更新后，会在 WiFi 下提前下载。点击更新可立即下载并安装。</string>
-    <string name="update_permission_title">允许 JeekMusic 更新自身</string>
-    <string name="update_permission_summary">请在 Android 设置中为 JeekMusic 开启“允许来自此来源的应用”。返回后会继续安装已下载的更新。系统安装策略仍可能要求确认。</string>
+    <string name="update_permission_title">允许极客音乐更新自身</string>
+    <string name="update_permission_summary">请在 Android 设置中为极客音乐开启“允许来自此来源的应用”。返回后会继续安装已下载的更新。系统安装策略仍可能要求确认。</string>
     <string name="update_open_settings">打开设置</string>
     <string name="update_installing">正在安装更新…</string>
-    <string name="update_installing_summary">正在等待 Android 完成安装。更新生效时 JeekMusic 会关闭。</string>
+    <string name="update_installing_summary">正在等待 Android 完成安装。更新生效时极客音乐会关闭。</string>
     <string name="update_confirmation_title">Android 要求确认安装</string>
     <string name="update_confirmation_summary">系统要求确认本次更新。继续可查看系统确认界面，关闭可取消。更新诊断会记录此结果，目前尚未安装完成。</string>
     <string name="update_continue">继续</string>

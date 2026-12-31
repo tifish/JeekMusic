@@ -28,7 +28,7 @@ public static class TagNative {
 "@
 [TagNative]::SetProcessDPIAware()|Out-Null
 $windows=[TagNative]::Windows($AppProcess)
-$hwnd=$windows|Where-Object { [System.Windows.Automation.AutomationElement]::FromHandle($_).Current.Name -eq "Jeek Music" }|Select-Object -First 1
+$hwnd=$windows|Where-Object { [System.Windows.Automation.AutomationElement]::FromHandle($_).Current.Name -in @("极客音乐", "Jeek Music") }|Select-Object -First 1
 if(-not $hwnd){throw "Main window not found"}
 $nodes=@(foreach($handle in $windows){
  $root=[System.Windows.Automation.AutomationElement]::FromHandle($handle)

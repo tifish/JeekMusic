@@ -37,7 +37,7 @@
     <string name="sync_restore_title">发现同步数据</string>
     <string name="sync_restore_message">合并音乐文件夹中的播放列表、固定艺术家、标签修正和歌词偏移？</string>
     <string name="sync_merge">合并</string>
-    <string name="app_name">Jeek Music</string>
+    <string name="app_name">极客音乐</string>
 
     <string name="tab_folders">文件夹</string>
     <string name="tab_artists">艺术家</string>
@@ -88,8 +88,8 @@
     <string name="disc_number">第 %d 碟</string>
 
     <string name="empty_library_title">添加你的音乐文件夹</string>
-    <string name="empty_library_message">Jeek Music 播放你所选文件夹中的音乐。可以添加多个文件夹，包括 SD 卡上的文件夹。</string>
-    <string name="permission_needed">Jeek Music 需要读取音频文件的权限。</string>
+    <string name="empty_library_message">极客音乐播放你所选文件夹中的音乐。可以添加多个文件夹，包括 SD 卡上的文件夹。</string>
+    <string name="permission_needed">极客音乐需要读取音频文件的权限。</string>
     <string name="scan_progress">正在扫描 %1$d / %2$d</string>
     <string name="folder_already_covered">这个文件夹已经包含在“%s”中。</string>
     <string name="folder_replace_title">替换子文件夹？</string>
@@ -503,7 +503,7 @@
     <string name="lan_camera_denied">未授予相机权限。可在应用设置中允许后扫码，也可手动输入邀请。</string>
     <string name="lan_open_settings">应用设置</string>
     <string name="lan_confirm_pc">连接电脑 %1$s？请核对地址与电脑一致，将使用此单次邀请验证电脑证书。</string>
-    <string name="lan_invalid_invitation">这不是有效的 JeekMusic 配对邀请。请在电脑上重新生成，未打开任何链接。</string>
+    <string name="lan_invalid_invitation">这不是有效的极客音乐配对邀请。请在电脑上重新生成，未打开任何链接。</string>
     <string name="lan_invitation_rejected">邀请已过期、已使用或已被替换，请在电脑上重新生成。</string>
     <string name="lan_pair_refused">电脑拒绝配对，请检查局域网共享并重新生成邀请。</string>
     <string name="lan_pair_certificate">电脑证书验证失败，请核对电脑并使用新生成的邀请。</string>
@@ -512,11 +512,11 @@
     <string name="lan_pair_busy">请先取消当前同步再配对。</string>
     <string name="lan_mapping_busy">正在同步。请关闭此窗口，取消当前同步后再保存目录设置。</string>
     <string name="lan_paired_identity">已安全配对 %1$s · %2$s</string>
-    <string name="lan_discover_default_pc_name">JeekMusic 电脑</string>
+    <string name="lan_discover_default_pc_name">极客音乐电脑</string>
     <string name="lan_discover_scan">扫描局域网电脑</string>
-    <string name="lan_discover_scan_summary">发现同局域网中的 JeekMusic 电脑并通过 2 位数字确认连接</string>
+    <string name="lan_discover_scan_summary">发现同局域网中的极客音乐电脑并通过 2 位数字确认连接</string>
     <string name="lan_discover_scanning">正在扫描局域网…</string>
-    <string name="lan_discover_none_found">当前局域网未发现新的 JeekMusic 电脑。</string>
+    <string name="lan_discover_none_found">当前局域网未发现新的极客音乐电脑。</string>
     <string name="lan_discover_reset_ignored">重置已忽略的电脑</string>
     <string name="lan_discover_reset_ignored_summary">恢复提示已忽略的 %1$d 台电脑</string>
     <string name="lan_discover_found_title">发现局域网电脑</string>

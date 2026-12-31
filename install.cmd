@@ -115,9 +115,11 @@ function T {
     return $En
 }
 
+$AppDisplayName = T '极客音乐' 'Jeek Music'
+
 if ($ShowHelp) {
     Write-Host (T `
-        "Jeek Music Windows 一键安装脚本`n`n用法: install.cmd [选项]`n  -InstallDir, --dir <路径>    指定安装目录（默认: %LOCALAPPDATA%\Programs\JeekMusic）`n  -Source, --source <模式>     下载源: auto（默认自动测速）| cnb（腾讯 CNB）| github`n  -NoLaunch, --no-launch       安装后不自动启动程序`n  -NoShortcuts, --no-shortcuts 不创建桌面和开始菜单快捷方式`n  -NoDesktopShortcut           不创建桌面快捷方式`n  -NoStartMenuShortcut         不创建开始菜单快捷方式`n  -NoPause, --no-pause         出错时不暂停等待按键`n  -Lang zh|en                  指定输出语言" `
+        "极客音乐 Windows 一键安装脚本`n`n用法: install.cmd [选项]`n  -InstallDir, --dir <路径>    指定安装目录（默认: %LOCALAPPDATA%\Programs\JeekMusic）`n  -Source, --source <模式>     下载源: auto（默认自动测速）| cnb（腾讯 CNB）| github`n  -NoLaunch, --no-launch       安装后不自动启动程序`n  -NoShortcuts, --no-shortcuts 不创建桌面和开始菜单快捷方式`n  -NoDesktopShortcut           不创建桌面快捷方式`n  -NoStartMenuShortcut         不创建开始菜单快捷方式`n  -NoPause, --no-pause         出错时不暂停等待按键`n  -Lang zh|en                  指定输出语言" `
         "Jeek Music Windows Installer`n`nUsage: install.cmd [options]`n  -InstallDir, --dir <path>    Install directory (default: %LOCALAPPDATA%\Programs\JeekMusic)`n  -Source, --source <mode>     Mirror: auto (default speed test) | cnb (Tencent CNB) | github`n  -NoLaunch, --no-launch       Do not launch Jeek Music after install`n  -NoShortcuts, --no-shortcuts Do not create Desktop or Start Menu shortcuts`n  -NoDesktopShortcut           Do not create Desktop shortcut`n  -NoStartMenuShortcut         Do not create Start Menu shortcut`n  -NoPause, --no-pause         Do not pause on error`n  -Lang zh|en                  Override output language")
     exit 0
 }
@@ -129,7 +131,7 @@ if ($SourceMode -notin @('auto', 'cnb', 'github')) {
 $IsInteractive = (Test-DoubleClickLaunch) -and -not $NoPause
 $IsOutputRedirected = [Console]::IsOutputRedirected
 if (-not $IsOutputRedirected) {
-    try { $Host.UI.RawUI.WindowTitle = T 'Jeek Music 安装程序' 'Jeek Music Installer' } catch {}
+    try { $Host.UI.RawUI.WindowTitle = T '极客音乐安装程序' 'Jeek Music Installer' } catch {}
 }
 
 # Enable TLS 1.2 (and TLS 1.3 when supported by the OS/.NET runtime).
@@ -543,7 +545,7 @@ function Stop-RunningAppAt {
     })
     if ($procs.Count -eq 0) { return }
 
-    Write-Host (T '正在退出当前运行的 Jeek Music...' 'Stopping running Jeek Music...')
+    Write-Host (T '正在退出当前运行的极客音乐...' 'Stopping running Jeek Music...')
     foreach ($p in $procs) {
         try { [void]$p.CloseMainWindow() } catch {}
     }
@@ -592,7 +594,8 @@ function New-Shortcut {
     param(
         [string]$ShortcutPath,
         [string]$TargetPath,
-        [string]$WorkingDirectory
+        [string]$WorkingDirectory,
+        [string]$Description
     )
     $shell = New-Object -ComObject WScript.Shell
     try {
@@ -600,8 +603,27 @@ function New-Shortcut {
         $shortcut.TargetPath = $TargetPath
         $shortcut.WorkingDirectory = $WorkingDirectory
         $shortcut.IconLocation = "$TargetPath,0"
-        $shortcut.Description = 'Jeek Music'
+        $shortcut.Description = $Description
         $shortcut.Save()
+    } finally {
+        [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($shell)
+    }
+}
+
+function Remove-LegacyShortcutIfMatching {
+    param(
+        [string]$ShortcutPath,
+        [string]$TargetPath
+    )
+    if (-not (Test-Path -LiteralPath $ShortcutPath -PathType Leaf)) { return }
+    $shell = New-Object -ComObject WScript.Shell
+    try {
+        $existing = $shell.CreateShortcut($ShortcutPath)
+        $existingTarget = [string]$existing.TargetPath
+        if ($existingTarget -and [IO.Path]::GetFullPath($existingTarget).Equals([IO.Path]::GetFullPath($TargetPath), [StringComparison]::OrdinalIgnoreCase)) {
+            Remove-Item -LiteralPath $ShortcutPath -Force -ErrorAction SilentlyContinue
+        }
+    } catch {
     } finally {
         [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($shell)
     }
@@ -613,12 +635,12 @@ $exitCode = 0
 try {
     Write-Host ''
     Write-Host '==================================================' -ForegroundColor Cyan
-    Write-Host (T '  Jeek Music Windows 自动安装程序' '  Jeek Music Windows Installer') -ForegroundColor Cyan
+    Write-Host (T '  极客音乐 Windows 自动安装程序' '  Jeek Music Windows Installer') -ForegroundColor Cyan
     Write-Host '==================================================' -ForegroundColor Cyan
     Write-Host ''
 
     if (-not [Environment]::Is64BitOperatingSystem) {
-        throw (T 'Jeek Music 需要 64 位 Windows (x64) 系统。' 'Jeek Music requires 64-bit Windows (x64).')
+        throw (T '极客音乐需要 64 位 Windows (x64) 系统。' 'Jeek Music requires 64-bit Windows (x64).')
     }
 
     $InstallDir = [System.IO.Path]::GetFullPath($InstallDir)
@@ -805,12 +827,15 @@ try {
     } catch {}
 
     $createdShortcuts = @()
+    $shortcutFileName = "$AppDisplayName.lnk"
+    $legacyShortcutFileName = if ($IsZh) { 'Jeek Music.lnk' } else { '极客音乐.lnk' }
     if (-not $NoStartMenuShortcut) {
         try {
             $startMenuDir = [Environment]::GetFolderPath('Programs')
             if ($startMenuDir) {
-                $lnk = Join-Path $startMenuDir 'Jeek Music.lnk'
-                New-Shortcut -ShortcutPath $lnk -TargetPath $targetExe -WorkingDirectory $InstallDir
+                $lnk = Join-Path $startMenuDir $shortcutFileName
+                New-Shortcut -ShortcutPath $lnk -TargetPath $targetExe -WorkingDirectory $InstallDir -Description $AppDisplayName
+                Remove-LegacyShortcutIfMatching -ShortcutPath (Join-Path $startMenuDir $legacyShortcutFileName) -TargetPath $targetExe
                 $createdShortcuts += (T '开始菜单' 'Start Menu')
             }
         } catch {
@@ -821,8 +846,9 @@ try {
         try {
             $desktopDir = [Environment]::GetFolderPath('Desktop')
             if ($desktopDir) {
-                $lnk = Join-Path $desktopDir 'Jeek Music.lnk'
-                New-Shortcut -ShortcutPath $lnk -TargetPath $targetExe -WorkingDirectory $InstallDir
+                $lnk = Join-Path $desktopDir $shortcutFileName
+                New-Shortcut -ShortcutPath $lnk -TargetPath $targetExe -WorkingDirectory $InstallDir -Description $AppDisplayName
+                Remove-LegacyShortcutIfMatching -ShortcutPath (Join-Path $desktopDir $legacyShortcutFileName) -TargetPath $targetExe
                 $createdShortcuts += (T '桌面' 'Desktop')
             }
         } catch {
@@ -831,7 +857,7 @@ try {
     }
 
     Write-Host ''
-    Write-Host (T "安装完成！Jeek Music ($versionLabel) 已安装到:" "Installation complete! Jeek Music ($versionLabel) installed to:") -ForegroundColor Green
+    Write-Host (T "安装完成！极客音乐 ($versionLabel) 已安装到:" "Installation complete! Jeek Music ($versionLabel) installed to:") -ForegroundColor Green
     Write-Host "  $InstallDir"
     Write-Host (T "  下载源: $($winner.Name)" "  Mirror: $($winner.Name)")
     if ($createdShortcuts.Count -gt 0) {
@@ -839,7 +865,7 @@ try {
     }
 
     if (-not $NoLaunch) {
-        Write-Host (T '正在启动 Jeek Music...' 'Launching Jeek Music...')
+        Write-Host (T '正在启动极客音乐...' 'Launching Jeek Music...')
         Start-Process -FilePath $targetExe -WorkingDirectory $InstallDir
         if ($IsInteractive) {
             Start-Sleep -Seconds 2

@@ -389,15 +389,34 @@ public sealed class PortableUpdateTests
         Assert.Equal($"dev ({expectedLocal})", UpdateVersion.FormatVersionDisplay(0, buildTime));
         Assert.Equal("v310", UpdateVersion.FormatVersionDisplay(310, buildTime));
 
-        Assert.Equal($"Jeek Music (dev {expectedLocal})", JeekMusic.UI.Shell.FormatTrayToolTip(null, 0, buildTime));
-        Assert.Equal($"Jeek Music (dev {expectedLocal})\nSong — Artist", JeekMusic.UI.Shell.FormatTrayToolTip("Song — Artist", 0, buildTime));
-        Assert.Equal("Jeek Music", JeekMusic.UI.Shell.FormatTrayToolTip(null, 310, buildTime));
-        Assert.Equal("Song — Artist", JeekMusic.UI.Shell.FormatTrayToolTip("Song — Artist", 310, buildTime));
+        var previousLanguage = L.IsEnglish ? "en" : "zh-Hans";
+        try
+        {
+            L.Initialize("zh-Hans");
+            Assert.Equal($"极客音乐 (dev {expectedLocal})", JeekMusic.UI.Shell.FormatTrayToolTip(null, 0, buildTime));
+            Assert.Equal($"极客音乐 (dev {expectedLocal})\nSong — Artist", JeekMusic.UI.Shell.FormatTrayToolTip("Song — Artist", 0, buildTime));
+            Assert.Equal("极客音乐", JeekMusic.UI.Shell.FormatTrayToolTip(null, 310, buildTime));
+            Assert.Equal("Song — Artist", JeekMusic.UI.Shell.FormatTrayToolTip("Song — Artist", 310, buildTime));
 
-        var longTip = JeekMusic.UI.Shell.FormatTrayToolTip(new string('A', 200), 0, buildTime);
-        Assert.Equal(127, longTip.Length);
-        Assert.StartsWith($"Jeek Music (dev {expectedLocal})\n", longTip);
-        Assert.EndsWith("…", longTip);
+            var longTipZh = JeekMusic.UI.Shell.FormatTrayToolTip(new string('A', 200), 0, buildTime);
+            Assert.Equal(127, longTipZh.Length);
+            Assert.StartsWith($"极客音乐 (dev {expectedLocal})\n", longTipZh);
+            Assert.EndsWith("…", longTipZh);
+
+            L.Initialize("en");
+            Assert.Equal($"Jeek Music (dev {expectedLocal})", JeekMusic.UI.Shell.FormatTrayToolTip(null, 0, buildTime));
+            Assert.Equal($"Jeek Music (dev {expectedLocal})\nSong — Artist", JeekMusic.UI.Shell.FormatTrayToolTip("Song — Artist", 0, buildTime));
+            Assert.Equal("Jeek Music", JeekMusic.UI.Shell.FormatTrayToolTip(null, 310, buildTime));
+
+            var longTip = JeekMusic.UI.Shell.FormatTrayToolTip(new string('A', 200), 0, buildTime);
+            Assert.Equal(127, longTip.Length);
+            Assert.StartsWith($"Jeek Music (dev {expectedLocal})\n", longTip);
+            Assert.EndsWith("…", longTip);
+        }
+        finally
+        {
+            L.Initialize(previousLanguage);
+        }
 
         // App assembly embeds BuildTimeUtc at compile time.
         Assert.NotNull(UpdateService.BuildTime);

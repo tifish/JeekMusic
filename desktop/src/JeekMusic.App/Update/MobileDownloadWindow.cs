@@ -494,7 +494,7 @@ public sealed class MobileDownloadWindow : Window
 
         _activeUrl = option.Url;
         _urlBox.Text = option.Url;
-        _sourceSummary.Text = L.T("请使用手机相机或浏览器扫描二维码，直接从本机 PC 服务下载并安装 Android 版 Jeek Music。");
+        _sourceSummary.Text = L.T("请使用手机相机或浏览器扫描二维码，直接从本机 PC 服务下载并安装 Android 版极客音乐。");
 
         ClearQr();
         using var ms = new MemoryStream(CompanionDownloadResolver.EncodeQrPng(option.Url));

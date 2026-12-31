@@ -36,6 +36,7 @@ public sealed class LocalizationTests
             L.Initialize("zh-Hans");
             Assert.False(L.IsEnglish);
             Assert.Equal("zh", Localizer.Language);
+            Assert.Equal("极客音乐", L.AppName);
             Assert.Equal("曲库", L.T("曲库"));
             Assert.Equal("未知键", L.T("未知键"));
             Assert.Equal("找到 3 项", L.F($"找到 {3} 项"));
@@ -43,6 +44,7 @@ public sealed class LocalizationTests
             L.Initialize("en");
             Assert.True(L.IsEnglish);
             Assert.Equal("en", Localizer.Language);
+            Assert.Equal("Jeek Music", L.AppName);
             Assert.Equal(L.EnglishResources["曲库"], L.T("曲库"));
             Assert.Equal("未知键", L.T("未知键"));
             Assert.Equal("3 results", L.F($"找到 {3} 项"));

@@ -15,8 +15,7 @@ import androidx.compose.ui.unit.dp
 import com.tinyfish.jeekmusic.R
 
 /** 第三方库及其许可证（docs/design.md §13）。 */
-private val LICENSES = listOf(
-    "Jeek Music" to "MIT",
+private val THIRD_PARTY_LICENSES = listOf(
     "Android Jetpack (AndroidX, Compose, Room, DataStore, WorkManager, Navigation 3)" to "Apache-2.0",
     "CameraX" to "Apache-2.0",
     "Google ML Kit Barcode Scanning (bundled model)" to "ML Kit Terms of Service (developers.google.com/ml-kit/terms); bundled third-party notices",
@@ -36,12 +35,13 @@ private val LICENSES = listOf(
 
 @Composable
 fun LicensesDialog(onDismiss: () -> Unit) {
+    val licenses = listOf(stringResource(R.string.app_name) to "MIT") + THIRD_PARTY_LICENSES
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.settings_licenses)) },
         text = {
             Column(Modifier.verticalScrollWithScrollbar(rememberScrollState())) {
-                LICENSES.forEach { (name, license) ->
+                licenses.forEach { (name, license) ->
                     Column(Modifier.padding(vertical = 6.dp)) {
                         Text(name, style = MaterialTheme.typography.bodyMedium)
                         Text(license, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

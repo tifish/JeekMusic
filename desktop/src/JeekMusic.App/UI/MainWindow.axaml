@@ -5,7 +5,7 @@
         xmlns:ui="using:JeekMusic.UI"
         x:Class="JeekMusic.UI.MainWindow"
         x:DataType="vm:MainViewModel"
-        Title="Jeek Music" Width="1200" Height="760" MinWidth="760" MinHeight="480"
+        Title="{ui:Tr &apos;极客音乐&apos;}" Width="1200" Height="760" MinWidth="760" MinHeight="480"
         Icon="avares://JeekMusic/Assets/JeekMusic.ico"
         Background="{DynamicResource CanvasBrush}"
         ExtendClientAreaToDecorationsHint="True" ExtendClientAreaTitleBarHeightHint="48">
@@ -57,7 +57,7 @@
                               Stroke="{DynamicResource OnAccentBrush}" StrokeThickness="2.4" StrokeLineCap="Round"
                               HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Border>
-                    <TextBlock Text="Jeek Music" FontFamily="Segoe UI" FontWeight="Bold" FontSize="18" LetterSpacing="-0.35" VerticalAlignment="Center" />
+                    <TextBlock Text="{ui:Tr &apos;极客音乐&apos;}" FontWeight="Bold" FontSize="18" VerticalAlignment="Center" />
                 </StackPanel>
                 <Button Classes="icon" Content="{x:Static ui:Icons.Back}" Command="{Binding GoBackCommand}"
                         IsEnabled="{Binding CanGoBack}" AutomationProperties.Name="{ui:Tr &apos;后退（Alt+←）&apos;}" ToolTip.Tip="{ui:Tr &apos;后退（Alt+←）&apos;}" />
@@ -234,7 +234,7 @@
                         <Border CornerRadius="16" ClipToBounds="True" Height="130" Margin="0,0,0,8">
                             <ui:RecordSleeve Classes="standalone" Field="{DynamicResource SleeveField}" Label="{DynamicResource SleeveButton}" IsHitTestVisible="False" />
                         </Border>
-                        <TextBlock Text="{ui:Tr &apos;欢迎使用 Jeek Music&apos;}" Classes="title" HorizontalAlignment="Center" />
+                        <TextBlock Text="{ui:Tr &apos;欢迎使用极客音乐&apos;}" Classes="title" HorizontalAlignment="Center" />
                         <TextBlock Text="{ui:Tr &apos;添加存放音乐的文件夹，曲库就围绕这些文件夹组织。&apos;}" Classes="secondary"
                                    TextWrapping="Wrap" TextAlignment="Center" HorizontalAlignment="Center" />
                         <Button x:Name="WelcomeAddFolder" Content="{ui:Tr &apos;添加音乐文件夹&apos;}" HorizontalAlignment="Center"

@@ -40,6 +40,7 @@ public sealed partial class Shell
     public void Start()
     {
         Current = this;
+        if (Application.Current is { } app) app.Name = L.AppName;
         ApplyTheme();
         _app.Settings.Changed += c =>
         {
@@ -58,7 +59,7 @@ public sealed partial class Shell
         _main.ViewModel.InitialTarget = InitialTarget();
         _main.Opened += (_, _) => OnFirstShown();
         _main.ViewModel.SnapshotApplied += OnSnapshotApplied;
-        _main.TrayHint += () => _main.ViewModel.ShowToast(L.T("Jeek Music 仍在后台播放，可以从任务栏右下角的托盘图标退出"));
+        _main.TrayHint += () => _main.ViewModel.ShowToast(L.T("极客音乐仍在后台播放，可以从任务栏右下角的托盘图标退出"));
         _app.Instance?.Received += args => Dispatcher.UIThread.Post(() => OnInstanceArgs(args));
         _app.Instance?.Listen();
         _app.LanSync.LanPairing.SessionRequested += session => Dispatcher.UIThread.Post(() => ShowLanPairingRequest(session));
@@ -351,16 +352,17 @@ public sealed partial class Shell
 
     internal static string FormatTrayToolTip(string? trackSummary, int version, DateTimeOffset? buildTime)
     {
+        var appName = L.AppName;
         string text;
         if (JeekTools.Update.UpdateVersion.IsDevVersion(version))
         {
             var time = JeekTools.Update.UpdateVersion.FormatBuildTime(buildTime);
-            var header = string.IsNullOrEmpty(time) ? "Jeek Music (dev)" : $"Jeek Music (dev {time})";
+            var header = string.IsNullOrEmpty(time) ? $"{appName} (dev)" : $"{appName} (dev {time})";
             text = string.IsNullOrWhiteSpace(trackSummary) ? header : $"{header}\n{trackSummary}";
         }
         else
         {
-            text = string.IsNullOrWhiteSpace(trackSummary) ? "Jeek Music" : trackSummary;
+            text = string.IsNullOrWhiteSpace(trackSummary) ? appName : trackSummary;
         }
         // Windows NOTIFYICONDATAW.szTip is capped at 127 characters.
         return text.Length <= 127 ? text : text[..126] + "…";

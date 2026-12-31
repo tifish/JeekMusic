@@ -50,17 +50,17 @@ public static partial class FileAssociations
         Set(root, @"Software\RegisteredApplications", "JeekMusic", Capabilities);
     }
 
-    static readonly (string Key, string Name, string Value)[] DisplayNames =
+    static (string Key, string Name, string Value)[] GetDisplayNames() =>
     [
-        (ApplicationKey, "FriendlyAppName", "Jeek Music"),
-        (@"Software\Classes\" + ProgId, "", "Jeek Music Audio"),
-        (Capabilities, "ApplicationName", "Jeek Music"),
-        (Capabilities, "ApplicationDescription", "Jeek Music local music player")
+        (ApplicationKey, "FriendlyAppName", L.AppName),
+        (@"Software\Classes\" + ProgId, "", L.T("极客音乐 音频")),
+        (Capabilities, "ApplicationName", L.AppName),
+        (Capabilities, "ApplicationDescription", L.T("极客音乐 本地音乐播放器"))
     ];
 
     static void SetDisplayNames(RegistryKey root)
     {
-        foreach (var (key, name, value) in DisplayNames) Set(root, key, name, value);
+        foreach (var (key, name, value) in GetDisplayNames()) Set(root, key, name, value);
     }
 
     /// <summary>只刷新当前路径已注册应用的显示文本；不创建注册、不改关联或默认应用。</summary>
@@ -70,7 +70,7 @@ public static partial class FileAssociations
         {
             if (!Registered) return;
             var changed = false;
-            foreach (var (path, name, value) in DisplayNames)
+            foreach (var (path, name, value) in GetDisplayNames())
             {
                 using var key = Registry.CurrentUser.OpenSubKey(path);
                 if (key?.GetValue(name) as string == value) continue;

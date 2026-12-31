@@ -459,7 +459,7 @@ public sealed partial class LanSyncService
                <ol>
                  <li>下载后打开安装包。第一次安装时，按提示允许浏览器“安装未知应用”。</li>
                  <li>浏览器提示“文件可能有害”时选择保留，这是因为它不是从应用商店下载的。</li>
-                 <li>装好后打开 Jeek Music，在“设置 → 局域网同步”中扫描电脑配对二维码，后续更新也会自动从电脑获取。</li>
+                 <li>装好后打开极客音乐，在“设置 → 局域网同步”中扫描电脑配对二维码，后续更新也会自动从电脑获取。</li>
                </ol>
                """;
 
@@ -470,7 +470,7 @@ public sealed partial class LanSyncService
             <meta charset="utf-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
             <meta name="robots" content="noindex">
-            <title>安装 Jeek Music</title>
+            <title>安装极客音乐</title>
             <style>
               body { font-family: system-ui, sans-serif; margin: 0; padding: 32px 24px; max-width: 520px; line-height: 1.6;
                      color: #1c1b1f; background: #fffbfe; }
@@ -483,7 +483,7 @@ public sealed partial class LanSyncService
             </style>
             </head>
             <body>
-            <h1>Jeek Music 手机端</h1>
+            <h1>极客音乐 手机端</h1>
             <p class="meta">直接从电脑“{{pcName}}”高速下载</p>
             {{body}}
             </body>

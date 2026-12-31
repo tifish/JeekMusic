@@ -200,7 +200,7 @@ public sealed class CompanionUpdateServerTests
                 var page = await http.GetAsync($"http://127.0.0.1:{port}/download");
                 Assert.Equal(HttpStatusCode.OK, page.StatusCode);
                 var html = await page.Content.ReadAsStringAsync();
-                Assert.Contains("Jeek Music", html);
+                Assert.Contains("极客音乐", html);
                 Assert.Contains("/download/JeekMusic.apk", html);
                 Assert.Contains("v42", html);
 

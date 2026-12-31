@@ -52,6 +52,7 @@ class SyncNetworkPolicy @Inject constructor(
     val knownWifiSsids: List<String> get() = readStringArray("knownWifiSsids")
     val waitingForWifi get() = snapshot().waitingForWifi
     internal val isOnWifi: Boolean get() = wifiNetwork() != null
+    internal val hasPhysicalWifi: Boolean get() = physicalWifiNetwork() != null
     internal val hasLocalNetworkPermission: Boolean get() = hasLocalNetworkPermission(context)
     internal val hasAnyNetwork: Boolean get() = connectivity.activeNetwork != null || wifiNetwork() != null
     internal val hasSyncNetwork: Boolean
@@ -132,6 +133,15 @@ class SyncNetworkPolicy @Inject constructor(
 
     private fun isWifi(network: Network?) = network != null && connectivity.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
     private fun isVpn(network: Network?) = network != null && connectivity.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+    private fun physicalWifiNetwork(): Network? {
+        val active = connectivity.activeNetwork
+        if (isWifi(active) && !isVpn(active)) return active
+        @Suppress("DEPRECATION")
+        return connectivity.allNetworks.firstOrNull {
+            isWifi(it) && !isVpn(it) && connectivity.getLinkProperties(it)?.linkAddresses?.isNotEmpty() == true
+        }
+    }
+
     private fun wifiNetwork(): Network? {
         val active = connectivity.activeNetwork
         if (isWifi(active)) return active

@@ -19,8 +19,9 @@ def main():
             call(c,action,**args);status=call(c,'firewall_repair');fw=status['firewall']
             needed=status['enabled'] and status['bindAddress']!='127.0.0.1'
             assert fw['state']==('configured' if needed else 'not_required'),fw
-            assert fw['satisfied'] and fw['ownedRuleCount']==int(needed),fw
-            assert fw['protocol']=='TCP' and fw['profiles']==['Domain','Private','Public'] and fw['remoteAddress']=='Any',fw
+            assert fw['satisfied'] and fw['ownedRuleCount']==(2 if needed else 0),fw
+            assert fw['protocol']=='TCP' and fw['protocols']==(['TCP','UDP'] if needed else ['TCP']) and fw['discoveryPort']==(47821 if needed else 0),fw
+            assert fw['profiles']==['Domain','Private','Public'] and fw['remoteAddress']=='Any',fw
             reports.append(dict(action=action,enabled=status['enabled'],port=status['port'],firewall=fw))
             a.evidence.parent.mkdir(parents=True,exist_ok=True);a.evidence.write_text(json.dumps(reports,ensure_ascii=False,indent=2),encoding='utf-8')
             print('PASS',action,status['bindAddress'],status['port'],fw['state'],flush=True);return status
@@ -39,7 +40,7 @@ def main():
             with McpClient(upgraded/'JeekMusic.exe',data=data,timeout=180) as c:
                 d=c.call('get_diagnostics')['structuredContent'];pid=d['processId'];assert Path(d['processPath']).resolve()==(upgraded/'JeekMusic.exe').resolve()
                 migrated=checked(c,'firewall_repair');assert migrated['enabled'] and migrated['firewall']['program']==str(upgraded/'JeekMusic.exe')
-                assert migrated['firewall']['ruleName']!=second['firewall']['ruleName'] and migrated['firewall']['ownedRuleCount']==1
+                assert migrated['firewall']['ruleName']!=second['firewall']['ruleName'] and migrated['firewall']['ownedRuleCount']==2
                 checked(c,'stop');call(c,'configure',bindAddress='127.0.0.1',port=39843);loopback=checked(c,'start');assert loopback['firewall']['ownedRuleCount']==0
                 checked(c,'stop')
         finally:

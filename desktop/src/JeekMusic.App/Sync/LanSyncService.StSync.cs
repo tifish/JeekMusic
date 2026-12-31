@@ -3,6 +3,7 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text.Json.Nodes;
 using JeekMusic.Core.Sync;
+using JeekMusic.Infrastructure;
 using JeekTools.Sync;
 
 namespace JeekMusic.Sync;
@@ -24,7 +25,8 @@ public sealed partial class LanSyncService
         var beacon = new LanDiscoveryBeacon(
             service: "jeekmusic",
             certificateFingerprint: Fingerprint,
-            getAdvertisement: () => (_app.GroupSync.LocalDeviceId, Environment.MachineName, Port, CollectLanHostPorts()));
+            getAdvertisement: () => (_app.GroupSync.LocalDeviceId, Environment.MachineName, Port, CollectLanHostPorts()),
+            onWarning: (message, ex) => Log.Warn("lan", ex is null ? message : $"{message}: {ex.Message}"));
         beacon.Start();
         _lanDiscovery = beacon;
     }

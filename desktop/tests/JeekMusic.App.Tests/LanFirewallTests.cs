@@ -60,8 +60,20 @@ public sealed class LanFirewallTests
         Assert.Equal("not_verified", firewall.Status()["reachability"]!.GetValue<string>());
     }
     [Theory]
-    [InlineData("bad", "127.0.0.1", 123)]
-    [InlineData("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "1.2.3.4;evil", 123)]
-    [InlineData("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "0.0.0.0", 65536)]
-    public void HelperRejectsUnstructuredOrOutOfRangeInput(string owner, string bind, int port) => Assert.Throws<ArgumentException>(() => LanFirewallRequest.Validate(owner, bind, port));
+    [InlineData("bad", "127.0.0.1", 123, 47821)]
+    [InlineData("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "1.2.3.4;evil", 123, 47821)]
+    [InlineData("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "0.0.0.0", 65536, 47821)]
+    [InlineData("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "0.0.0.0", 39843, -1)]
+    [InlineData("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "0.0.0.0", 39843, 65536)]
+    public void HelperRejectsUnstructuredOrOutOfRangeInput(string owner, string bind, int port, int discoveryPort) => Assert.Throws<ArgumentException>(() => LanFirewallRequest.Validate(owner, bind, port, discoveryPort));
+
+    [Fact]
+    public void RequestIncludesUdpDiscoveryPortByDefault()
+    {
+        var req = new LanFirewallRequest(new string('a', 64), @"C:\app\JeekMusic.exe", "0.0.0.0", 39843);
+        Assert.Equal(47821, req.DiscoveryPort);
+        Assert.Equal(47821, req.Json()["discoveryPort"]!.GetValue<int>());
+        Assert.True(WindowsLanFirewall.WorkerCommand().Length < 24000);
+        Assert.True(WindowsLanFirewall.Encoded(req, apply: true).Length < 24000);
+    }
 }

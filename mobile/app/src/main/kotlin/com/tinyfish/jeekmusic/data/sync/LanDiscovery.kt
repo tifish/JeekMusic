@@ -33,13 +33,33 @@ internal object LanDiscovery {
         discoveryPort: Int = DEFAULT_PORT,
         targetAddress: InetAddress? = null,
         defaultName: String = "JeekMusic PC",
-    ): List<DiscoveredLanServer> = SharedLanDiscovery.discoverLanServers(
-        service = SERVICE_NAME,
-        timeoutMs = timeoutMs,
-        discoveryPort = discoveryPort,
-        targetAddress = targetAddress,
-        defaultName = defaultName,
-    )
+    ): List<DiscoveredLanServer> {
+        if (targetAddress != null || timeoutMs < 600) {
+            return SharedLanDiscovery.discoverLanServers(
+                service = SERVICE_NAME,
+                timeoutMs = timeoutMs,
+                discoveryPort = discoveryPort,
+                targetAddress = targetAddress,
+                defaultName = defaultName,
+            )
+        }
+        val firstWindow = timeoutMs / 2
+        val first = SharedLanDiscovery.discoverLanServers(
+            service = SERVICE_NAME,
+            timeoutMs = firstWindow,
+            discoveryPort = discoveryPort,
+            targetAddress = null,
+            defaultName = defaultName,
+        )
+        if (first.isNotEmpty()) return first
+        return SharedLanDiscovery.discoverLanServers(
+            service = SERVICE_NAME,
+            timeoutMs = timeoutMs - firstWindow,
+            discoveryPort = discoveryPort,
+            targetAddress = null,
+            defaultName = defaultName,
+        )
+    }
 
     internal fun parseEndpoint(raw: String): Endpoint? =
         SharedLanDiscovery.parseEndpoint(raw)?.let { Endpoint(it.host, it.port) }

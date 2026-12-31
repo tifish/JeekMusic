@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -7,17 +8,18 @@ using System.Security.Principal;
 using System.Text;
 using System.Text.Json.Nodes;
 using JeekMusic.Infrastructure;
+using JeekTools.Sync;
 
 namespace JeekMusic.Sync;
 
-internal sealed record LanFirewallRequest(string Owner, string Program, string Bind, int Port)
+internal sealed record LanFirewallRequest(string Owner, string Program, string Bind, int Port, int DiscoveryPort = LanDiscoveryBeacon.DefaultPort)
 {
     internal bool Needed => Port != 0 && !IPAddress.IsLoopback(IPAddress.Parse(Bind));
-    internal JsonObject Json() => new() { ["owner"] = Owner, ["program"] = Program, ["bind"] = Bind, ["port"] = Port };
+    internal JsonObject Json() => new() { ["owner"] = Owner, ["program"] = Program, ["bind"] = Bind, ["port"] = Port, ["discoveryPort"] = DiscoveryPort };
     internal static string Hash(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
-    internal static void Validate(string owner, string bind, int port)
+    internal static void Validate(string owner, string bind, int port, int discoveryPort = LanDiscoveryBeacon.DefaultPort)
     {
-        if (owner.Length != 64 || owner.Any(c => !char.IsAsciiHexDigitLower(c)) || !IPAddress.TryParse(bind, out var ip) || ip.AddressFamily != AddressFamily.InterNetwork || port is < 0 or > 65535 || (!ip.Equals(IPAddress.Any) && (ip.GetAddressBytes()[0] == 0 || ip.GetAddressBytes()[0] >= 224))) throw new ArgumentException("Invalid firewall helper request");
+        if (owner.Length != 64 || owner.Any(c => !char.IsAsciiHexDigitLower(c)) || !IPAddress.TryParse(bind, out var ip) || ip.AddressFamily != AddressFamily.InterNetwork || port is < 0 or > 65535 || discoveryPort is < 0 or > 65535 || (!ip.Equals(IPAddress.Any) && (ip.GetAddressBytes()[0] == 0 || ip.GetAddressBytes()[0] >= 224))) throw new ArgumentException("Invalid firewall helper request");
     }
 }
 
@@ -62,13 +64,13 @@ internal sealed class LanFirewall(ILanFirewallBackend backend, string owner, str
         try { await Wait().ConfigureAwait(false); }
         finally { await backend.CloseAsync().ConfigureAwait(false); }
     }
-    internal Task Set(string bind, int port)
+    internal Task Set(string bind, int port, int discoveryPort = LanDiscoveryBeacon.DefaultPort)
     {
-        LanFirewallRequest.Validate(owner, bind, port);
+        LanFirewallRequest.Validate(owner, bind, port, discoveryPort);
         lock (gate)
         {
             readCancel.Cancel(); readCancel.Dispose(); readCancel = new();
-            desired = new(owner, program, bind, port); var version = ++revision;
+            desired = new(owner, program, bind, port, discoveryPort); var version = ++revision;
             status = desired.Json(); status["state"] = "pending"; status["reachability"] = "not_verified";
             var cancel = readCancel.Token;
             pending = Task.Run(() => Reconcile(version, cancel)); return pending;
@@ -90,7 +92,7 @@ internal sealed class LanFirewall(ILanFirewallBackend backend, string owner, str
                 result = request.Needed ? await backend.Query(request, cancel) : await backend.Remove(request);
                 if (request.Needed && result["satisfied"]?.GetValue<bool>() != true)
                 {
-                    lock (gate) { if (version != revision) return; status["state"] = "configuring"; status["message"] = "Updating the application TCP rule; Windows may request administrator consent."; }
+                    lock (gate) { if (version != revision) return; status["state"] = "configuring"; status["message"] = "Updating the application TCP/UDP firewall rules; Windows may request administrator consent."; }
                     changed();
                     var exit = await backend.Apply(request);
                     result = await backend.Query(request, cancel);
@@ -126,16 +128,28 @@ internal sealed class WindowsLanFirewall : ILanFirewallBackend
     int workerPid, workerStarts, workerRequests;
     public JsonObject Diagnostics() => new() { ["processId"] = Volatile.Read(ref workerPid), ["starts"] = Volatile.Read(ref workerStarts), ["requests"] = Volatile.Read(ref workerRequests), ["reuse"] = true };
 
-    static string WorkerCommand()
+    static string CompressedScriptBase64()
     {
         using var stream = typeof(WindowsLanFirewall).Assembly.GetManifestResourceStream("JeekMusic.LanFirewall.ps1") ?? throw new IOException("Missing firewall helper");
-        using var reader = new StreamReader(stream);
-        var script = Convert.ToBase64String(Encoding.UTF8.GetBytes(reader.ReadToEnd()));
+        using var output = new MemoryStream();
+        using (var deflate = new DeflateStream(output, CompressionLevel.Optimal, leaveOpen: true))
+            stream.CopyTo(deflate);
+        return Convert.ToBase64String(output.ToArray());
+    }
+
+    static string DecompressScriptExpression(string compressedBase64) =>
+        "$ms=[IO.MemoryStream]::new([Convert]::FromBase64String('" + compressedBase64 + "'));" +
+        "$ds=[IO.Compression.DeflateStream]::new($ms,[IO.Compression.CompressionMode]::Decompress);" +
+        "$sr=[IO.StreamReader]::new($ds,[Text.Encoding]::UTF8);$txt=$sr.ReadToEnd();$sr.Dispose();$ds.Dispose();$ms.Dispose();";
+
+    internal static string WorkerCommand()
+    {
         // Only the embedded fixed rule manager is executable. stdin carries serialized data.
-        var source = "[Console]::InputEncoding=[Text.UTF8Encoding]::new($false); [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); " +
-            "Import-Module (Join-Path $PSHOME 'Modules\\NetSecurity\\NetSecurity.psd1') -ErrorAction Stop; " +
-            "$manager=[scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + script + "'))); " +
-            "while($null -ne ($line=[Console]::ReadLine())) { $frame=$line|ConvertFrom-Json; $request=$frame.request; $apply=[bool]$frame.apply; $result=& $manager; [Console]::Out.WriteLine([string]$result); [Console]::Out.Flush() }";
+        var source = "[Console]::InputEncoding=[Text.UTF8Encoding]::new($false);[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);" +
+            "Import-Module (Join-Path $PSHOME 'Modules\\NetSecurity\\NetSecurity.psd1') -ErrorAction Stop;" +
+            DecompressScriptExpression(CompressedScriptBase64()) +
+            "$manager=[scriptblock]::Create($txt);" +
+            "while($null -ne ($line=[Console]::ReadLine())){$frame=$line|ConvertFrom-Json;$request=$frame.request;$apply=[bool]$frame.apply;$result=& $manager;[Console]::Out.WriteLine([string]$result);[Console]::Out.Flush()}";
         return Convert.ToBase64String(Encoding.Unicode.GetBytes(source));
     }
 
@@ -193,13 +207,13 @@ internal sealed class WindowsLanFirewall : ILanFirewallBackend
         finally { workerGate.Release(); }
     }
     static string PowerShell => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-    static string Encoded(LanFirewallRequest request, bool apply)
+    internal static string Encoded(LanFirewallRequest request, bool apply)
     {
-        using var stream = typeof(WindowsLanFirewall).Assembly.GetManifestResourceStream("JeekMusic.LanFirewall.ps1") ?? throw new IOException("Missing firewall helper");
-        using var reader = new StreamReader(stream);
         // Serialized data only, never executable input. The privileged script is embedded in this EXE.
         var data = Convert.ToBase64String(Encoding.UTF8.GetBytes(request.Json().ToJsonString()));
-        var source = "$request=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + data + "'))|ConvertFrom-Json; $apply=$" + (apply ? "true" : "false") + ";\n" + reader.ReadToEnd();
+        var source = "$request=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + data + "'))|ConvertFrom-Json;$apply=$" + (apply ? "true" : "false") + ";" +
+            DecompressScriptExpression(CompressedScriptBase64()) +
+            "& ([scriptblock]::Create($txt))";
         return Convert.ToBase64String(Encoding.Unicode.GetBytes(source));
     }
     static async Task<(int Exit, string Output)> Run(LanFirewallRequest request, bool apply, CancellationToken cancel = default)
@@ -238,7 +252,7 @@ internal sealed class WindowsLanFirewall : ILanFirewallBackend
         if (new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator)) return (await RunWarm(request, true).ConfigureAwait(false))["satisfied"]?.GetValue<bool>() == true ? 0 : 1;
         // Elevate only this fixed helper, never the player. No script path, command, output file or executable path is accepted.
         var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden };
-        foreach (var arg in new[] { "--lan-firewall-helper", request.Owner, request.Bind, request.Port.ToString(System.Globalization.CultureInfo.InvariantCulture) }) start.ArgumentList.Add(arg);
+        foreach (var arg in new[] { "--lan-firewall-helper", request.Owner, request.Bind, request.Port.ToString(System.Globalization.CultureInfo.InvariantCulture), request.DiscoveryPort.ToString(System.Globalization.CultureInfo.InvariantCulture) }) start.ArgumentList.Add(arg);
         try
         {
             using var child = Process.Start(start) ?? throw new IOException("Firewall helper could not start");
@@ -248,12 +262,14 @@ internal sealed class WindowsLanFirewall : ILanFirewallBackend
     }
     internal static int Helper(string[] args)
     {
-        if (args.Length != 4 || !int.TryParse(args[3], out var port)) return 87;
+        if (args.Length is not (4 or 5) || !int.TryParse(args[3], out var port)) return 87;
+        var discoveryPort = JeekTools.Sync.LanDiscoveryBeacon.DefaultPort;
+        if (args.Length == 5 && !int.TryParse(args[4], out discoveryPort)) return 87;
         try
         {
-            LanFirewallRequest.Validate(args[1], args[2], port);
+            LanFirewallRequest.Validate(args[1], args[2], port, discoveryPort);
             if (!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator)) return 5;
-            return Run(new(args[1], Environment.ProcessPath!, args[2], port), true).GetAwaiter().GetResult().Exit;
+            return Run(new(args[1], Environment.ProcessPath!, args[2], port, discoveryPort), true).GetAwaiter().GetResult().Exit;
         }
         catch (Exception e) when (e is ArgumentException or IOException or Win32Exception or TimeoutException) { return 1; }
     }

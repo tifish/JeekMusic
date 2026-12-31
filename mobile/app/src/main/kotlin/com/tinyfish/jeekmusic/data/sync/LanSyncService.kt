@@ -685,7 +685,8 @@ class LanSyncService @Inject constructor(
         LanPairingCoordinator(
             scope = scope,
             isLanNetworkAvailable = {
-                networkPolicy.state.value.wifiConnected && SyncNetworkPolicy.hasLocalNetworkPermission(context)
+                (networkPolicy.state.value.wifiConnected || networkPolicy.hasPhysicalWifi) &&
+                    SyncNetworkPolicy.hasLocalNetworkPermission(context)
             },
             knownServers = {
                 buildList {

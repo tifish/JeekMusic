@@ -83,7 +83,7 @@ fun LyricsSearchDialog(
 ) {
     val scope = rememberCoroutineScope()
     var enabled by remember { mutableStateOf(onlineLyrics) }
-    var title by remember { mutableStateOf(track.titleTag ?: track.title) }
+    var title by remember { mutableStateOf(com.tinyfish.jeekmusic.data.scanner.TagSanitizer.sanitize(track.titleTag) ?: track.title) }
     var artist by remember { mutableStateOf(track.artistDisplay) }
     var results by remember { mutableStateOf<List<OnlineLyrics>>(emptyList()) }
     var pending by remember { mutableIntStateOf(0) }

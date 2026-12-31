@@ -1158,7 +1158,7 @@ class CoverStore private constructor(
         fun hiddenNames(track: TrackEntity): List<String> {
             val artist = track.albumArtist?.takeIf { it.isNotBlank() } ?: CoverMatcher.primaryArtist(track.artistDisplay)
             val album = track.album?.takeIf { it.isNotBlank() }?.let { fileName(artist, it) }
-            return listOfNotNull(album, fileName(track.artistDisplay, track.titleTag ?: track.title))
+            return listOfNotNull(album, fileName(track.artistDisplay, com.tinyfish.jeekmusic.data.scanner.TagSanitizer.sanitize(track.titleTag) ?: track.title))
         }
 
         private fun fileName(vararg parts: String): String =

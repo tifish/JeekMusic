@@ -14,6 +14,7 @@
 | `charset.json` | 乱码修复、文本编码识别 | `CharsetFixer`、`CharsetDetector` | 同名 |
 | `artist-splitter.json` | 艺术家拆分 | `ArtistSplitter` | 同名 |
 | `file-name-inferrer.json` | 从文件名推断艺术家 | `FileNameInferrer` | 同名 |
+| `tag-sanitizer.json` | 网址/广告垃圾标签检测 | `TagSanitizer` | 同名 |
 | `album-keys.json` | 专辑归属键 | `AlbumKeys` | 同名 |
 | `cue-parser.json` | CUE 解析 | `CueParser` | 同名 |
 | `lrc-parser.json` | LRC 解析 | `LrcParser` | 同名 |

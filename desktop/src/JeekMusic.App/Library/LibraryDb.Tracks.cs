@@ -330,14 +330,17 @@ public sealed partial class LibraryDb
         Exec("DELETE FROM track WHERE folder_id = $f AND dir = $d AND file_name = $n COLLATE NOCASE", tx, ("$f", folderId), ("$d", dir), ("$n", name));
     }
 
-    /// <summary>用新规则重算的派生字段（改分隔符、例外名单、文件名推断后；需求 SY-4）。</summary>
+    /// <summary>用新规则重算的派生字段（改分隔符、例外名单、文件名推断或网址广告标签清洗后；需求 SY-4）。</summary>
     public void UpdateDerived(IEnumerable<Track> tracks)
     {
         lock (Gate)
         {
             using var tx = Begin();
-            using var cmd = Command("UPDATE track SET title = $t, artist_display = $d, artist_inferred = $i, artists = $a, sort_title = $st, sort_artist = $sa WHERE id = $id", tx);
+            using var cmd = Command("UPDATE track SET title = $t, album = $al, album_artist = $aa, album_key = $ak, artist_display = $d, artist_inferred = $i, artists = $a, sort_title = $st, sort_artist = $sa WHERE id = $id", tx);
             var pTitle = cmd.Parameters.Add("$t", SqliteType.Text);
+            var pAlbum = cmd.Parameters.Add("$al", SqliteType.Text);
+            var pAlbumArtist = cmd.Parameters.Add("$aa", SqliteType.Text);
+            var pAlbumKey = cmd.Parameters.Add("$ak", SqliteType.Text);
             var pDisp = cmd.Parameters.Add("$d", SqliteType.Text);
             var pInf = cmd.Parameters.Add("$i", SqliteType.Integer);
             var pArt = cmd.Parameters.Add("$a", SqliteType.Text);
@@ -347,6 +350,9 @@ public sealed partial class LibraryDb
             foreach (var t in tracks)
             {
                 pTitle.Value = t.Title;
+                pAlbum.Value = (object?)t.Album ?? DBNull.Value;
+                pAlbumArtist.Value = (object?)t.AlbumArtist ?? DBNull.Value;
+                pAlbumKey.Value = (object?)t.AlbumKey ?? DBNull.Value;
                 pDisp.Value = t.ArtistDisplay;
                 pInf.Value = t.ArtistInferred ? 1 : 0;
                 pArt.Value = t.Artists.Count == 0 ? "" : t.Artists.Count == 1 ? t.Artists[0] : string.Join(MultiValueSeparator, t.Artists);

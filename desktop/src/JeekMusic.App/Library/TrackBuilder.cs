@@ -29,8 +29,8 @@ public sealed class TrackBuilder(ScanConfig config)
     {
         var titleTag = Fix(tags?.Title);
         var rawArtists = tags?.Artists.Select(a => CharsetFixer.Fix(a, config.LegacyCharset)).ToList() ?? [];
-        var album = Fix(tags?.Album);
-        var albumArtist = Fix(tags?.AlbumArtist);
+        var album = TagSanitizer.Sanitize(Fix(tags?.Album));
+        var albumArtist = TagSanitizer.Sanitize(Fix(tags?.AlbumArtist));
         var d = Derive(file.FileName, titleTag, rawArtists);
         return new Track
         {
@@ -75,8 +75,8 @@ public sealed class TrackBuilder(ScanConfig config)
     public List<Track> BuildCue(AudioFile file, TrackTags? tags, CueSheet sheet, CueFile cueFile, IReadOnlyDictionary<string, long> existingIds)
     {
         var fileDuration = tags?.DurationMs ?? 0;
-        var album = sheet.Title ?? Fix(tags?.Album);
-        var albumArtist = sheet.Performer ?? Fix(tags?.AlbumArtist);
+        var album = TagSanitizer.Sanitize(sheet.Title ?? Fix(tags?.Album));
+        var albumArtist = TagSanitizer.Sanitize(sheet.Performer ?? Fix(tags?.AlbumArtist));
         var fileKey = Volumes.TrackKey(file.Folder.VolumeId, file.Folder.PathInVolume, file.RelativePath);
         var tracks = cueFile.Tracks.OrderBy(t => t.StartMs).ToList();
         var result = new List<Track>(tracks.Count);
@@ -85,8 +85,10 @@ public sealed class TrackBuilder(ScanConfig config)
             var ct = tracks[i];
             long? end = i + 1 < tracks.Count ? tracks[i + 1].StartMs : null;
             var key = fileKey + "#" + ct.Number.ToString("00");
-            var raw = ct.Performer is { } p ? [p] : tags?.Artists.Select(a => CharsetFixer.Fix(a, config.LegacyCharset)).ToList() ?? [];
-            var title = ct.Title ?? ct.Number.ToString("00") + ". " + (album ?? Path.GetFileNameWithoutExtension(file.FileName));
+            var raw = (ct.Performer is { } p ? [p] : tags?.Artists.Select(a => CharsetFixer.Fix(a, config.LegacyCharset)).ToList() ?? [])
+                .Where(a => !TagSanitizer.IsUrlAdTag(a)).ToList();
+            var cleanTitle = TagSanitizer.Sanitize(ct.Title);
+            var title = cleanTitle ?? ct.Number.ToString("00") + ". " + (album ?? Path.GetFileNameWithoutExtension(file.FileName));
             var display = string.Join(" / ", raw);
             result.Add(new Track
             {
@@ -129,23 +131,36 @@ public sealed class TrackBuilder(ScanConfig config)
         return result;
     }
 
-    /// <summary>用库里已存的原始字段重算派生字段（改了分隔符、例外名单或文件名推断设置后）。CUE 虚拟歌曲只重新拆分艺术家。</summary>
-    public Track Rebuild(Track t)
+    /// <summary>用库里已存的原始字段重算派生字段（改了分隔符、例外名单、文件名推断设置或网址广告标签清洗后）。CUE 虚拟歌曲只重新清洗与拆分。</summary>
+    public Track Rebuild(Track t, IReadOnlyDictionary<long, LibraryFolder>? folders = null)
     {
         var raw = t.ArtistRaw?.Split(LibraryDb.MultiValueSeparator).ToList() ?? [];
+        var album = TagSanitizer.Sanitize(t.Album);
+        var albumArtist = TagSanitizer.Sanitize(t.AlbumArtist);
+        var albumKey = album is null
+            ? null
+            : album == t.Album && albumArtist == t.AlbumArtist
+                ? t.AlbumKey
+                : folders is not null && folders.TryGetValue(t.FolderId, out var folder)
+                    ? AlbumKeys.Of(album, albumArtist, folder.VolumeId, folder.PathInVolume + t.Dir)
+                    : AlbumKeys.Of(album, albumArtist, "", t.Dir);
         if (t.IsCue)
         {
-            var artists = ArtistSplitter.Split(raw, config.Split);
-            return Copy(t, t.Title, t.ArtistDisplay, artists, false);
+            var cleanRaw = raw.Where(a => !TagSanitizer.IsUrlAdTag(a)).ToList();
+            var artists = ArtistSplitter.Split(cleanRaw, config.Split);
+            var cleanTitle = TagSanitizer.Sanitize(t.TitleTag) ?? (TagSanitizer.IsUrlAdTag(t.Title)
+                ? t.CueTrackNo!.Value.ToString("00") + ". " + (album ?? Path.GetFileNameWithoutExtension(t.FileName))
+                : t.Title);
+            return Copy(t, cleanTitle, string.Join(" / ", cleanRaw), artists, false, album, albumArtist, albumKey);
         }
         var d = Derive(t.FileName, t.TitleTag, raw);
-        return Copy(t, d.Title, d.ArtistDisplay, d.Artists, d.Inferred);
+        return Copy(t, d.Title, d.ArtistDisplay, d.Artists, d.Inferred, album, albumArtist, albumKey);
     }
 
-    static Track Copy(Track t, string title, string display, IReadOnlyList<string> artists, bool inferred) => new()
+    static Track Copy(Track t, string title, string display, IReadOnlyList<string> artists, bool inferred, string? album, string? albumArtist, string? albumKey) => new()
     {
         Id = t.Id, TrackKey = t.TrackKey, FolderId = t.FolderId, Dir = t.Dir, FileName = t.FileName, TitleTag = t.TitleTag,
-        Title = title, Album = t.Album, AlbumArtist = t.AlbumArtist, AlbumKey = t.AlbumKey, ArtistRaw = t.ArtistRaw,
+        Title = title, Album = album, AlbumArtist = albumArtist, AlbumKey = albumKey, ArtistRaw = t.ArtistRaw,
         ArtistDisplay = display, ArtistInferred = inferred, Artists = artists, TrackNo = t.TrackNo, DiscNo = t.DiscNo, Year = t.Year,
         Genre = t.Genre, DurationMs = t.DurationMs, Codec = t.Codec, Bitrate = t.Bitrate, SampleRate = t.SampleRate,
         BitsPerSample = t.BitsPerSample, Channels = t.Channels, HasEmbeddedLyrics = t.HasEmbeddedLyrics, HasEmbeddedCover = t.HasEmbeddedCover,
@@ -157,17 +172,23 @@ public sealed class TrackBuilder(ScanConfig config)
 
     Derived Derive(string fileName, string? titleTag, IReadOnlyList<string> rawArtists)
     {
-        var inferred = rawArtists.Count == 0 && config.InferFromFileName ? FileNameInferrer.Infer(fileName, config.FileNameFormat) : null;
+        var titleIsAd = TagSanitizer.IsUrlAdTag(titleTag);
+        var effectiveTitleTag = titleIsAd ? null : titleTag;
+        var cleanArtists = rawArtists.Where(a => !TagSanitizer.IsUrlAdTag(a)).ToList();
+        var artistHadAd = cleanArtists.Count != rawArtists.Count;
+        var inferred = cleanArtists.Count == 0 && !titleIsAd && !artistHadAd && config.InferFromFileName
+            ? FileNameInferrer.Infer(fileName, config.FileNameFormat)
+            : null;
         IReadOnlyList<string> artists;
-        if (rawArtists.Count > 0) artists = ArtistSplitter.Split(rawArtists, config.Split);
+        if (cleanArtists.Count > 0) artists = ArtistSplitter.Split(cleanArtists, config.Split);
         // 文件名里不能出现 "/"，网易云等用 "," 分隔多个艺术家，所以推断出的艺术家额外按逗号拆
         else if (inferred is not null)
             artists = ArtistSplitter.Split([inferred.Artist], config.Split with { Separators = config.Split.Separators.Append(",").ToHashSet() });
         else artists = [];
         return new Derived(
-            Title: titleTag ?? inferred?.Title ?? Path.GetFileNameWithoutExtension(fileName),
-            ArtistDisplay: rawArtists.Count > 0 ? string.Join(" / ", rawArtists) : inferred?.Artist ?? "",
+            Title: effectiveTitleTag ?? inferred?.Title ?? Path.GetFileNameWithoutExtension(fileName),
+            ArtistDisplay: cleanArtists.Count > 0 ? string.Join(" / ", cleanArtists) : inferred?.Artist ?? "",
             Artists: artists,
-            Inferred: rawArtists.Count == 0 && inferred is not null);
+            Inferred: cleanArtists.Count == 0 && inferred is not null);
     }
 }

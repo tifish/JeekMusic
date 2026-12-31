@@ -46,6 +46,16 @@ public class LibrarySharedTests
         }
     }
 
+    [Fact]
+    public void TagSanitizerCases()
+    {
+        foreach (var c in SharedCases.Load("tag-sanitizer.json").Cases())
+        {
+            var actual = TagSanitizer.IsUrlAdTag(c.Str("input"));
+            Assert.Equal(c.Flag("expected"), actual);
+        }
+    }
+
     private static string? AlbumKey(JsonObject o) =>
         AlbumKeys.Of(o.Str("album"), o.Str("albumArtist"), o.Str("volume")!, o.Str("dir")!);
 

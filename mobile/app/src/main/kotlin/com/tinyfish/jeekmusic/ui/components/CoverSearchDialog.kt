@@ -57,7 +57,7 @@ import kotlinx.coroutines.launch
 fun CoverSearchDialog(track: TrackEntity, viewModel: TrackMenuViewModel, onlineCovers: Boolean, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
     var enabled by remember { mutableStateOf(onlineCovers) }
-    var title by remember { mutableStateOf(track.titleTag ?: track.title) }
+    var title by remember { mutableStateOf(com.tinyfish.jeekmusic.data.scanner.TagSanitizer.sanitize(track.titleTag) ?: track.title) }
     var artist by remember { mutableStateOf(track.artistDisplay) }
     // 有缩略图的候选；两个来源和各张缩略图谁先返回就先显示谁
     val results = remember { mutableStateListOf<Pair<CoverCandidate, ImageBitmap>>() }

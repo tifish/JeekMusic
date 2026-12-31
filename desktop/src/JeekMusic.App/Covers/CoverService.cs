@@ -487,7 +487,7 @@ public sealed partial class CoverService
         var artist = !string.IsNullOrWhiteSpace(t.AlbumArtist) ? t.AlbumArtist! : CoverMatcher.PrimaryArtist(t.ArtistDisplay);
         var list = new List<string>();
         if (!string.IsNullOrWhiteSpace(t.Album)) list.Add(FileName(artist, t.Album!));
-        list.Add(FileName(t.ArtistDisplay, t.TitleTag ?? t.Title));
+        list.Add(FileName(t.ArtistDisplay, JeekMusic.Core.Library.TagSanitizer.Sanitize(t.TitleTag) ?? t.Title));
         return list;
     }
 

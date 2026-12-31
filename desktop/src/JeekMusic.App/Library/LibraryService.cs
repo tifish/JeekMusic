@@ -82,10 +82,27 @@ public sealed class LibraryService : ITrackSource, IDisposable
     public Task StartAsync() => Enqueue(() =>
     {
         RefreshVolumesCore();
+        SanitizeUrlAdTagsCore();
         RebuildSnapshot();
         foreach (var f in Db.Folders().Where(f => f.Available)) Watcher.Watch(f);
         _ = Task.Delay(2000, _cts.Token).ContinueWith(_ => RescanAsync(full: false), TaskContinuationOptions.OnlyOnRanToCompletion);
     });
+
+    /// <summary>启动时自动清洗已有曲库中命中网址/广告标签的曲目，无需手动全量重扫。</summary>
+    internal int SanitizeUrlAdTagsCore()
+    {
+        var tracks = Db.AllTracks();
+        var dirty = tracks.Where(t =>
+            TagSanitizer.NeedsSanitize(t.Title, t.Album, t.AlbumArtist, t.ArtistDisplay)
+            || (TagSanitizer.IsUrlAdTag(t.TitleTag) && string.Equals(t.Title, t.TitleTag, StringComparison.Ordinal)))
+            .ToList();
+        if (dirty.Count == 0) return 0;
+        var builder = new TrackBuilder(CurrentConfig());
+        var folders = Db.Folders().ToDictionary(f => f.Id);
+        Db.UpdateDerived(dirty.Select(t => builder.Rebuild(t, folders)));
+        Log.Info("library", $"已清洗 {dirty.Count} 首网址/广告标签曲目（标题回退文件名）");
+        return dirty.Count;
+    }
 
     Task Enqueue(Action action) => Task.Run(async () =>
     {
@@ -261,7 +278,8 @@ public sealed class LibraryService : ITrackSource, IDisposable
     public Task ApplyRulesAsync() => Enqueue(() =>
     {
         var builder = new TrackBuilder(CurrentConfig());
-        Db.UpdateDerived(Db.AllTracks().Select(builder.Rebuild));
+        var folders = Db.Folders().ToDictionary(f => f.Id);
+        Db.UpdateDerived(Db.AllTracks().Select(t => builder.Rebuild(t, folders)));
         RebuildSnapshot();
     });
 

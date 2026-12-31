@@ -78,6 +78,7 @@ class LibraryScanner @Inject constructor(
     private var running = false
     private var pending: Boolean? = null // null = 无；true/false = 有待执行的全量/增量请求
     private var pendingRecheckCue = false
+    @Volatile private var urlAdSanitized = false
 
     /** 后台优先级的 4 线程池，不和 UI、播放抢 CPU。 */
     private val dispatcher = Executors.newFixedThreadPool(PARALLELISM) { runnable ->
@@ -254,6 +255,33 @@ class LibraryScanner @Inject constructor(
                 if (batchUpdated.isNotEmpty() || batchAdded.isNotEmpty()) {
                     coverStore.get().invalidateTracks(batchUpdated, batchAdded)
                 }
+            }
+
+            // 自动清洗已有曲库中未重读文件但命中网址/广告标签的曲目，无需手动全量重建。
+            if (onlyFiles == null && !urlAdSanitized) {
+                val parsedKeys = toParse.mapTo(HashSet()) { it.first.fileKey }
+                val removedSet = removedIds.toHashSet()
+                val staleSet = staleIds.toHashSet()
+                val dirtyExisting = trackDao.all().filter { t ->
+                    t.fileKey !in parsedKeys &&
+                        t.id !in removedSet &&
+                        t.id !in staleSet &&
+                        (TagSanitizer.needsSanitize(t.title, t.album, t.albumArtist, t.artistDisplay) ||
+                            (TagSanitizer.isUrlAdTag(t.titleTag) && t.title == t.titleTag))
+                }
+                if (dirtyExisting.isNotEmpty()) {
+                    val rebuilt = dirtyExisting.map(factory::rebuild)
+                    rebuilt.chunked(BATCH_SIZE).forEach { chunk ->
+                        val entities = chunk.map { it.entity }
+                        db.withTransaction {
+                            trackDao.update(entities)
+                            writeArtistLinks(chunk.map { it.entity.id to it.artists })
+                        }
+                        coverStore.get().invalidateTracks(entities, emptyList())
+                        updated += entities.size
+                    }
+                }
+                urlAdSanitized = true
             }
 
             // 无增删改时跳过空清理事务，避免每次无变化增量扫描误写 artist 表并触发全页 Room 失效重查。

@@ -95,7 +95,7 @@ class LyricsRepository @Inject constructor(
      * - CUE 虚拟歌曲：<音轨号>. <歌名>.lrc，其次 <歌名>.lrc
      */
     fun lrcNames(track: TrackEntity): List<String> = if (track.cueTrackNo != null) {
-        val title = sanitize(track.titleTag ?: track.title)
+        val title = sanitize(com.tinyfish.jeekmusic.data.scanner.TagSanitizer.sanitize(track.titleTag) ?: track.title)
         listOf("%02d. %s.lrc".format(track.cueTrackNo, title), "$title.lrc")
     } else {
         listOf(track.fileName.substringBeforeLast('.') + ".lrc")
@@ -217,7 +217,7 @@ class LyricsRepository @Inject constructor(
      * 没找到时记下来（7 天内自动获取不再查）并返回 null；网络出错时抛出异常，不算"没找到"。
      */
     suspend fun fetchOnline(track: TrackEntity): String? = withContext(Dispatchers.IO) {
-        val result = online.get().best(track.titleTag ?: track.title, track.artistDisplay, track.album, track.durationMs / 1000)
+        val result = online.get().best(com.tinyfish.jeekmusic.data.scanner.TagSanitizer.sanitize(track.titleTag) ?: track.title, track.artistDisplay, track.album, track.durationMs / 1000)
         val text = result?.text?.takeIf { it.isNotBlank() }
         if (text == null) lyricsDao.cache(LyricsCacheEntity(track.trackKey, SOURCE, null, false, System.currentTimeMillis()))
         text

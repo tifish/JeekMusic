@@ -214,10 +214,9 @@ public sealed class SourceSwitchTests
         var children = h.App.Library.Snapshot.Tracks.Where(t => t.Dir == "Child\\").OrderBy(t => t.FileName).ToArray();
         h.Vm.Navigate(new NavTarget.Folder(h.Track(0).FolderId, "Child\\")); h.Player.Next(); h.Ready();
         Assert.Equal(children[0].Id, h.Player.CurrentTrack!.Id);
-        h.Vm.Navigate(new NavTarget.Folder(h.Track(0).FolderId, "")); h.Wait(() => !h.Vm.ComputingRows);
-        h.Vm.IncludeSubfolders = true; h.Player.Next(); h.Ready(); h.Wait(() => !h.Vm.ComputingRows);
+        h.Vm.Navigate(new NavTarget.Folder(h.Track(0).FolderId, "")); h.Player.Next(); h.Ready(); h.Wait(() => !h.Vm.ComputingRows);
         Assert.Equal(children[1].Id, h.Player.CurrentTrack!.Id);
-        Assert.True(Assert.IsType<QueueSource.Folder>(h.Player.Queue.Context!.Source).Recursive);
+        Assert.IsType<QueueSource.Folder>(h.Player.Queue.Context!.Source);
         var artist = h.App.Library.Snapshot.Artists.Single(a => a.Name == "Alternate");
         h.Vm.Navigate(new NavTarget.Artists(artist.NameKey)); h.Player.Previous(); h.Ready(); h.Wait(() => !h.Vm.ComputingRows);
         Assert.Equal(children[0].Id, h.Player.CurrentTrack!.Id);

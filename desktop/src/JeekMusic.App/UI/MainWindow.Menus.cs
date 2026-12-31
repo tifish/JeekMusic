@@ -134,11 +134,6 @@ public partial class MainWindow
         var any = _vm.Rows.Any(r => r.Available);
         Add(L.T("播放全部"), () => PlayAll(shuffle: null), any);
         Add(L.T("随机播放"), () => PlayAll(shuffle: true), any);
-        if (_vm.IsFolderView && !_vm.IncludeSubfolders)
-        {
-            Add(L.T("播放全部（含子文件夹）"), () => PlayAll(shuffle: null, recursive: true));
-            Add(L.T("随机播放（含子文件夹）"), () => PlayAll(shuffle: true, recursive: true));
-        }
         Add(L.T("全部添加到队列"), () => _app.Player.AddToQueue(_vm.Rows.Where(r => r.Track is not null).Select(r => r.Track!.Id).ToList()), any);
         Add(L.T("全选"), () => Table.SelectAll(), any);
         if (_vm.HeaderFolder is { } folder) Add(L.T("选择文件夹封面"), async () => await ChooseFolderCover(folder));

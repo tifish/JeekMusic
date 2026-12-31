@@ -5,7 +5,7 @@ namespace JeekMusic.Core.Tests.Queue;
 /// <summary>队列规则（需求 P-6、P-11、P-15），对应移动端 QueueController 的行为。</summary>
 public class PlayQueueTests
 {
-    static readonly QueueContext Folder = new(new QueueSource.Folder(1, "", false), "散曲");
+    static readonly QueueContext Folder = new(new QueueSource.Folder(1, ""), "散曲");
 
     static PlayQueue Queue() => new(new Random(7));
 
@@ -260,7 +260,7 @@ public class PlayQueueTests
     {
         QueueSource source = kind switch
         {
-            "folder" => new QueueSource.Folder(3, @"周杰伦\叶惠美\", true),
+            "folder" => new QueueSource.Folder(3, @"周杰伦\叶惠美\"),
             "artist" => new QueueSource.Artist("周杰伦"),
             "album" => new QueueSource.Album("a:叶惠美|周杰伦"),
             "playlist" => new QueueSource.Playlist(12),
@@ -274,6 +274,18 @@ public class PlayQueueTests
     {
         Assert.Null(QueueSource.Decode(null));
         Assert.Null(QueueSource.Decode("folder\u001Fx"));
+        Assert.Null(QueueSource.Decode("folder\u001F3\u001Fdir\u001Finvalid"));
         Assert.Null(QueueSource.Decode("unknown"));
+    }
+
+    [Theory]
+    [InlineData("folder\u001F3\u001F周杰伦\\叶惠美\\\u001Ffalse")]
+    [InlineData("folder\u001F3\u001F周杰伦\\叶惠美\\\u001Ftrue")]
+    [InlineData("folder\u001F3\u001F周杰伦\\叶惠美\\")]
+    public void QueueSource_decode_legacy_folder_always_includes_subfolders(string encoded)
+    {
+        var expected = new QueueSource.Folder(3, @"周杰伦\叶惠美\");
+        Assert.Equal(expected, QueueSource.Decode(encoded));
+        Assert.Equal("folder\u001F3\u001F周杰伦\\叶惠美\\\u001Ftrue", expected.Encode());
     }
 }

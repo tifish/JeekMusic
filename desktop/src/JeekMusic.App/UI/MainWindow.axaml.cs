@@ -133,16 +133,10 @@ public partial class MainWindow : Window
     }
 
     /// <summary>"播放全部"/"随机播放"（文件夹的更多菜单，同移动端 F-6）。"播放全部"保持当前随机模式。</summary>
-    internal void PlayAll(bool? shuffle, bool recursive = false)
+    internal void PlayAll(bool? shuffle)
     {
-        QueueSource? source = _vm.CurrentSource;
-        List<Track> list;
-        if (recursive && source is QueueSource.Folder f)
-        {
-            source = f with { Recursive = true };
-            list = ListBuilder.Tracks(_app.Library.Snapshot, source, _app.Settings.Current, _app.Playlists);
-        }
-        else list = _vm.Rows.Where(r => r.Track is not null).Select(r => r.Track!).ToList();
+        var source = _vm.CurrentSource;
+        var list = _vm.Rows.Where(r => r.Track is not null).Select(r => r.Track!).ToList();
         if (list.Count == 0) return;
         _app.Player.Play(source is null ? null : new QueueContext(source, _vm.ContentTitle), list.Select(t => t.Id).ToList(), null, shuffle);
     }

@@ -75,9 +75,9 @@ public partial class MainWindow
                 Add(L.T("在资源管理器中打开"), () => TryOpenPath(node.Dir));
                 break;
             case NavKind.Folder:
-                var source = new QueueSource.Folder(node.FolderId, node.Dir, true);
-                Add(L.T("播放全部（含子文件夹）"), () => PlaySource(source, node.Title, shuffle: null));
-                Add(L.T("随机播放（含子文件夹）"), () => PlaySource(source, node.Title, shuffle: true));
+                var source = new QueueSource.Folder(node.FolderId, node.Dir);
+                Add(L.T("播放全部"), () => PlaySource(source, node.Title, shuffle: null));
+                Add(L.T("随机播放"), () => PlaySource(source, node.Title, shuffle: true));
                 Add(L.T("全部添加到队列"), () => _app.Player.AddToQueue(ListBuilder.Tracks(_app.Library.Snapshot, source, _app.Settings.Current, _app.Playlists).Select(t => t.Id).ToList()));
                 if (node.Folder is { } folder) Add(L.T("选择文件夹封面"), async () => await ChooseFolderCover(folder));
                 Add(L.T("在资源管理器中打开"), () => OpenFolder(node));

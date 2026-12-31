@@ -111,8 +111,8 @@ public static class ListBuilder
                 break;
             case QueueSource.Folder f:
                 var node = snapshot.Node(f.FolderId, f.Dir);
-                items = () => node is null ? [] : f.Recursive ? node.AllTracks() : node.Tracks;
-                kind = f.Recursive ? ListKind.FolderRecursive : ListKind.Folder;
+                items = () => node is null ? [] : node.AllTracks();
+                kind = ListKind.FolderRecursive;
                 break;
             case QueueSource.Artist a:
                 items = () => snapshot.ArtistByKey.TryGetValue(a.NameKey, out var artist) ? artist.Tracks : [];
@@ -153,7 +153,7 @@ public static class ListBuilder
                 : SongOrder.CompareFile(a, b, kind));
             return list;
         }
-        // "含子文件夹"按文件名排序时，先按目录分桶并排目录顺序，再桶内按文件名排序：
+        // 文件夹按文件名排序时，先按目录分桶并排目录顺序，再桶内按文件名排序：
         // 避免 O(N log N) 比较中重复查目录排序键和做长路径自然排序。
         if (kind == ListKind.FolderRecursive && sort == SongSort.FileName)
             return SortFolderRecursiveByFile(list, descending);

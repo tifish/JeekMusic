@@ -304,9 +304,6 @@
                                             </StackPanel>
                                         </Button>
                                     </StackPanel>
-                                    <ThemeVariantScope RequestedThemeVariant="Dark" IsVisible="{Binding IsFolderView}">
-                                        <CheckBox Content="{ui:Tr &apos;包含子文件夹&apos;}" IsChecked="{Binding IncludeSubfolders}" VerticalAlignment="Center" />
-                                    </ThemeVariantScope>
                                 </WrapPanel>
                             </Grid>
                         </Panel>

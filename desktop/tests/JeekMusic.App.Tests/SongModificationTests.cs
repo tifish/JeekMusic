@@ -53,6 +53,22 @@ public sealed class SongModificationTests
     }
 
     [Fact]
+    public void LegacyIncludeSubfoldersSettingIsIgnoredWithoutBackupOrWriteBack()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"jeek-settings-legacy-{Guid.NewGuid():N}.json");
+        try
+        {
+            File.WriteAllText(path, """{"includeSubfolders":false,"sortDescending":true}""");
+            var store = new SettingsStore(path);
+            Assert.True(store.Current.SortDescending);
+            Assert.False(File.Exists(path + ".bad"));
+            store.WriteNow();
+            Assert.False(JsonNode.Parse(File.ReadAllText(path))!.AsObject().ContainsKey("includeSubfolders"));
+        }
+        finally { File.Delete(path); File.Delete(path + ".bad"); }
+    }
+
+    [Fact]
     public void RealDatesSortBeforeUnknownInBothDirectionsAndCueTiesStayInTrackOrder()
     {
         List<Track> tracks = [Song(9, "9.flac", long.MaxValue), Song(8, "8.flac", -1), Song(7, "7.flac", 0),

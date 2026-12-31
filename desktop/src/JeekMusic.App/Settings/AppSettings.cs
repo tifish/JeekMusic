@@ -70,7 +70,6 @@ public sealed class AppSettings
     public bool SortDescending { get; set; }
     /// <summary>智能标签筛选（需求 M-6）：选中的标签名，如 "SPORT"、"INSTRUMENTAL"；每个维度最多一个；CHINESE/NON_CHINESE、ENGLISH/NON_ENGLISH 为独立的实际演唱语种过滤（未知和纯音乐均不匹配）；MANUAL/UNANNOTATED 为互斥的当前手工覆盖状态。</summary>
     public List<string> TagFilter { get; set; } = [];
-    public bool IncludeSubfolders { get; set; }
 
     // ── 播放 ──
     /// <summary>指定的输出设备（mpv 的设备名）；null 表示跟随 Windows 的默认设备（需求 O-2）。</summary>

@@ -60,7 +60,6 @@ public sealed partial class MainViewModel : ObservableObject
         app.Player.TrackChanged += _ => MarkPlaying();
         app.Player.StateChanged += OnPlaybackStateChanged;
         app.Player.Error += ShowToast;
-        _includeSubfolders = _settings.Current.IncludeSubfolders;
         app.SingingLanguages.Changed += () => OnPropertyChanged(nameof(FilterText));
     }
 
@@ -363,7 +362,6 @@ public sealed partial class MainViewModel : ObservableObject
     public bool HasPlayableRows => Rows.Any(r => r.Available);
     partial void OnRowsChanged(IReadOnlyList<SongRow> value) => OnPropertyChanged(nameof(HasPlayableRows));
     [ObservableProperty] private bool _isPlaylistView;
-    [ObservableProperty] private bool _isFolderView;
     [ObservableProperty] private bool _isAlbumView;
     [ObservableProperty] private ArtistInfo? _headerArtist;
     [ObservableProperty] private DirNode? _headerFolder;
@@ -402,21 +400,6 @@ public sealed partial class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(IsArtistPinned));
         OnPropertyChanged(nameof(ArtistPinIcon));
         OnPropertyChanged(nameof(ArtistPinText));
-    }
-
-    /// <summary>"包含子文件夹"开关（需求 W-3）。</summary>
-    private bool _includeSubfolders;
-    public bool IncludeSubfolders
-    {
-        get => _includeSubfolders;
-        set
-        {
-            if (!SetProperty(ref _includeSubfolders, value)) return;
-            ViewRevision++;
-            S.IncludeSubfolders = value;
-            _settings.Save("view");
-            Recompute(playbackIntent: true);
-        }
     }
 
     public bool CanGoBack => _back.Count > 0;
@@ -509,7 +492,6 @@ public sealed partial class MainViewModel : ObservableObject
         var target = Current;
         if (target is null) return;
         IsPlaylistView = target is NavTarget.Playlist;
-        IsFolderView = target is NavTarget.Folder;
         IsAlbumView = target is NavTarget.Album;
         HeaderArtist = target switch
         {
@@ -528,7 +510,7 @@ public sealed partial class MainViewModel : ObservableObject
             case NavTarget.Folder f:
                 var node = HeaderFolder;
                 title = node is null ? L.T("文件夹") : (f.Dir.Length == 0 ? node.Name : node.Folder.DisplayName + "\\" + f.Dir.TrimEnd('\\'));
-                source = new QueueSource.Folder(f.FolderId, f.Dir, IncludeSubfolders);
+                source = new QueueSource.Folder(f.FolderId, f.Dir);
                 break;
             case NavTarget.Artists a when a.ArtistKey is { } key:
                 title = Snapshot.ArtistByKey.TryGetValue(key, out var artist) ? (artist.IsUnknown ? Text.UnknownArtist : artist.Name) : key;

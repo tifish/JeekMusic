@@ -68,7 +68,7 @@ public sealed class SingingLanguageTests
         var folder=new LibraryFolder { Id=1,VolumeId="fixture",PathInVolume="\\",Root="Z:\\",DisplayName="Fixture" };
         var languages=new Dictionary<string,SingingLanguage> { ["1"]=SingingLanguage.Manual("CHINESE"),["2"]=SingingLanguage.Manual("ENGLISH"),["3"]=SingingLanguage.Manual("CHINESE_ENGLISH") };
         var snapshot=new LibrarySnapshot([folder],songs,new Dictionary<string,SongTags> { ["3"]=new("SPORT","VOCAL",null,false,true,false) },languages);
-        var source=new QueueSource.Folder(1,"",true);
+        var source=new QueueSource.Folder(1,"");
         Assert.Equal(new long[] {1,3},ListBuilder.Tracks(snapshot,source,new() { TagFilter=["CHINESE"] },null).Select(t=>t.Id));
         Assert.Equal(new long[] {2},ListBuilder.Tracks(snapshot,source,new() { TagFilter=["NON_CHINESE"] },null).Select(t=>t.Id));
         Assert.Equal(new long[] {1},ListBuilder.Tracks(snapshot,source,new() { TagFilter=["CHINESE","NON_ENGLISH","UNANNOTATED"] },null).Select(t=>t.Id));

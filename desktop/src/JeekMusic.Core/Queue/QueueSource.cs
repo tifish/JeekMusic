@@ -6,8 +6,8 @@ namespace JeekMusic.Core.Queue;
 /// </summary>
 public abstract record QueueSource
 {
-    /// <summary>文件夹；<paramref name="Dir"/> 是相对于音乐文件夹的目录（"\" 结尾，根目录为空串）；<paramref name="Recursive"/> 为 true 时包括子文件夹。</summary>
-    public sealed record Folder(long FolderId, string Dir, bool Recursive) : QueueSource;
+    /// <summary>文件夹；<paramref name="Dir"/> 是相对于音乐文件夹的目录（"\" 结尾，根目录为空串），默认始终包括子文件夹。</summary>
+    public sealed record Folder(long FolderId, string Dir) : QueueSource;
 
     public sealed record Artist(string NameKey) : QueueSource;
 
@@ -24,7 +24,7 @@ public abstract record QueueSource
 
     public string Encode() => string.Join(Separator, this switch
     {
-        Folder f => ["folder", f.FolderId.ToString(), f.Dir, f.Recursive ? "true" : "false"],
+        Folder f => ["folder", f.FolderId.ToString(), f.Dir, "true"],
         Artist a => ["artist", a.NameKey],
         Album a => ["album", a.AlbumKey],
         Playlist p => ["playlist", p.PlaylistId.ToString()],
@@ -41,7 +41,7 @@ public abstract record QueueSource
         {
             return parts[0] switch
             {
-                "folder" => new Folder(long.Parse(parts[1]), parts[2], parts[3] == "true"),
+                "folder" => parts.Length == 3 || (parts.Length == 4 && parts[3] is "true" or "false") ? new Folder(long.Parse(parts[1]), parts[2]) : null,
                 "artist" => new Artist(parts[1]),
                 "album" => new Album(parts[1]),
                 "playlist" => new Playlist(long.Parse(parts[1])),

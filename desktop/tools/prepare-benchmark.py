@@ -27,7 +27,7 @@ for album in range(500):
         os.link(seed, directory / f"Artist {album:03} - Track {track:03}.wav")
 (data / "settings.json").write_text(json.dumps({
     "language": "en", "autoUpdateCheck": False, "analysisMode": "Manual",
-    "closeAction": "Exit", "onlineCovers": False, "onlineLyrics": False, "includeSubfolders": True,
+    "closeAction": "Exit", "onlineCovers": False, "onlineLyrics": False,
 }), encoding="utf-8")
 print("Music:", music)
 print("Data:", data)

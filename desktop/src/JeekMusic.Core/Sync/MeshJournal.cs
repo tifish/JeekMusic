@@ -394,10 +394,15 @@ public sealed class MeshJournal(IGroupRows rows, Func<long> now,
                 };
                 ValidateBusiness(copy);
                 meta["nextOrigin"] = sequence;
-                if (!UpsertRegister(meta, copy, enqueueApply: true) && rows.Read(RegisterKind, target) is null) continue;
+                var won = UpsertRegister(meta, copy, enqueueApply: true);
+                if (!won && rows.Read(RegisterKind, target) is null) continue;
                 rows.Delete(ProjectionKind, row.Key);
-                Project(target, actual.GetValueOrDefault(target)?.Payload);
-                rows.Put(ApplyKind, target, "");
+                var hasActual = actual.TryGetValue(target, out var actualSeed);
+                Project(target, actualSeed?.Payload);
+                if (hasActual && RegisterValue(target).Payload == actualSeed!.Payload)
+                    rows.Delete(ApplyKind, target);
+                else
+                    rows.Put(ApplyKind, target, "");
             }
             if (page.Count == 0) break;
             after = page[^1].Key;

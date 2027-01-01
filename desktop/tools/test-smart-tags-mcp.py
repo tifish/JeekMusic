@@ -6,6 +6,7 @@ import argparse
 import json
 from pathlib import Path
 import sqlite3
+import sys
 import tempfile
 import time
 from contextlib import closing
@@ -125,7 +126,8 @@ def main():
                 print("Fixture database:", db.execute("SELECT id,title FROM track").fetchall(), flush=True)
             log = data / "logs" / "app.log"
             if log.exists():
-                print(log.read_text(encoding="utf-8-sig")[-8000:], flush=True)
+                sys.stdout.buffer.write((log.read_text(encoding="utf-8-sig")[-8000:] + "\n").encode("utf-8", errors="replace"))
+                sys.stdout.flush()
             raise
         finally:
             if player_pid is not None:

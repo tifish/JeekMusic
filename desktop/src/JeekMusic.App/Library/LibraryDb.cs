@@ -13,6 +13,7 @@ public sealed partial class LibraryDb : IDisposable
     SqliteTransaction? _transaction;
     List<Action>? _beforeCommit;
     bool _disposed;
+    internal bool IsDisposed => Volatile.Read(ref _disposed);
     internal SqliteTransaction? CurrentTransaction => _transaction;
     public readonly Lock Gate = new();
 
@@ -260,7 +261,7 @@ public sealed partial class LibraryDb : IDisposable
         lock (Gate)
         {
             if (_disposed) return;
-            _disposed = true;
+            Volatile.Write(ref _disposed, true);
             // WAL 合并回主文件，下次打开更快
             try { Exec("PRAGMA wal_checkpoint(TRUNCATE)"); } catch (SqliteException) { }
             _conn.Dispose();

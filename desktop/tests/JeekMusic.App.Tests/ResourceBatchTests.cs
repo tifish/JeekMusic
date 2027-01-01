@@ -95,8 +95,11 @@ public sealed class ResourceBatchTests
             }]);
             tx.Commit();
         }
-        h.App.Library.RebuildSnapshot(); h.Wait(() => h.App.Library.Snapshot.Tracks.Count == 261 && !h.Vm.ComputingRows && h.Rows.Count == 261);
-        Assert.Equal(261, h.Vm.CaptureResourceTracks().Length);
+        h.App.Library.RebuildSnapshot(); h.Wait(() => h.App.Library.Snapshot.Tracks.Count == 261 && !h.Vm.ComputingRows && h.Rows.Count == 260);
+        Assert.Equal(260, h.Vm.CaptureResourceTracks().Length);
+        h.Vm.Navigate(new NavTarget.Folder(folder, "child\\"));
+        h.Wait(() => !h.Vm.ComputingRows && h.Rows.Count == 1);
+        Assert.Equal("resource-child", Assert.Single(h.Vm.CaptureResourceTracks()).TrackKey);
         h.Vm.Navigate(new NavTarget.Artists(h.App.Library.Snapshot.Artists.Single(a => a.Name == "Fake artist").NameKey));
         h.Wait(() => !h.Vm.ComputingRows && h.Rows.Count == 261);
         Assert.Equal(261, h.Vm.CaptureResourceTracks().Length);

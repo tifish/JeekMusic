@@ -42,7 +42,11 @@ public sealed partial class MainViewModel : ObservableObject
     readonly List<SongRow> _rememberedRows = new();
     long? _markedTrackId;
     long? _rememberedTrackId;
+    readonly Action<int, int> _onScanProgress;
+    readonly Action<Track?> _onTrackChanged;
+    readonly Action _onSingingLanguagesChanged;
     readonly Action _onFolderPlaybackChanged;
+    bool _detached;
     bool _navigating;
     bool _firstContentLogged;
     long? _pendingSourceRevision;
@@ -57,13 +61,16 @@ public sealed partial class MainViewModel : ObservableObject
         _settings = app.Settings;
         _playlists = app.Playlists;
         Player = new PlayerViewModel(app.Player, app.SleepTimer, app.Settings);
+        _onScanProgress = (done, total) => ScanText = total == 0 ? "" : L.F($"正在扫描 {done:N0} / {total:N0}");
+        _onTrackChanged = _ => MarkPlaying();
+        _onSingingLanguagesChanged = () => OnPropertyChanged(nameof(FilterText));
         _library.SnapshotChanged += OnSnapshotChanged;
-        _library.ScanProgress += (done, total) => ScanText = total == 0 ? "" : L.F($"正在扫描 {done:N0} / {total:N0}");
+        _library.ScanProgress += _onScanProgress;
         _playlists.Changed += OnPlaylistsChanged;
-        app.Player.TrackChanged += _ => MarkPlaying();
+        app.Player.TrackChanged += _onTrackChanged;
         app.Player.StateChanged += OnPlaybackStateChanged;
         app.Player.Error += ShowToast;
-        app.SingingLanguages.Changed += () => OnPropertyChanged(nameof(FilterText));
+        app.SingingLanguages.Changed += _onSingingLanguagesChanged;
         _onFolderPlaybackChanged = OnFolderPlaybackChanged;
         app.Db.FolderPlaybackChanged += _onFolderPlaybackChanged;
         app.GroupSync.Changed += _onFolderPlaybackChanged;
@@ -71,6 +78,18 @@ public sealed partial class MainViewModel : ObservableObject
 
     internal void Detach()
     {
+        if (_detached) return;
+        _detached = true;
+        if (_computeCts is { } cts) { cts.Cancel(); cts.Dispose(); _computeCts = null; }
+        _searchDebounce.Stop();
+        _toastTimer.Stop();
+        _library.SnapshotChanged -= OnSnapshotChanged;
+        _library.ScanProgress -= _onScanProgress;
+        _playlists.Changed -= OnPlaylistsChanged;
+        _app.Player.TrackChanged -= _onTrackChanged;
+        _app.Player.StateChanged -= OnPlaybackStateChanged;
+        _app.Player.Error -= ShowToast;
+        _app.SingingLanguages.Changed -= _onSingingLanguagesChanged;
         _app.Db.FolderPlaybackChanged -= _onFolderPlaybackChanged;
         _app.GroupSync.Changed -= _onFolderPlaybackChanged;
     }
@@ -497,6 +516,7 @@ public sealed partial class MainViewModel : ObservableObject
     /// <summary>重算当前列表（来源、筛选、排序、曲库变了）。</summary>
     public void Recompute(bool playbackIntent = false)
     {
+        if (_detached) return;
         if (_computeCts is { } oldCts) { oldCts.Cancel(); oldCts.Dispose(); _computeCts = null; }
         RowsGeneration++;
         ComputingRows = false;
@@ -587,11 +607,11 @@ public sealed partial class MainViewModel : ObservableObject
         _ = Task.Run(() =>
         {
             var list = ComputeTracks();
-            if (token.IsCancellationRequested) return;
+            if (_detached || token.IsCancellationRequested) return;
             var rows = BuildRows(snapshot, list, entries, ordered, unfiltered);
             Dispatcher.UIThread.Post(() =>
             {
-                if (cts.IsCancellationRequested) return;
+                if (_detached || token.IsCancellationRequested || _app.Db.IsDisposed) return;
                 RowsSnapshotVersion = snapshot.Version;
                 RowsReplacing?.Invoke();
                 _markedRows.Clear();
@@ -727,6 +747,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     void OnFolderPlaybackChanged()
     {
+        if (_detached || _app.Db.IsDisposed) return;
         if (Dispatcher.UIThread.CheckAccess())
         {
             if (Current is NavTarget.Folder && !ComputingRows) MarkRemembered();
@@ -735,7 +756,7 @@ public sealed partial class MainViewModel : ObservableObject
         {
             Dispatcher.UIThread.Post(() =>
             {
-                if (Current is NavTarget.Folder && !ComputingRows) MarkRemembered();
+                if (!_detached && !_app.Db.IsDisposed && Current is NavTarget.Folder && !ComputingRows) MarkRemembered();
             });
         }
     }
@@ -744,6 +765,7 @@ public sealed partial class MainViewModel : ObservableObject
     void MarkRemembered()
     {
         ClearRemembered();
+        if (_detached || _app.Db.IsDisposed) return;
         if (Current is NavTarget.Folder folder &&
             _app.Db.GetFolderPlayback(folder.FolderId, folder.Dir) is { } pb &&
             !string.IsNullOrEmpty(pb.TrackKey))

@@ -152,7 +152,19 @@ public sealed class ArtistListTests
 
         // 歌曲表格行封面：单击选中、双击播放，与点击歌曲标题一致，不弹封面弹窗。
         var table = h.Window.FindControl<DataGrid>("Table")!;
-        var firstCover = table.GetVisualDescendants().OfType<Image>().First(i => i.Name == "SongCoverImage");
+        var deadline = Environment.TickCount64 + 5000;
+        Image? firstCover = null;
+        while (Environment.TickCount64 < deadline)
+        {
+            h.Pump();
+            if (!vm.ComputingRows)
+            {
+                firstCover = table.GetVisualDescendants().OfType<Image>().FirstOrDefault(i => i.Name == "SongCoverImage");
+                if (firstCover is not null) break;
+            }
+            Thread.Sleep(10);
+        }
+        Assert.NotNull(firstCover);
         var firstRow = Assert.IsType<SongRow>(firstCover.DataContext);
         h.ClickControl(firstCover);
         Assert.Same(firstRow, table.SelectedItem);

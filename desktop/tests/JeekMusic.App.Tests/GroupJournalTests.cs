@@ -120,6 +120,25 @@ public sealed class GroupJournalTests
     }
 
     [Fact]
+    public void RebindReferencesSkipsPendingApplyWhenLocalProjectionAlreadyMatches()
+    {
+        using var server = new Fixture();
+        Setup(server);
+        var oldKey = GroupUserData.TupleKey("tag", "collection:old/song.flac", "GENRE");
+        var newKey = GroupUserData.TupleKey("tag", "collection:shared/song.flac", "GENRE");
+        server.Tx(() => server.Journal.Capture(new Dictionary<string, GroupSeed> { [oldKey] = new("\"CLASSICAL\"", 10) }));
+        var actual = new Dictionary<string, GroupSeed> { [newKey] = new("\"CLASSICAL\"", 10) };
+        server.Tx(() =>
+        {
+            server.Journal.RebindReferences(r => r.Replace("collection:old/", "collection:shared/", StringComparison.Ordinal), actual);
+            server.Journal.Capture(actual);
+        });
+        Assert.Empty(server.Journal.PendingApply());
+        Assert.Equal("\"CLASSICAL\"", GroupSyncContract.ReadMutation(JsonNode.Parse(server.Rows.Read("register:mesh", newKey)!)!.AsObject()).Payload);
+        Assert.Null(server.Rows.Read("projection:mesh", oldKey));
+    }
+
+    [Fact]
     public void ReusedOriginWithDifferentPayloadRollsBackBusinessAndMeshWrites()
     {
         using var server = new Fixture();

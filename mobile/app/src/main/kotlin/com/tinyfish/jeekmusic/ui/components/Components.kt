@@ -183,7 +183,7 @@ fun TrackRow(
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 track.title,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 color = highlight,
                 fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,

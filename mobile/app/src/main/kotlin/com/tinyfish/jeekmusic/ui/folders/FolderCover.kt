@@ -136,7 +136,7 @@ internal fun FolderCoverPickerDialog(
                         ) {
                             Artwork(if (available == true) MediaItemMapper.artworkUri(track.id) else null, 52.dp)
                             Column(Modifier.weight(1f)) {
-                                Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                                Text(track.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
                                 Text(
                                     if (available == false) stringResource(R.string.artist_cover_missing) else track.album ?: track.fileName,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,

@@ -156,7 +156,7 @@ fun LyricsSearchDialog(
                                     onDismiss()
                                 }.padding(vertical = 8.dp),
                             ) {
-                                Text(r.trackName, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                                Text(r.trackName, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
                                 Row {
                                     val diff = r.durationSec?.let { (it * 1000 - track.durationMs).toLong() }
                                     Text(

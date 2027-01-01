@@ -16,6 +16,22 @@ public sealed class AppServices : IDisposable, IAsyncDisposable
 
     public SettingsStore Settings { get; }
     internal Update.UpdateService Updates { get; set; }
+    internal Update.AutoUpdateCoordinator? UpdateCoordinator { get; set; }
+    internal Sync.SyncFeature? SyncFeature { get; private set; }
+    public event Action? SyncActivityChanged;
+    public bool IsAnySyncActive =>
+        LanSync.IsSyncActive
+        || GroupSync.IsSyncActive
+        || WindowsReplicas.IsSyncActive
+        || (SyncFeature?.IsSyncActive ?? false);
+
+    internal void AttachSyncFeature(Sync.SyncFeature sync)
+    {
+        SyncFeature = sync;
+        sync.ActivityChanged += OnSyncActivityChanged;
+    }
+
+    void OnSyncActivityChanged() => SyncActivityChanged?.Invoke();
     public LibraryDb Db { get; }
     internal MemoryMaintenance Memory { get; }
     public LibraryService Library { get; }
@@ -95,6 +111,9 @@ public sealed class AppServices : IDisposable, IAsyncDisposable
         GroupSync = new Sync.GroupSyncService(this, peerStorePath);
         using (LifecycleTimings.Measure("startupWork.lan")) LanSync = createLan?.Invoke(this) ?? new Sync.LanSyncService(this);
         WindowsReplicas=new(this,db is null?null:Path.Combine(Path.GetDirectoryName(Db.StoragePath)??Path.GetTempPath(),"windows-replicas"));
+        LanSync.ActivityChanged += OnSyncActivityChanged;
+        GroupSync.ActivityChanged += OnSyncActivityChanged;
+        WindowsReplicas.ActivityChanged += OnSyncActivityChanged;
         using (LifecycleTimings.Measure("startupWork.mcp")) Mcp = new Automation.McpServer(new Automation.McpTools(this));
         LifecycleTimings.Mark("startup.servicesReady");
     }

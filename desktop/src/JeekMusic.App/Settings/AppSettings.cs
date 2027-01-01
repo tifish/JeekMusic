@@ -130,8 +130,8 @@ public sealed class AppSettings
 
     // ── 更新（需求 UP-2）──
     public bool AutoUpdateCheck { get; set; } = true;
+    public bool AutoDownloadUpdates { get; set; } = true;
     public long LastUpdateCheck { get; set; }
-    public int SkippedUpdateVersion { get; set; }
 }
 
 [JsonSourceGenerationOptions(WriteIndented = true, UseStringEnumConverter = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]

@@ -33,6 +33,17 @@ public sealed partial class GroupSyncService
     public string LocalDeviceId => feature?.DeviceId ?? "";
     public string LocalDeviceName => feature?.DeviceName ?? Environment.MachineName;
     public event Action? Changed;
+    public event Action? ActivityChanged;
+    int _activeSyncOps;
+    public bool IsSyncActive => Volatile.Read(ref _activeSyncOps) > 0;
+    void BeginSyncActivity()
+    {
+        if (Interlocked.Increment(ref _activeSyncOps) == 1) ActivityChanged?.Invoke();
+    }
+    void EndSyncActivity()
+    {
+        if (Interlocked.Decrement(ref _activeSyncOps) == 0) ActivityChanged?.Invoke();
+    }
 
     static string S(JsonNode? node) => node?.GetValue<string>() ?? "";
     static long N(JsonNode? node) => SyncMerge.Number(node);
@@ -661,6 +672,7 @@ public sealed partial class GroupSyncService
         if (waitIfBusy) await network.WaitAsync(cancellation);
         else if (!await network.WaitAsync(0, cancellation)) return Status();
 
+        BeginSyncActivity();
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, cancellation);
         try
         {
@@ -699,6 +711,7 @@ public sealed partial class GroupSyncService
         finally
         {
             network.Release();
+            EndSyncActivity();
         }
         NotifyChanged();
         return Status();

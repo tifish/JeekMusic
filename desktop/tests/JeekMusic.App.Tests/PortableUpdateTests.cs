@@ -244,31 +244,64 @@ public sealed class PortableUpdateTests
     }
 
     [Fact]
-    public async Task UpdateServiceRespectsSkippedVersionOnAutoCheck()
+    public async Task UpdateServiceReusesStagedPackageAndCleansOnlyStaleStaging()
     {
         var tempDir = Path.Combine(Path.GetTempPath(), "jeek-update-svc-" + Guid.NewGuid().ToString("N"));
         try
         {
             var settings = new SettingsStore(Path.Combine(tempDir, "settings.json"));
-            var handler = new StubHandler((_, _) =>
-                Task.FromResult(JsonOk("""{"version":312,"displayVersion":"v312","tag":"latest","file":"JeekMusic-desktop-win-x64.zip","size":10,"notes":"hi"}""")));
+            var zipBytes = CreateSampleZipBytes("JeekMusic/JeekMusic.exe", "new-v312-binary");
+            var sha256 = Convert.ToHexStringLower(SHA256.HashData(zipBytes));
+            var zipRequests = 0;
 
+            var handler = new StubHandler((req, _) =>
+            {
+                if (req.RequestUri!.AbsolutePath.EndsWith("desktop-latest.json", StringComparison.Ordinal))
+                {
+                    return Task.FromResult(JsonOk(
+                        $$"""{"version":312,"displayVersion":"v312","tag":"latest","file":"JeekMusic-desktop-win-x64.zip","size":{{zipBytes.Length}},"sha256":"{{sha256}}","notes":"hi"}"""));
+                }
+
+                Interlocked.Increment(ref zipRequests);
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(zipBytes) });
+            });
+
+            var stagingRoot = Path.Combine(tempDir, "stage");
+            var cachePath = Path.Combine(tempDir, "preferred.json");
             var client = new AppUpdateClient(new UpdateOptions
             {
                 Sources = TestSources,
                 AppExeName = "JeekMusic.exe",
-                StagingRoot = Path.Combine(tempDir, "stage"),
+                StagingRoot = stagingRoot,
                 CurrentVersion = 300,
+                PreferredSourceCachePath = cachePath,
+                ProbeBytes = 64 * 1024,
+                ProbeMinUsefulBytes = 1024,
             }, () => new HttpClient(handler, disposeHandler: false));
 
-            var service = new UpdateService(settings, client);
+            var service = new UpdateService(settings, client, stagingRoot: stagingRoot, currentVersion: 300);
             var info = await service.CheckAsync(manual: false);
             Assert.NotNull(info);
             Assert.Equal(312, info.Version);
 
-            service.Skip(info);
-            Assert.Null(await service.CheckAsync(manual: false));
-            Assert.NotNull(await service.CheckAsync(manual: true));
+            var first = await service.DownloadOrReuseAsync(info, progress: null, CancellationToken.None);
+            Assert.True(File.Exists(first.ExePath));
+            var countAfterFirst = zipRequests;
+            Assert.True(countAfterFirst >= 1);
+
+            // Second call for the same version + sha256 reuses staged files without HTTP requests.
+            var second = await service.DownloadOrReuseAsync(info, progress: null, CancellationToken.None);
+            Assert.Equal(first.ExePath, second.ExePath);
+            Assert.Equal(countAfterFirst, zipRequests);
+
+            // Staged newer version is preserved across restart before apply.
+            service.CleanUpStaleStaging();
+            Assert.True(File.Exists(first.ExePath));
+
+            // Once upgraded to >= staged version, stale staging is cleaned up.
+            var upgradedService = new UpdateService(settings, client, stagingRoot: stagingRoot, currentVersion: 312);
+            upgradedService.CleanUpStaleStaging();
+            Assert.False(Directory.Exists(stagingRoot));
         }
         finally
         {

@@ -83,6 +83,17 @@ public sealed partial class LanSyncService : IDisposable
     public SyncFeature? Merge { get; set; }
     public string Problem { get; private set; } = "";
     public event Action? Changed;
+    public event Action? ActivityChanged;
+    int _activeSyncOps;
+    public bool IsSyncActive => Volatile.Read(ref _activeSyncOps) > 0;
+    void BeginSyncActivity()
+    {
+        if (Interlocked.Increment(ref _activeSyncOps) == 1) ActivityChanged?.Invoke();
+    }
+    void EndSyncActivity()
+    {
+        if (Interlocked.Decrement(ref _activeSyncOps) == 0) ActivityChanged?.Invoke();
+    }
     public int RootRevision { get; private set; }
     int _rootAuthorizationRevision;
     public int Port => (_listener?.LocalEndpoint as IPEndPoint)?.Port ?? 0;
@@ -957,22 +968,27 @@ public sealed partial class LanSyncService : IDisposable
                             }
                         }
                         if (!modern && a["op"]?.GetValue<string>() is "auth" or "pair") throw new UnauthorizedAccessException();
-                        var current = Authenticate(a);
-                        if (current.Device != auth.Device || current.Generation != auth.Generation) throw new UnauthorizedAccessException();
-                        kind = a["op"]?.GetValue<string>();
-                        currentOp = kind;
-                        if (!large && kind is "state" or "preference_delta") { large = await _largeFrames.WaitAsync(WorkAdmissionWait, lifetime.Token); if (!large) throw Busy(); }
-                        Rate(auth.Device, kind);
-                        stage = "dispatch";
-                        using var dispatchDeadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-                        dispatchDeadline.CancelAfter(TimeSpan.FromSeconds(kind == "plan" && !modern ? 90 : 30));
-                        var response = await Dispatch(a, dispatchDeadline.Token, modern);
-                        lifetime.Token.ThrowIfCancellationRequested();
-                        stage = "write_response";
-                        using var writeDeadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-                        writeDeadline.CancelAfter(TimeSpan.FromSeconds(15));
-                        await WriteFrame(ssl, response, writeDeadline.Token, LanLimits.Response(kind));
-                        if(kind=="state") MetadataSent(auth.Device,response);
+                        BeginSyncActivity();
+                        try
+                        {
+                            var current = Authenticate(a);
+                            if (current.Device != auth.Device || current.Generation != auth.Generation) throw new UnauthorizedAccessException();
+                            kind = a["op"]?.GetValue<string>();
+                            currentOp = kind;
+                            if (!large && kind is "state" or "preference_delta") { large = await _largeFrames.WaitAsync(WorkAdmissionWait, lifetime.Token); if (!large) throw Busy(); }
+                            Rate(auth.Device, kind);
+                            stage = "dispatch";
+                            using var dispatchDeadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+                            dispatchDeadline.CancelAfter(TimeSpan.FromSeconds(kind == "plan" && !modern ? 90 : 30));
+                            var response = await Dispatch(a, dispatchDeadline.Token, modern);
+                            lifetime.Token.ThrowIfCancellationRequested();
+                            stage = "write_response";
+                            using var writeDeadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+                            writeDeadline.CancelAfter(TimeSpan.FromSeconds(15));
+                            await WriteFrame(ssl, response, writeDeadline.Token, LanLimits.Response(kind));
+                            if(kind=="state") MetadataSent(auth.Device,response);
+                        }
+                        finally { EndSyncActivity(); }
                     }
                     finally { if (large) _largeFrames.Release(); }
                 }
@@ -1306,6 +1322,7 @@ public sealed partial class LanSyncService : IDisposable
             var revision = _rootAuthorizationRevision;
             async Task<JsonObject> BuildPlan()
             {
+                BeginSyncActivity();
                 try
                 {
                     EnsureRootMarker(rootId, root);
@@ -1339,7 +1356,7 @@ public sealed partial class LanSyncService : IDisposable
                 catch (LanBusyException) { return Error("busy"); }
                 catch (LanFileDeferred e) { return Error(e.Reason); }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException) { return Error("request_refused"); }
-                finally { _planWork.Release(); }
+                finally { _planWork.Release(); EndSyncActivity(); }
             }
             if (!modern) { using (workCancel) using (cancel.Register(workCancel.Cancel)) return await Task.Run(BuildPlan); }
             lock (_gate)

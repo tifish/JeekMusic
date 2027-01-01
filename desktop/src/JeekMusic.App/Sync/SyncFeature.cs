@@ -36,12 +36,24 @@ public sealed partial class SyncFeature : IFeature
     IReadOnlyList<JsonObject> _devices = [];
     public string Status { get; private set; } = L.T("等待曲库");
     public event Action? Changed;
+    public event Action? ActivityChanged;
+    int _activeSyncOps;
+    public bool IsSyncActive => Volatile.Read(ref _activeSyncOps) > 0;
+    void BeginSyncActivity()
+    {
+        if (Interlocked.Increment(ref _activeSyncOps) == 1) ActivityChanged?.Invoke();
+    }
+    void EndSyncActivity()
+    {
+        if (Interlocked.Decrement(ref _activeSyncOps) == 0) ActivityChanged?.Invoke();
+    }
     internal string DeviceId => Str(_device?["id"]);
     internal string DeviceName => Str(_device?["name"]) is { Length: > 0 } n ? n : Environment.MachineName;
 
     public void Start(AppServices app, Shell shell)
     {
         _app = app; _shell = shell;
+        app.AttachSyncFeature(this);
         if(app.Db.GetValue("legacy_directory_sync") is null) app.Db.SetValue("legacy_directory_sync",app.Db.GetValue("sync_initialized") is null?"0":"1");
         app.LanSync.Merge = this;
         try { _device = JsonNode.Parse(File.ReadAllText(AppPaths.Device))!.AsObject(); }
@@ -240,6 +252,7 @@ public sealed partial class SyncFeature : IFeature
         }
         if (_running && incoming is null) { _again = true; return; }
         await _mergeGate.WaitAsync(cancel);
+        BeginSyncActivity();
         _running = true;
         directory &= DirectoryEnabled;
         try
@@ -332,7 +345,7 @@ public sealed partial class SyncFeature : IFeature
             if (incoming is not null) { Log.Warn("sync", "Remote data exchange refused"); Status = L.T("同步失败"); Changed?.Invoke(); throw; }
             Log.Error("sync", "同步失败", e); Status = L.T("同步失败：") + e.Message; Changed?.Invoke();
         }
-        finally { _running = false; _mergeGate.Release(); if (_again) { _again = false; Schedule(); } }
+        finally { _running = false; _mergeGate.Release(); EndSyncActivity(); if (_again) { _again = false; Schedule(); } }
     }
 
     void Apply(MergeResult result, Func<string, string?> match, bool prune = true, HashSet<string>? preserveLocalPlaylistTracks = null)

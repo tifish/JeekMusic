@@ -119,6 +119,7 @@ public sealed partial class LanSyncService
             var token=independent?lifetime.Token:request;
             async Task<JsonObject> Work()
             {
+                BeginSyncActivity();
                 try
                 {
                     _fileStore??=new LanFileSyncStore(FileSyncDir);
@@ -207,7 +208,7 @@ public sealed partial class LanSyncService
                 catch(OperationCanceledException) { _fileStore?.RecordDeferred();return new JsonObject { ["deferred"]=true,["reason"]="cancelled_or_time_budget" }; }
                 catch(Exception e) when(e is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException or System.Text.Json.JsonException)
                 { _fileStore?.RecordDeferred();return new JsonObject { ["deferred"]=true,["reason"]=e is UnauthorizedAccessException?"authorization_changed":"file_busy_unavailable_or_invalid" }; }
-                finally { if(_fileStore!=null) { var diagnostics=_fileStore.Diagnostics();diagnostics["state"]="idle";diagnostics["lastAction"]=op;ConflictCount=_fileStore.PendingConflictCount;diagnostics["pendingConflicts"]=ConflictCount;_fileDiagnostics=diagnostics; }_fileWork.Release();if(op is "file_conflict" or "file_conflict_choose" or "file_conflict_clear" or "file_ack")Notify();if(op is "file_open" or "file_finish" or "file_delete" or "file_ack" or "file_rename")ScheduleFileRefresh(); }
+                finally { if(_fileStore!=null) { var diagnostics=_fileStore.Diagnostics();diagnostics["state"]="idle";diagnostics["lastAction"]=op;ConflictCount=_fileStore.PendingConflictCount;diagnostics["pendingConflicts"]=ConflictCount;_fileDiagnostics=diagnostics; }_fileWork.Release();EndSyncActivity();if(op is "file_conflict" or "file_conflict_choose" or "file_conflict_clear" or "file_ack")Notify();if(op is "file_open" or "file_finish" or "file_delete" or "file_ack" or "file_rename")ScheduleFileRefresh(); }
             }
             if(!independent) { handedOff=true;using var ownedLifetime=lifetime;lifetime=null;return await Work(); }
             lock(_gate)

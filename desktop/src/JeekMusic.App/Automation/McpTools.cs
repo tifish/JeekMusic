@@ -34,7 +34,7 @@ public sealed class McpTools
     internal JsonArray Catalog { get; } = BuildCatalog();
 
     internal static JsonArray BuildCatalog() => new(
-        Tool("check_update", "Check CNB and GitHub fixed 'latest' manifests for a newer published Windows x64 ZIP through the same service as Settings (powered by JeekTools.Update), and independently sync the PC's cached Android companion APK to the latest release even when the desktop check has no update or fails. Takes no arguments. Returns current version, release pages, preferred mirror, desktop update metadata or desktopError, and local Android companionPackage status.", "", [], openWorld: true),
+        Tool("check_update", "Check CNB and GitHub fixed 'latest' manifests for a newer published Windows x64 ZIP through the same service as Settings (powered by JeekTools.Update), and independently sync the PC's cached Android companion APK to the latest release even when the desktop check has no update or fails. Takes no arguments. Returns current version, release pages, preferred mirror, autoUpdateCheck/autoDownloadUpdates settings, autoUpdateState (phase, ready version, waiting flags), desktop update metadata or desktopError, and local Android companionPackage status.", "", [], openWorld: true),
         Tool("get_mobile_download", "Return the PC-hosted Android APK QR download info used by the desktop Mobile Download dialog (served directly by this PC's LAN service at /download or temporary /d/{token} link). Pass sync=true (default false when probe=false, otherwise syncs if local APK is missing or when sync=true) to check/download the latest Android APK from CNB/GitHub into the PC's local cache before returning serverEnabled, port, bindAddress, downloadUrl, lanUrls, externalUrl, localPackage metadata, and qrPngBase64.", "\"sync\":{\"type\":\"boolean\"},\"probe\":{\"type\":\"boolean\"}", [], readOnly: false, openWorld: true),
         Tool("sync_backups", "List, restore or purge durable backups for one outgoing Windows mappingId. List pages at most 100 retained receipts. Restore/purge requires paused mapping and receipt, checks native directory identity, and reuses conditional file recovery; restore refuses a live file edited since this backup. Purge requires an acknowledged transaction. Never deletes music during unbind. Production and development share this service.", """
         "action":{"type":"string","enum":["list","restore","purge"]},"mappingId":{"type":"string","minLength":32,"maxLength":32},"receipt":{"type":"string","minLength":64,"maxLength":64},"offset":{"type":"integer","minimum":0}
@@ -413,6 +413,7 @@ public sealed class McpTools
                     });
                 }
             }
+            var autoState = app.UpdateCoordinator?.Snapshot;
             return new JsonObject
             {
                 ["currentVersion"] = Update.UpdateService.CurrentVersionName,
@@ -421,6 +422,17 @@ public sealed class McpTools
                 ["releasesPage"] = Update.UpdateService.ReleasesPage,
                 ["mirrorReleasesPage"] = Update.UpdateService.MirrorReleasesPage,
                 ["preferredSource"] = app.Updates.PreferredSourceName,
+                ["autoUpdateCheck"] = app.Settings.Current.AutoUpdateCheck,
+                ["autoDownloadUpdates"] = app.Settings.Current.AutoDownloadUpdates,
+                ["autoUpdateState"] = autoState is null ? null : new JsonObject
+                {
+                    ["phase"] = autoState.Phase.ToString(),
+                    ["readyVersion"] = autoState.ReadyVersion,
+                    ["readyVersionName"] = autoState.ReadyVersionName,
+                    ["waitingForPlayback"] = autoState.WaitingForPlayback,
+                    ["waitingForSync"] = autoState.WaitingForSync,
+                    ["error"] = autoState.ErrorMessage,
+                },
                 ["available"] = info is not null,
                 ["desktopError"] = desktopError,
                 ["update"] = info is null ? null : new JsonObject

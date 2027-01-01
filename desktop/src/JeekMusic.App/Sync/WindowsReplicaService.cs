@@ -28,6 +28,17 @@ public sealed partial class WindowsReplicaService
     LanFileSyncStore? files;
     int turn;
     public event Action? Changed;
+    public event Action? ActivityChanged;
+    int _activeSyncOps;
+    public bool IsSyncActive => Volatile.Read(ref _activeSyncOps) > 0;
+    void BeginSyncActivity()
+    {
+        if (Interlocked.Increment(ref _activeSyncOps) == 1) ActivityChanged?.Invoke();
+    }
+    void EndSyncActivity()
+    {
+        if (Interlocked.Decrement(ref _activeSyncOps) == 0) ActivityChanged?.Invoke();
+    }
 
     static string S(JsonNode? value) => value?.GetValue<string>() ?? "";
     static long N(JsonNode? value) => SyncMerge.Number(value);
@@ -478,6 +489,7 @@ public sealed partial class WindowsReplicaService
             }
             return Status(mappingId);
         }
+        BeginSyncActivity();
         using var control = CancellationTokenSource.CreateLinkedTokenSource(cancellation, lifetime.Token);
         using var watchdog = CancellationTokenSource.CreateLinkedTokenSource(control.Token);
         watchdog.CancelAfter(RoundInactivityTimeout);
@@ -547,6 +559,7 @@ public sealed partial class WindowsReplicaService
                 }
             }
             work.Release();
+            EndSyncActivity();
             Changed?.Invoke();
         }
         if (nextQueued is not null)
@@ -679,6 +692,7 @@ public sealed partial class WindowsReplicaService
     public async Task<JsonObject> Backups(string mappingId, string action = "list", string? receipt = null, int offset = 0)
     {
         if (!await work.WaitAsync(0)) throw new LanFileDeferred("file_work_busy");
+        BeginSyncActivity();
         try
         {
             var mapping = Mapping(mappingId);
@@ -717,6 +731,6 @@ public sealed partial class WindowsReplicaService
                 files.Refreshed(refresh.Select(r => r.Id).ToArray());
             return result;
         }
-        finally { work.Release(); Changed?.Invoke(); }
+        finally { work.Release(); EndSyncActivity(); Changed?.Invoke(); }
     }
 }

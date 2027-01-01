@@ -344,6 +344,7 @@ public sealed partial class LanSyncService
         bool isProxied,
         CancellationToken stopping)
     {
+        BeginSyncActivity();
         using (client)
         using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(stopping))
         {
@@ -440,6 +441,10 @@ public sealed partial class LanSyncService
             }
             catch (Exception ex) when (ex is IOException or OperationCanceledException or SocketException or ObjectDisposedException)
             {
+            }
+            finally
+            {
+                EndSyncActivity();
             }
         }
     }

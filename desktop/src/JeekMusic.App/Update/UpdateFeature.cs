@@ -1,4 +1,5 @@
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -10,32 +11,78 @@ using JeekTools.Update;
 namespace JeekMusic.Update;
 
 /// <summary>
-/// 检查更新（需求 UP-2）：首帧之后的推迟任务最后再等 5 秒执行（同移动端）；发现新版本时提示更新说明，
-/// "更新 / 跳过此版本 / 以后再说"。设置里的"关于"分区有手动检查和自动检查的开关。
+/// 桌面端自动更新（需求 UP-2）：
+/// - 启动后延迟检查并定期检查更新；开启“自动下载更新”（默认开启）时自动后台下载，
+///   在未播放且未同步（空闲防抖）后自动重启应用更新；
+/// - 设置页“关于”分区支持开关自动下载与手动一步到位更新（无二次确认弹窗）。
 /// </summary>
 public sealed class UpdateFeature : IFeature
 {
     AppServices? _app;
     UpdateService? _service;
-    bool _checking;
+    AutoUpdateCoordinator? _coordinator;
+    bool _manualRunning;
 
     public void Start(AppServices app, Shell shell)
     {
         _app = app;
         _service = app.Updates;
-        UpdateService.CleanUp();
-        SettingsWindow.ExtraSections += () => SettingsWindow.Register(L.T("关于"), 1000, c => AboutSection(c, shell));
+        _service.CleanUpStaleStaging();
+
+        _coordinator = new AutoUpdateCoordinator(
+            isAutoDownloadEnabled: () => app.Settings.Current.AutoDownloadUpdates,
+            isAppDirWritable: () => UpdateService.AppDirWritable,
+            isPlaying: () => app.Player.IsPlaying || app.Player.OutputPending,
+            isSyncing: () => app.IsAnySyncActive,
+            checkAsync: (manual, ct) => _service.CheckAsync(manual, ct),
+            downloadAsync: (info, progress, ct) => _service.DownloadOrReuseAsync(info, progress, ct),
+            tryGetStaged: info => _service.TryGetStagedUpdate(info),
+            applyUpdate: exePath =>
+            {
+                app.Settings.WriteNow();
+                UpdateService.LaunchInstaller(exePath);
+                Dispatcher.UIThread.Post(shell.Exit);
+            });
+        app.UpdateCoordinator = _coordinator;
+
+        void OnActivityChanged() => _coordinator?.NotifyActivityChanged();
+        void OnSettingsChanged(string category)
+        {
+            if (string.Equals(category, "update", StringComparison.Ordinal))
+                _coordinator?.NotifySettingsChanged();
+        }
+
+        app.Player.StateChanged += OnActivityChanged;
+        app.SyncActivityChanged += OnActivityChanged;
+        app.Settings.Changed += OnSettingsChanged;
+
+        SettingsWindow.Register(L.T("关于"), 1000, c => AboutSection(c, shell));
+
         DispatcherTimer.RunOnce(() =>
         {
             // 安装、更新或日常启动后自动保持本地手机端安装包最新（即使 PC 端自身没有更新）。
             _ = SyncCompanionApkQuietlyAsync();
-            if (_service.DueForAutoCheck && UpdateService.CurrentVersion > 0) _ = Check(shell, manual: false);
+            if (_service.DueForAutoCheck && UpdateService.CurrentVersion > 0)
+                _ = _coordinator.RunAutoCheckAsync();
         }, TimeSpan.FromSeconds(5));
 
-        var periodicCompanionSync = new DispatcherTimer { Interval = TimeSpan.FromMinutes(30) };
-        periodicCompanionSync.Tick += (_, _) => _ = SyncCompanionApkQuietlyAsync();
-        periodicCompanionSync.Start();
-        app.OnExit += periodicCompanionSync.Stop;
+        var periodicTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(30) };
+        periodicTimer.Tick += (_, _) =>
+        {
+            _ = SyncCompanionApkQuietlyAsync();
+            if (_service.DueForAutoCheck && UpdateService.CurrentVersion > 0)
+                _ = _coordinator.RunAutoCheckAsync();
+        };
+        periodicTimer.Start();
+
+        app.OnExit += () =>
+        {
+            periodicTimer.Stop();
+            app.Player.StateChanged -= OnActivityChanged;
+            app.SyncActivityChanged -= OnActivityChanged;
+            app.Settings.Changed -= OnSettingsChanged;
+            _coordinator.Dispose();
+        };
     }
 
     async Task SyncCompanionApkQuietlyAsync()
@@ -51,62 +98,67 @@ public sealed class UpdateFeature : IFeature
         }
     }
 
-    async Task Check(Shell shell, bool manual, Action<string>? status = null, Action? onCompanionUpdated = null)
+    async Task ManualCheckAndUpdateAsync(
+        Shell shell,
+        Action<string> setStatus,
+        Action onCompanionUpdated)
     {
-        if (_checking || _service is null) return;
-        _checking = true;
+        if (_manualRunning || _service is null || _coordinator is null) return;
+        _manualRunning = true;
         try
         {
-            status?.Invoke(L.T("正在检查…"));
             var companionTask = TrySyncCompanionApkAsync();
-            UpdateInfo? info = null;
-            Exception? desktopError = null;
-            try
-            {
-                info = await _service.CheckAsync(manual);
-            }
-            catch (Exception e) when (e is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
-            {
-                Log.Warn("update", "检查 PC 端更新失败", e);
-                desktopError = e;
-            }
-
+            var desktopResult = await _coordinator.RunManualUpdateAsync();
             var companion = await companionTask;
-            onCompanionUpdated?.Invoke();
+            onCompanionUpdated();
 
-            if (desktopError is not null)
+            switch (desktopResult.Outcome)
             {
-                var summary = companion switch
+                case ManualUpdateOutcome.Applied:
+                case ManualUpdateOutcome.AlreadyApplying:
+                    return;
+
+                case ManualUpdateOutcome.UpToDate:
                 {
-                    { Downloaded: true } => L.F($"PC 端检查更新失败；手机端安装包已更新到 {companion.Release.VersionName}"),
-                    { Release: var rel } => L.F($"PC 端检查更新失败；本地手机端安装包已是最新 {rel.VersionName}"),
-                    _ => L.T("检查更新失败"),
-                };
-                status?.Invoke(summary);
-                if (manual)
-                {
-                    var toast = companion is not null ? summary : L.T("检查更新失败：") + desktopError.Message;
-                    shell.Main.ViewModel.ShowToast(toast);
+                    var summary = companion switch
+                    {
+                        { Downloaded: true } => L.F($"已是最新版本；手机端安装包已更新到 {companion.Release.VersionName}"),
+                        { Release: var rel } => L.F($"已是最新版本；本地手机端安装包已是最新 {rel.VersionName}"),
+                        _ => L.T("已是最新版本"),
+                    };
+                    setStatus(summary);
+                    shell.Main.ViewModel.ShowToast(summary);
+                    return;
                 }
-                return;
-            }
 
-            if (info is null)
-            {
-                var summary = companion switch
+                case ManualUpdateOutcome.NotWritable:
                 {
-                    { Downloaded: true } => L.F($"已是最新版本；手机端安装包已更新到 {companion.Release.VersionName}"),
-                    { Release: var rel } => L.F($"已是最新版本；本地手机端安装包已是最新 {rel.VersionName}"),
-                    _ => L.T("已是最新版本"),
-                };
-                status?.Invoke(summary);
-                if (manual) shell.Main.ViewModel.ShowToast(summary);
-                return;
+                    var message = L.T("程序所在的文件夹不可写（比如放在了 Program Files 里），请到 GitHub 或 CNB 发行版页面下载新版本手动替换。");
+                    setStatus(message);
+                    shell.Main.ViewModel.ShowToast(message);
+                    return;
+                }
+
+                case ManualUpdateOutcome.Failed:
+                {
+                    var summary = companion switch
+                    {
+                        { Downloaded: true } => L.F($"PC 端检查更新失败；手机端安装包已更新到 {companion.Release.VersionName}"),
+                        { Release: var rel } => L.F($"PC 端检查更新失败；本地手机端安装包已是最新 {rel.VersionName}"),
+                        _ => string.IsNullOrWhiteSpace(desktopResult.ErrorMessage)
+                            ? L.T("检查更新失败")
+                            : L.T("检查更新失败：") + desktopResult.ErrorMessage,
+                    };
+                    setStatus(summary);
+                    shell.Main.ViewModel.ShowToast(summary);
+                    return;
+                }
             }
-            status?.Invoke(L.F($"发现新版本 {info.VersionName}"));
-            await Prompt(shell, info);
         }
-        finally { _checking = false; }
+        finally
+        {
+            _manualRunning = false;
+        }
     }
 
     async Task<CompanionSyncResult?> TrySyncCompanionApkAsync()
@@ -120,57 +172,38 @@ public sealed class UpdateFeature : IFeature
         }
     }
 
-    async Task Prompt(Shell shell, UpdateInfo info)
+    static string FormatSnapshotStatus(AutoUpdateSnapshot snapshot)
     {
-        Window owner = shell.Main;
-        var choice = await Dialogs.Choose(owner, L.T("发现新版本"), L.F($"极客音乐 {info.VersionName}（当前 {UpdateService.CurrentVersionName}）\n\n{Trim(info.Notes)}"),
-            [L.T("更新"), L.T("跳过此版本"), L.T("以后再说")]);
-        if (choice == 1) { _service!.Skip(info); return; }
-        if (choice != 0) return;
-        if (!UpdateService.AppDirWritable)
+        var version = snapshot.ReadyVersionName ?? snapshot.Update?.VersionName ?? "";
+        return snapshot.Phase switch
         {
-            await Dialogs.Info(owner, L.T("更新"), L.T("程序所在的文件夹不可写（比如放在了 Program Files 里），请到 GitHub 或 CNB 发行版页面下载新版本手动替换。"));
-            return;
-        }
-        var progressText = new TextBlock { Text = L.T("正在测速选择下载源…") };
-        var bar = new ProgressBar { Minimum = 0, Maximum = 1, Height = 6, Margin = new Thickness(0, 12, 0, 0) };
-        var cancel = new Button { Content = L.T("取消"), HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 16, 0, 0) };
-        var w = new Window
-        {
-            Title = L.T("更新"), Width = 420, SizeToContent = SizeToContent.Height, CanResize = false, ShowInTaskbar = false,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Content = new StackPanel { Margin = new Thickness(20), Children = { progressText, bar, cancel } },
+            AutoUpdatePhase.Checking => L.T("正在检查…"),
+            AutoUpdatePhase.Downloading when snapshot.Progress is { TotalBytes: > 0 } p =>
+                L.F($"正在从 {p.SourceName} 下载 {version}… {Math.Clamp((double)p.ReceivedBytes / p.TotalBytes.Value, 0, 1):P0}（{FormatSpeed(p.BytesPerSecond)}）"),
+            AutoUpdatePhase.Downloading => L.F($"正在准备下载 {version}…"),
+            AutoUpdatePhase.ReadyPendingIdle when snapshot.WaitingForPlayback && snapshot.WaitingForSync =>
+                L.F($"新版本 {version} 已下载，等待播放和同步结束后自动更新"),
+            AutoUpdatePhase.ReadyPendingIdle when snapshot.WaitingForPlayback =>
+                L.F($"新版本 {version} 已下载，等待停止播放后自动更新"),
+            AutoUpdatePhase.ReadyPendingIdle when snapshot.WaitingForSync =>
+                L.F($"新版本 {version} 已下载，等待同步完成后自动更新"),
+            AutoUpdatePhase.ReadyPendingIdle =>
+                L.F($"新版本 {version} 已下载，即将自动重启更新…"),
+            AutoUpdatePhase.ReadyManualOnly =>
+                L.F($"新版本 {version} 已下载，点击“检查更新”立即安装"),
+            AutoUpdatePhase.Available =>
+                L.F($"发现新版本 {version}，点击“检查更新”立即下载并更新"),
+            AutoUpdatePhase.Applying =>
+                L.F($"正在重启并应用更新 {version}…"),
+            AutoUpdatePhase.UpToDate => L.T("已是最新版本"),
+            AutoUpdatePhase.Failed when string.Equals(snapshot.ErrorMessage, "app_dir_not_writable", StringComparison.Ordinal) =>
+                L.T("程序所在的文件夹不可写（比如放在了 Program Files 里），请到 GitHub 或 CNB 发行版页面下载新版本手动替换。"),
+            AutoUpdatePhase.Failed when !string.IsNullOrWhiteSpace(snapshot.ErrorMessage) =>
+                L.T("检查更新失败：") + snapshot.ErrorMessage,
+            AutoUpdatePhase.Failed => L.T("检查更新失败"),
+            _ => "",
         };
-        using var cts = new CancellationTokenSource();
-        cancel.Click += (_, _) => { cts.Cancel(); w.Close(); };
-        w.Closed += (_, _) => cts.Cancel();
-        _ = w.ShowDialog(owner);
-        try
-        {
-            var (exe, _) = await _service!.DownloadAsync(info, new Progress<UpdateDownloadProgress>(p =>
-            {
-                var fraction = p.TotalBytes is > 0 ? Math.Clamp((double)p.ReceivedBytes / p.TotalBytes.Value, 0, 1) : 0;
-                bar.Value = fraction;
-                var speedText = FormatSpeed(p.BytesPerSecond);
-                progressText.Text = L.F($"正在从 {p.SourceName} 下载… {fraction:P0}（{speedText}）");
-            }), cts.Token);
-            w.Close();
-            if (await Dialogs.Confirm(owner, L.T("更新"), L.F($"新版本 {info.VersionName} 已下载，现在重新启动完成更新？"), L.T("重新启动"), L.T("稍后")))
-            {
-                UpdateService.LaunchInstaller(exe);
-                shell.Exit();
-            }
-        }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
-        catch (Exception e) when (e is HttpRequestException or TaskCanceledException or IOException or InvalidDataException)
-        {
-            w.Close();
-            Log.Warn("update", "下载更新失败", e);
-            await Dialogs.Info(owner, L.T("更新"), L.T("下载失败：") + e.Message);
-        }
     }
-
-    static string Trim(string notes) => notes.Length > 1200 ? notes[..1200] + "…" : notes;
 
     static string FormatCompanionPackageNote(CompanionPackageRelease? companion) => companion is not null
         ? L.F($"本地手机端安装包：{companion.VersionName}（{companion.Size / (1024.0 * 1024.0):0.0} MB），可供手机扫码安装与已配对手机直接更新。")
@@ -180,22 +213,95 @@ public sealed class UpdateFeature : IFeature
         ? $"{bytesPerSecond / (1024 * 1024):0.0} MB/s"
         : $"{bytesPerSecond / 1024:0} KB/s";
 
-    Control AboutSection(SettingsWindow.SettingsContext c, Shell shell)
+    internal Control AboutSection(SettingsWindow.SettingsContext c, Shell? shell)
     {
-        var status = new TextBlock { Opacity = 0.68, FontSize = 12, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
-        var companionNote = SettingsWindow.Note(FormatCompanionPackageNote(_service!.CompanionApk.Current()));
+        _app ??= c.App;
+        _service ??= c.App.Updates;
+        var coordinator = _coordinator ?? c.App.UpdateCoordinator;
+        var status = new TextBlock
+        {
+            Name = "UpdateStatusText",
+            Opacity = 0.68,
+            FontSize = 12,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextWrapping = TextWrapping.Wrap,
+        };
+        var progressBar = new ProgressBar
+        {
+            Name = "UpdateProgressBar",
+            Minimum = 0,
+            Maximum = 1,
+            Height = 6,
+            IsVisible = false,
+        };
+        var companionNote = SettingsWindow.Note(FormatCompanionPackageNote(_service.CompanionApk.Current()));
+
+        Button checkButton = null!;
+        checkButton = SettingsWindow.PrimaryAction(L.T("检查更新"), () =>
+        {
+            if (shell is null) return;
+            _ = ManualCheckAndUpdateAsync(
+                shell,
+                text => status.Text = text,
+                () => companionNote.Text = FormatCompanionPackageNote(_service.CompanionApk.Current()));
+        });
+        checkButton.Name = "CheckUpdateButton";
+
+        void ApplySnapshot(AutoUpdateSnapshot snapshot)
+        {
+            var busy = snapshot.Phase is AutoUpdatePhase.Checking or AutoUpdatePhase.Downloading or AutoUpdatePhase.Applying;
+            checkButton.IsEnabled = !busy;
+            if (snapshot.Phase == AutoUpdatePhase.Downloading)
+            {
+                progressBar.IsVisible = true;
+                if (snapshot.Progress is { TotalBytes: > 0 } p)
+                {
+                    progressBar.IsIndeterminate = false;
+                    progressBar.Value = Math.Clamp((double)p.ReceivedBytes / p.TotalBytes.Value, 0, 1);
+                }
+                else
+                {
+                    progressBar.IsIndeterminate = true;
+                }
+            }
+            else
+            {
+                progressBar.IsVisible = false;
+                progressBar.IsIndeterminate = false;
+            }
+
+            // 手动检查收尾时可能由伴随包组合状态覆盖，避免 Idle/UpToDate/Failed 冲掉组合提示。
+            if (!_manualRunning || busy)
+            {
+                var text = FormatSnapshotStatus(snapshot);
+                if (!string.IsNullOrEmpty(text) || snapshot.Phase == AutoUpdatePhase.Idle)
+                    status.Text = text;
+            }
+        }
+
+        void OnCoordinatorStateChanged(AutoUpdateSnapshot snapshot) =>
+            Dispatcher.UIThread.Post(() => ApplySnapshot(snapshot));
+
+        var autoCheckToggle = SettingsWindow.Toggle(
+            L.T("每天自动检查一次新版本"),
+            c.S.AutoUpdateCheck,
+            v => { c.S.AutoUpdateCheck = v; c.Save("update"); });
+        autoCheckToggle.Name = "AutoUpdateCheckToggle";
+
+        var autoDownloadToggle = SettingsWindow.Toggle(
+            L.T("自动下载更新（未播放且未同步时自动重启更新）"),
+            c.S.AutoDownloadUpdates,
+            v => { c.S.AutoDownloadUpdates = v; c.Save("update"); });
+        autoDownloadToggle.Name = "AutoDownloadUpdatesToggle";
+        AutomationProperties.SetName(autoDownloadToggle, L.T("自动下载更新（未播放且未同步时自动重启更新）"));
 
         var versionCard = SettingsWindow.Card(
             L.F($"极客音乐 桌面端 {UpdateService.CurrentVersionName}"),
             L.T("检查更新只请求版本信息（GitHub / CNB 镜像），不发送任何其他数据。除此之外，默认不联网（在线歌词、封面要自己开启）。"),
-            SettingsWindow.ActionRow(
-                SettingsWindow.PrimaryAction(L.T("检查更新"), () => _ = Check(
-                    shell,
-                    manual: true,
-                    s => status.Text = s,
-                    () => companionNote.Text = FormatCompanionPackageNote(_service!.CompanionApk.Current()))),
-                status),
-            SettingsWindow.Toggle(L.T("每天自动检查一次新版本"), c.S.AutoUpdateCheck, v => { c.S.AutoUpdateCheck = v; c.Save("update"); }));
+            SettingsWindow.ActionRow(checkButton, status),
+            progressBar,
+            autoCheckToggle,
+            autoDownloadToggle);
 
         var downloadCard = SettingsWindow.Card(
             L.T("源代码与下载"),
@@ -227,7 +333,19 @@ public sealed class UpdateFeature : IFeature
                     "\nUde.NetStandard: MPL 1.1")),
             SettingsWindow.ActionRow(SettingsWindow.Action(L.T("查看完整许可证"), () => Open(System.IO.Path.Combine(JeekMusic.Infrastructure.AppPaths.AppDir, "licenses")))));
 
-        return SettingsWindow.Page(versionCard, downloadCard, dataCard, licenseCard);
+        var page = SettingsWindow.Page(versionCard, downloadCard, dataCard, licenseCard);
+        if (coordinator is not null)
+        {
+            ApplySnapshot(coordinator.Snapshot);
+            page.AttachedToVisualTree += (_, _) =>
+            {
+                coordinator.StateChanged += OnCoordinatorStateChanged;
+                ApplySnapshot(coordinator.Snapshot);
+            };
+            page.DetachedFromVisualTree += (_, _) => coordinator.StateChanged -= OnCoordinatorStateChanged;
+        }
+
+        return page;
     }
 
     static void Open(string target) =>

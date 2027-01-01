@@ -27,6 +27,7 @@ public sealed partial class WindowsReplicaService
         if(S(mapping["pin"]).Length>0 && S(connection["pin"])!=S(mapping["pin"]))throw new LanFileDeferred("mapping_credential_changed");
         var folder=app.Db.Folders().SingleOrDefault(f=>f.Id==N(mapping["folderId"]) && f.Identity==S(mapping["folderIdentity"]));
         if(folder is not { Available:true } || !folder.Root.Equals(S(mapping["localRoot"]),StringComparison.OrdinalIgnoreCase))throw new LanFileDeferred("local_directory_unavailable");
+        if(!app.GroupSync.IsFolderBoundToMesh(folder.Identity))throw new LanFileDeferred("folder_sync_disabled");
         LanFiles.Resolve(folder.Root,"",true);
         var stMarkerInit=mapping["stfolderInitialized"]?.GetValue<bool>()==true;
         if(!StFolderMarker.Exists(folder.Root))

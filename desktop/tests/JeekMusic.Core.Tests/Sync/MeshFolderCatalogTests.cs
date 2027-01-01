@@ -144,4 +144,66 @@ public sealed class MeshFolderCatalogTests
         Assert.Single(aggregatedAfter);
         Assert.DoesNotContain(aggregatedAfter, f => f.Name == "Jazz");
     }
+
+    sealed class MemoryGroupRows : IGroupRows
+    {
+        readonly Dictionary<(string Kind, string Key), GroupRow> rows = new();
+        public string? Read(string kind, string key) => rows.TryGetValue((kind, key), out var r) ? r.Value : null;
+        public void Put(string kind, string key, string value, long cursor = 0) => rows[(kind, key)] = new(key, value, cursor);
+        public void Delete(string kind, string key) => rows.Remove((kind, key));
+        public void DeleteThrough(string kind, long cursor) { foreach (var k in rows.Where(p => p.Key.Kind == kind && p.Value.Cursor <= cursor).Select(p => p.Key).ToArray()) rows.Remove(k); }
+        public void DeletePrefixThrough(string prefix, long cursor) { foreach (var k in rows.Where(p => p.Key.Kind.StartsWith(prefix, StringComparison.Ordinal) && p.Value.Cursor <= cursor).Select(p => p.Key).ToArray()) rows.Remove(k); }
+        public IReadOnlyList<GroupRow> Page(string kind, long after, long through, int limit = 200) => rows.Where(p => p.Key.Kind == kind && p.Value.Cursor > after && p.Value.Cursor <= through).Select(p => p.Value).OrderBy(r => r.Cursor).ThenBy(r => r.Key, StringComparer.Ordinal).Take(limit).ToArray();
+        public IReadOnlyList<GroupRow> Scan(string kind, string afterKey = "", int limit = 200) => rows.Where(p => p.Key.Kind == kind && string.CompareOrdinal(p.Key.Key, afterKey) > 0).Select(p => p.Value).OrderBy(r => r.Key, StringComparer.Ordinal).Take(limit).ToArray();
+        public long Count(string kind) => rows.Count(p => p.Key.Kind == kind);
+    }
+
+    [Fact]
+    public void ForgetCollectionProjectionPreventsTombstonesWhenDisablingFolderSync()
+    {
+        var cidRock = MeshFolderCatalog.CollectionIdForName("Rock");
+        var cidJazz = MeshFolderCatalog.CollectionIdForName("Jazz");
+        var refRock = $"collection:{cidRock}/song.flac";
+        var refJazz = $"collection:{cidJazz}/tune.flac";
+        var tagRock = GroupUserData.TupleKey("tag", refRock, "MOOD");
+        var offsetRock = $"offset:{refRock}";
+        var coverRock = $"{GroupUserData.FolderCoverPrefix}collection:{cidRock}/";
+        var tagJazz = GroupUserData.TupleKey("tag", refJazz, "MOOD");
+
+        Assert.True(GroupUserData.KeyReferencesCollection(tagRock, cidRock));
+        Assert.True(GroupUserData.KeyReferencesCollection(offsetRock, cidRock));
+        Assert.True(GroupUserData.KeyReferencesCollection(coverRock, cidRock));
+        Assert.False(GroupUserData.KeyReferencesCollection(tagJazz, cidRock));
+        Assert.False(GroupUserData.KeyReferencesCollection("playlist:p1", cidRock));
+
+        var journal = new MeshJournal(new MemoryGroupRows(), () => 10_000L);
+        journal.EnsureInitialized("pc-a", "inc-a");
+        journal.Capture(new Dictionary<string, GroupSeed>
+        {
+            [tagRock] = new("\"SPORT\"", 100L),
+            [offsetRock] = new("250", 100L),
+            [tagJazz] = new("\"CALM\"", 100L),
+        });
+        var headBefore = journal.Info()["head"]!.GetValue<long>();
+        Assert.Equal(3L, headBefore);
+
+        // Disable local sync for Rock: forget projection, then capture without Rock's keys.
+        var forgotten = journal.ForgetCollectionProjection(cidRock);
+        Assert.Equal(2, forgotten);
+        journal.Capture(new Dictionary<string, GroupSeed>
+        {
+            [tagJazz] = new("\"CALM\"", 100L),
+        });
+
+        // Zero tombstones should be emitted for Rock!
+        Assert.Equal(headBefore, journal.Info()["head"]!.GetValue<long>());
+
+        // Genuine deletion in still-synced Jazz still emits a tombstone as expected.
+        journal.Capture(new Dictionary<string, GroupSeed>());
+        Assert.Equal(headBefore + 1, journal.Info()["head"]!.GetValue<long>());
+        var page = journal.PullPage(headBefore)["rows"]!.AsArray();
+        var tomb = Assert.Single(page)!.AsObject()["mutation"]!.AsObject();
+        Assert.Equal(tagJazz, tomb["key"]!.GetValue<string>());
+        Assert.Null(tomb["payload"]);
+    }
 }

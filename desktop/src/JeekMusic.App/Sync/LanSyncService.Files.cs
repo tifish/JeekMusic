@@ -12,13 +12,14 @@ public sealed partial class LanSyncService
     volatile JsonObject _fileDiagnostics=new() { ["fileProtocol"]=3,["comparison"]="size+mtime-exact",["state"]="idle",["fileWorkLimit"]=1,["taskSeconds"]=900,["fileBytesLimit"]=8L*1024*1024*1024,["stagingBytesLimit"]=16L*1024*1024*1024,["backupBytesLimit"]=32L*1024*1024*1024,["deviceDailyUploadBytesLimit"]=64L*1024*1024*1024,["globalDailyUploadBytesLimit"]=256L*1024*1024*1024 };
     int _refreshingFiles;
     public long ConflictCount { get; private set; }
+    string FileSyncDir => Path.Combine(Path.GetDirectoryName(_configPath) ?? AppPaths.DataDir, "lan-file-sync");
     public async Task<JsonObject> FileConflicts(string action="list",string? id=null,string? choice=null,int offset=0) {
         await _fileWork.WaitAsync().ConfigureAwait(false);
         var previousCount=ConflictCount;
         try {
             return await Task.Run(()=> {
                 if(_disposed)throw new ObjectDisposedException(nameof(LanSyncService));
-                _fileStore??=new LanFileSyncStore(Path.Combine(AppPaths.DataDir,"lan-file-sync"));
+                _fileStore??=new LanFileSyncStore(FileSyncDir);
                 if(action=="list") {
                     var page=_fileStore.ConflictPage(offset);
                     lock(_gate)foreach(var row in page["rows"]!.AsArray().OfType<JsonObject>())row["deviceName"]=Devices[row["device"]!.GetValue<string>()]?["name"]?.GetValue<string>()??"";
@@ -57,7 +58,7 @@ public sealed partial class LanSyncService
                 for(var batch=0;batch<8;batch++) {
                     if(!await _fileWork.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false))return;
                     IReadOnlyList<(string Id,string Root,string Path)> rows;
-                    try { if(_disposed)return;_fileStore??=new LanFileSyncStore(Path.Combine(AppPaths.DataDir,"lan-file-sync"));rows=_fileStore.PendingRefresh(); }finally { _fileWork.Release(); }
+                    try { if(_disposed)return;_fileStore??=new LanFileSyncStore(FileSyncDir);rows=_fileStore.PendingRefresh(); }finally { _fileWork.Release(); }
                     if(rows.Count==0)break;
                     var completed=new List<string>();
                     foreach(var group in rows.GroupBy(r=>r.Root)) {
@@ -90,7 +91,7 @@ public sealed partial class LanSyncService
     public async Task<JsonObject> FileBackups(string action,string? receipt=null,int offset=0) {
         if(!_fileWork.Wait(0))throw new InvalidOperationException("File work busy; retry later");
         try {
-            _fileStore??=new LanFileSyncStore(Path.Combine(AppPaths.DataDir,"lan-file-sync"));
+            _fileStore??=new LanFileSyncStore(FileSyncDir);
             if(action=="list")return _fileStore.Backups(offset);
             if(action is not ("restore" or "purge") || receipt is null || receipt.Length!=64 || receipt.Any(c=>!char.IsAsciiHexDigitLower(c)))throw new ArgumentException("Invalid backup action/receipt");
             // Stopped service prevents remote mutation/revocation racing local administrator recovery.
@@ -120,7 +121,7 @@ public sealed partial class LanSyncService
             {
                 try
                 {
-                    _fileStore??=new LanFileSyncStore(Path.Combine(AppPaths.DataDir,"lan-file-sync"));
+                    _fileStore??=new LanFileSyncStore(FileSyncDir);
                     var store=_fileStore;
                     string scope=a["scope"]?.GetValue<string>()??"";
                     string rootId=op=="file_open"?RequireString(a,"rootId"):store.Root(scope,owner);

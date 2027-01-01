@@ -60,7 +60,7 @@ public sealed class AppServices : IDisposable, IAsyncDisposable
     public AppServices() : this(null, null, null) { }
 
     // 窗口集成测试注入临时数据库和模拟音频设备，避免修改真实曲库或系统音量。
-    internal AppServices(SettingsStore? settings, LibraryDb? db, Func<ITrackSource, PlayerService>? createPlayer, Func<AppServices, Sync.LanSyncService>? createLan = null)
+    internal AppServices(SettingsStore? settings, LibraryDb? db, Func<ITrackSource, PlayerService>? createPlayer, Func<AppServices, Sync.LanSyncService>? createLan = null, string? peerStorePath = null)
     {
         Current = this;
         using (LifecycleTimings.Measure("startupWork.tagReader")) TagReader.Configure();
@@ -91,7 +91,7 @@ public sealed class AppServices : IDisposable, IAsyncDisposable
         SleepTimer = new SleepTimer(Player);
         Lyrics = new LyricsService(Library);
         using (LifecycleTimings.Measure("startupWork.preferences")) Preferences = new Preferences.PreferenceService(this,db is null ? null : ":memory:");
-        GroupSync = new Sync.GroupSyncService(this);
+        GroupSync = new Sync.GroupSyncService(this, peerStorePath);
         using (LifecycleTimings.Measure("startupWork.lan")) LanSync = createLan?.Invoke(this) ?? new Sync.LanSyncService(this);
         WindowsReplicas=new(this,db is null?null:Path.Combine(Path.GetDirectoryName(Db.StoragePath)??Path.GetTempPath(),"windows-replicas"));
         using (LifecycleTimings.Measure("startupWork.mcp")) Mcp = new Automation.McpServer(new Automation.McpTools(this));

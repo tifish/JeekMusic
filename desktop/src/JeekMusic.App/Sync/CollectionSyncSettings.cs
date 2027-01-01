@@ -57,6 +57,8 @@ internal static class CollectionSyncSettings
         string CollectionId,
         string Name,
         bool LocalBound,
+        bool LocalDisabled,
+        long LocalFolderId,
         string LocalRoot,
         string Phase,
         string LastError,
@@ -187,6 +189,7 @@ internal static class CollectionSyncSettings
         "offline" => "本机目录离线",
         "conflict" => "存在冲突",
         "local_name_conflict" => "同名路径冲突",
+        "local_disabled" => "本机不同步",
         "unassigned" => "未指定本机路径",
         _ => "等待同步"
     });
@@ -199,6 +202,7 @@ internal static class CollectionSyncSettings
         "local_directory_identity_changed" => L.T("目录已被替换，已停止写入。请恢复原目录或重新绑定。"),
         "local_directory_unavailable" => L.T("本机目录不可用，稍后重试。"),
         "peer_sync_disabled" => L.T("该设备的同步开关已关闭"),
+        "folder_sync_disabled" => L.T("该文件夹的同步开关已关闭"),
         "cancelled" => L.T("同步已中断，检查点已保留"),
         "sync_timeout" => L.T("同步等待超时，检查点已保留，稍后自动重试。"),
         _ => L.T("文件或连接暂不可用，检查点已保留，稍后重试。")
@@ -369,6 +373,8 @@ internal static class CollectionSyncSettings
             var collectionId = S(folder["collectionId"]);
             var name = S(folder["name"]);
             var localBound = folder["localBound"]?.GetValue<bool>() == true;
+            var localDisabled = folder["localDisabled"]?.GetValue<bool>() == true;
+            var localFolderId = folder["localFolderId"]?.GetValue<long>() ?? 0L;
             var localRoot = S(folder["localRoot"]);
             var phase = S(folder["phase"]);
             var lastError = S(folder["lastError"]);
@@ -436,6 +442,8 @@ internal static class CollectionSyncSettings
                 collectionId,
                 name,
                 localBound ? "1" : "0",
+                localDisabled ? "1" : "0",
+                localFolderId.ToString(CultureInfo.InvariantCulture),
                 localRoot,
                 devices.ToJsonString(),
                 string.Join(",", mappings.OfType<JsonObject>().Select(m => S(m["mappingId"]) + ":" + S(m["peerName"]))),
@@ -443,7 +451,7 @@ internal static class CollectionSyncSettings
                 shadowedDuplicates.ToJsonString());
 
             result.Add(new FolderSnapshot(
-                collectionId, name, localBound, localRoot, phase, lastError,
+                collectionId, name, localBound, localDisabled, localFolderId, localRoot, phase, lastError,
                 totalConflicts, totalPending, devices, mappings,
                 localNameConflicts, shadowedDuplicates, structureKey, conflictGroups));
         }
@@ -455,6 +463,7 @@ internal static class CollectionSyncSettings
         var group = context.App.GroupSync;
         var replicas = context.App.WindowsReplicas;
         var container = new StackPanel { Spacing = 10 };
+        var localFoldersHost = new StackPanel { Spacing = 6 };
         var foldersHost = new StackPanel { Spacing = 10 };
         var error = ErrorNote("");
         var feedback = Note("");
@@ -504,8 +513,12 @@ internal static class CollectionSyncSettings
             refreshQueued = false;
             try
             {
-                var snapshots = await Task.Run(() => CaptureSnapshots(group, replicas));
-                if (!detached) ApplySnapshots(snapshots);
+                var (snapshots, localFolders) = await Task.Run(() => (CaptureSnapshots(group, replicas), group.LocalFolders()));
+                if (!detached)
+                {
+                    ApplyLocalFolders(localFolders);
+                    ApplySnapshots(snapshots);
+                }
             }
             catch (Exception e) when (e is IOException or ArgumentException or InvalidOperationException)
             {
@@ -629,7 +642,9 @@ internal static class CollectionSyncSettings
 
             var pathText = folder.LocalBound
                 ? Note($"{L.T("本机路径")}: {folder.LocalRoot}")
-                : Note(L.T("本机路径: 未指定（指定后自动加入曲库并互相同步）"));
+                : folder.LocalDisabled
+                    ? Note(L.F($"本机路径: {folder.LocalRoot}（已关闭同步，不参与 Mesh 同步）"))
+                    : Note(L.T("本机路径: 未指定（指定后自动加入曲库并互相同步）"));
 
             var statsText = Note("");
             statsText.IsVisible = false;
@@ -657,6 +672,7 @@ internal static class CollectionSyncSettings
             }
 
             Button? pickOrChangeBtn;
+            Button? enableLocalBtn = null;
             Button? clearBtn = null;
             Button? syncNowBtn = null;
             Button? showBackupsBtn = null;
@@ -664,12 +680,24 @@ internal static class CollectionSyncSettings
 
             if (!folder.LocalBound)
             {
-                pickOrChangeBtn = PrimaryAction(L.T("指定本地路径…"), async () =>
+                if (folder.LocalDisabled && folder.LocalFolderId > 0)
+                {
+                    var disabledFolderId = folder.LocalFolderId;
+                    enableLocalBtn = PrimaryAction(L.T("开启本机同步"), async () =>
+                        await RunWithFullRebuild(() => Task.Run(() => group.SetFolderSyncEnabled(disabledFolderId, true))));
+                    AutomationProperties.SetAutomationId(enableLocalBtn, "mesh-folder-enable-" + folder.CollectionId);
+                }
+                pickOrChangeBtn = (enableLocalBtn is null ? PrimaryAction(L.T("指定本地路径…"), async () =>
                 {
                     var path = await PickFolderPathAsync(context.Window, L.F($"为「{folder.Name}」选择本地路径"));
                     if (string.IsNullOrWhiteSpace(path)) return;
                     await RunWithFullRebuild(() => group.BindMeshFolderAsync(folder.Name, path));
-                });
+                }) : Action(L.T("更改路径…"), async () =>
+                {
+                    var path = await PickFolderPathAsync(context.Window, L.F($"为「{folder.Name}」选择本地路径"));
+                    if (string.IsNullOrWhiteSpace(path)) return;
+                    await RunWithFullRebuild(() => group.BindMeshFolderAsync(folder.Name, path));
+                }));
                 AutomationProperties.SetAutomationId(pickOrChangeBtn, "mesh-folder-bind-" + folder.CollectionId);
             }
             else
@@ -747,7 +775,7 @@ internal static class CollectionSyncSettings
                 statsText,
                 issueNote,
                 duplicateConflictPanel,
-                ActionRow(pickOrChangeBtn, clearBtn, syncNowBtn, showBackupsBtn),
+                ActionRow(enableLocalBtn, pickOrChangeBtn, clearBtn, syncNowBtn, showBackupsBtn),
                 backups,
                 conflictsHost);
 
@@ -902,12 +930,104 @@ internal static class CollectionSyncSettings
         createGrid.Children.Add(Col(pickNewPathBtn, 1));
         createGrid.Children.Add(Col(createFolderBtn, 2));
 
+        void ApplyLocalFolders(JsonArray localFolders)
+        {
+            localFoldersHost.Children.Clear();
+            var rows = localFolders.OfType<JsonObject>().ToArray();
+            if (rows.Length == 0)
+            {
+                localFoldersHost.Children.Add(Note(L.T("还没有添加音乐文件夹。")));
+                return;
+            }
+            foreach (var row in rows)
+            {
+                var fid = row["folderId"]?.GetValue<long>() ?? 0L;
+                var localRoot = S(row["localRoot"]).TrimEnd('\\');
+                var meshName = S(row["meshName"]);
+                var syncEnabled = row["syncEnabled"]?.GetValue<bool>() == true;
+                var boundToMesh = row["boundToMesh"]?.GetValue<bool>() == true;
+                var hasConflict = row["hasNameConflict"]?.GetValue<bool>() == true;
+                var statusLabel = !syncEnabled
+                    ? L.T("仅本机 · 不同步")
+                    : hasConflict
+                        ? L.T("同名路径冲突")
+                        : boundToMesh
+                            ? meshName
+                            : L.T("等待同步");
+
+                var toggle = new CheckBox
+                {
+                    Content = L.T("参与同步"),
+                    IsChecked = syncEnabled,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                AutomationProperties.SetAutomationId(toggle, $"mesh-local-folder-sync-{fid}");
+                var updating = false;
+                toggle.IsCheckedChanged += async (_, _) =>
+                {
+                    if (updating) return;
+                    var target = toggle.IsChecked == true;
+                    toggle.IsEnabled = false;
+                    try
+                    {
+                        await Task.Run(() => group.SetFolderSyncEnabled(fid, target));
+                        SetFeedback(error, "");
+                        await RefreshFoldersAsync();
+                    }
+                    catch (Exception ex) when (ex is IOException or ArgumentException or InvalidOperationException)
+                    {
+                        updating = true;
+                        toggle.IsChecked = !target;
+                        updating = false;
+                        var detail = ex is LanFileDeferred { Reason: "confirm_transactions_before_unbind" }
+                            ? L.T("存在未完成的同步事务，请等待或处理后再关闭该文件夹同步。")
+                            : ex is LanFileDeferred deferred ? deferred.Reason
+                            : ex.Message;
+                        SetFeedback(error, L.T("操作未完成") + ": " + detail);
+                    }
+                    finally
+                    {
+                        toggle.IsEnabled = true;
+                    }
+                };
+
+                var infoStack = new StackPanel
+                {
+                    Spacing = 2,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Children =
+                    {
+                        new TextBlock { Text = localRoot, TextTrimming = TextTrimming.CharacterEllipsis, FontWeight = FontWeight.Medium },
+                        new TextBlock { Text = statusLabel, FontSize = 11.5, Opacity = 0.68 },
+                    },
+                };
+                var itemGrid = new Grid
+                {
+                    ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+                    ColumnSpacing = 12,
+                    Children = { infoStack, Col(toggle, 1) },
+                };
+                localFoldersHost.Children.Add(new Border
+                {
+                    Classes = { "settings-subcard" },
+                    Padding = new Thickness(10, 7),
+                    Child = itemGrid,
+                });
+            }
+        }
+
+        container.Children.Add(SubCard(
+            new TextBlock { Text = L.T("本机文件夹同步"), FontWeight = FontWeight.SemiBold },
+            Note(L.T("按文件夹独立选择是否参与 Mesh 同步。仅存在于本机且关闭同步的文件夹不会出现在 Mesh 网络中；与其他设备同名的文件夹关闭同步后不会上传或下载，也不删除本地或对端文件。")),
+            localFoldersHost));
+
         container.Children.Add(SubCard(
             new TextBlock { Text = L.T("新建同步目录"), FontWeight = FontWeight.SemiBold },
             Note(L.T("指定逻辑目录名与本机路径；其他设备在列表中为同名目录指定路径后即自动互相同步。Windows 曲库文件夹也会自动按末级目录名加入下方列表。")),
             createGrid,
             pickedNewPathNote));
 
+        ApplyLocalFolders(group.LocalFolders());
         ApplySnapshots(CaptureSnapshots(group, replicas));
         container.Children.Add(foldersHost);
         container.Children.Add(feedback);
@@ -915,11 +1035,13 @@ internal static class CollectionSyncSettings
 
         void OnUpdated() => Dispatcher.UIThread.Post(ScheduleRefresh);
         replicas.Changed += OnUpdated;
+        group.Changed += OnUpdated;
         lifetimeHost.DetachedFromVisualTree += (_, _) =>
         {
             detached = true;
             debounceTimer.Stop();
             replicas.Changed -= OnUpdated;
+            group.Changed -= OnUpdated;
         };
 
         return container;

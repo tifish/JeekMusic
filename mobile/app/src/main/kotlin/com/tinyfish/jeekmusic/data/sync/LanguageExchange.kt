@@ -8,13 +8,13 @@ import kotlin.math.abs
 
 /** Optional LAN metadata extension. No executable model, PCM, transcript or file hashing. */
 class LanguageExchange(private val db: JeekDatabase) {
-    suspend fun export(reference: (String) -> String): JSONObject {
+    suspend fun export(reference: (String) -> String?): JSONObject {
         val tracks = db.trackDao().all().associateBy { it.trackKey }
         val items = JSONObject()
         for (row in db.languageDao().all()) {
             val track = tracks[row.trackKey] ?: continue
             if (row.signature != track.languageSignature()) continue
-            val ref = reference(row.trackKey)
+            val ref = reference(row.trackKey) ?: continue
             val values = items.optJSONArray(ref) ?: JSONArray().also { items.put(ref, it) }
             values.put(JSONObject().put("source", row.source).put("state", row.state).put("languages", JSONArray(row.result().languages))
                 .put("confidence", row.confidence ?: JSONObject.NULL).put("updated_at", row.updatedAt)

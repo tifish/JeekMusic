@@ -330,22 +330,29 @@ public sealed partial class LanSyncService : IDisposable
     }
     public string? Reference(long folderId, string relative)
     {
+        var identity = _app.Library.Snapshot.Folder(folderId)?.Identity;
+        if (identity is not { Length: > 0 } || !_app.GroupSync.IsFolderBoundToMesh(identity)) return null;
         lock (_gate)
         {
-            var identity = _app.Library.Snapshot.Folder(folderId)?.Identity;
-            var root = Roots.FirstOrDefault(p => identity is { Length: > 0 } && p.Value?["folderIdentity"]?.GetValue<string>() == identity && p.Value?["revoked"]?.GetValue<bool>() != true);
+            var root = Roots.FirstOrDefault(p => p.Value?["folderIdentity"]?.GetValue<string>() == identity && p.Value?["revoked"]?.GetValue<bool>() != true);
             return root.Key is null ? null : "root:" + root.Key + "/" + relative.Replace('\\', '/');
         }
     }
     internal string EnsureRootIdentity(long folderId)
     {
         var folder=_app.Db.Folders().Single(f=>f.Id==folderId);
+        var shared = Port != 0 && _app.GroupSync.IsFolderBoundToMesh(folder.Identity);
         lock(_gate)
         {
             var existing=Roots.FirstOrDefault(p=>p.Value?["folderIdentity"]?.ToString()==folder.Identity && p.Value?["revoked"]?.GetValue<bool>()!=true);
-            if(existing.Key is not null)return existing.Key;
+            if(existing.Key is not null)
+            {
+                if(existing.Value is JsonObject row && row["enabled"]?.GetValue<bool>() != shared)
+                { row["enabled"] = shared; RootRevision++; Save(); }
+                return existing.Key;
+            }
             var id=Guid.NewGuid().ToString("N");
-            Roots[id]=new JsonObject { ["folderId"]=folder.Id,["folderIdentity"]=folder.Identity,["name"]=folder.DisplayName,["enabled"]=Port!=0 };
+            Roots[id]=new JsonObject { ["folderId"]=folder.Id,["folderIdentity"]=folder.Identity,["name"]=folder.DisplayName,["enabled"]=shared };
             RootRevision++;Save();return id;
         }
     }
@@ -569,20 +576,23 @@ public sealed partial class LanSyncService : IDisposable
             folder = _app.Db.Folders().FirstOrDefault(f => f.Id == root["folderId"]!.GetValue<long>())??throw new IOException("Root unavailable");
             if (!folder.Available || folder.Identity != root["folderIdentity"]?.GetValue<string>())throw new IOException("Root unavailable; no deletions inferred");
         }
+        if (!_app.GroupSync.IsFolderBoundToMesh(folder.Identity)) throw new IOException("Root is not shared");
         // Filesystem/driver waits never retain the service gate used by UI authorization.
         if(!Directory.Exists(folder.Root))throw new IOException("Root offline; no deletions inferred");
         return LanFiles.Resolve(folder.Root,"",true);
     }
-    void ReconcileRoots() => ReconcileRoots(Port != 0);
+    internal void ReconcileRoots() => ReconcileRoots(Port != 0);
+    internal void InvalidateReferenceCache() { lock (_gate) RootRevision++; }
     void ReconcileRoots(bool shareAll)
     {
         // Use persisted records, not an initially empty/loading UI snapshot. Removal is permanent
         // revocation, while an unavailable disk leaves its record/identity intact.
         var folders = _app.Db.Folders();
+        var boundIdentities = _app.GroupSync.ComputeLocalMeshFolders(includeRootIds: false).Bound.Select(f => f.FolderIdentity).ToHashSet(StringComparer.Ordinal);
         lock (_gate)
         {
             var previouslyShared = Roots.Where(p => p.Value?["enabled"]?.GetValue<bool>() == true && p.Value?["revoked"]?.GetValue<bool>() != true).Select(p => p.Key).ToArray();
-            if (ReconcileRegisteredRoots(Roots, folders, shareAll))
+            if (ReconcileRegisteredRoots(Roots, folders, shareAll, f => boundIdentities.Contains(f.Identity)))
             {
                 if (previouslyShared.Any(id => Roots[id]?["enabled"]?.GetValue<bool>() != true || Roots[id]?["revoked"]?.GetValue<bool>() == true))
                 { InvalidateAll(); _plans.Clear();_manifestCache.Clear(); _rootAuthorizationRevision++; }
@@ -592,7 +602,7 @@ public sealed partial class LanSyncService : IDisposable
     }
     // Identity, never a reusable row ID, owns the network namespace. Legacy ID-only and
     // revoked grants remain tombstones; migration must allocate a fresh namespace for them.
-    internal static bool ReconcileRegisteredRoots(JsonObject roots, IReadOnlyList<LibraryFolder> folders, bool shareAll)
+    internal static bool ReconcileRegisteredRoots(JsonObject roots, IReadOnlyList<LibraryFolder> folders, bool shareAll, Func<LibraryFolder, bool>? isFolderShared = null)
     {
         var identities = folders.Select(f => f.Identity).Where(i => !string.IsNullOrEmpty(i)).ToHashSet();
         bool changed = false;
@@ -605,13 +615,14 @@ public sealed partial class LanSyncService : IDisposable
         if (!shareAll) return changed;
         foreach (var folder in folders.Where(f => !string.IsNullOrEmpty(f.Identity)))
         {
+            var shared = isFolderShared is null || isFolderShared(folder);
             var existing = roots.FirstOrDefault(p => p.Value?["folderIdentity"]?.GetValue<string>() == folder.Identity && p.Value?["revoked"]?.GetValue<bool>() != true);
             if (existing.Value is JsonObject root)
             {
-                if (root["enabled"]?.GetValue<bool>() != true || root["folderId"]?.GetValue<long>() != folder.Id || root["name"]?.GetValue<string>() != folder.DisplayName)
-                { root["enabled"] = true; root["folderId"] = folder.Id; root["name"] = folder.DisplayName; changed = true; }
+                if (root["enabled"]?.GetValue<bool>() != shared || root["folderId"]?.GetValue<long>() != folder.Id || root["name"]?.GetValue<string>() != folder.DisplayName)
+                { root["enabled"] = shared; root["folderId"] = folder.Id; root["name"] = folder.DisplayName; changed = true; }
             }
-            else
+            else if (shared)
             {
                 roots[Guid.NewGuid().ToString("N")] = new JsonObject { ["folderId"] = folder.Id, ["folderIdentity"] = folder.Identity, ["name"] = folder.DisplayName, ["enabled"] = true };
                 changed = true;

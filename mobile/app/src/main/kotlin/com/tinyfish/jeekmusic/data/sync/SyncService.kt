@@ -177,7 +177,11 @@ class SyncService @Inject constructor(
         return found ?: refs.optString(key, key)
     }
 
-    private suspend fun capture(folders: List<LibraryFolderEntity>, canonical: (String) -> String): SyncState {
+    private suspend fun capture(
+        folders: List<LibraryFolderEntity>,
+        excludeTrackKeys: Set<String> = emptySet(),
+        canonical: (String) -> String,
+    ): SyncState {
         val now = System.currentTimeMillis()
         val roots = folders.map { BackupRefs.Root(it.volumeName, it.relativePath) }
         val currentLists = db.playlistDao().all().associate { p ->
@@ -185,7 +189,10 @@ class SyncService @Inject constructor(
             val uid = ids.optString(key).ifEmpty {
                 (if (!metadata.optBoolean("initialized")) SyncFormat.legacyUid(p.name) else UUID.randomUUID().toString()).also { ids.put(key, it) }
             }
-            uid to SyncPlaylist(uid, p.name, p.updatedAt, db.playlistDao().items(p.id).map { canonical(reference(it.trackKey, roots)) })
+            val items = db.playlistDao().items(p.id)
+                .filter { it.trackKey.startsWith("foreign:") || it.trackKey !in excludeTrackKeys }
+                .map { canonical(reference(it.trackKey, roots)) }
+            uid to SyncPlaylist(uid, p.name, p.updatedAt, items)
         }
         val deleted = previous.deletedPlaylists.toMutableMap()
         for (uid in previous.playlists.keys - currentLists.keys) deleted[uid] = now
@@ -194,13 +201,16 @@ class SyncService @Inject constructor(
         val nav = SyncFormat.normalizeNavigation(db.tabDao().all().map { NavRef(it.type, it.ref.takeIf(String::isNotEmpty)) })
         val overrides = previous.tagOverrides.mapValues { it.value.toMutableMap() }.toMutableMap()
         val groupNull = meshReplica.active
-        val actual = db.tagDao().overrides().sortedBy { !it.trackKey.startsWith("foreign:") }.associate { (canonical(reference(it.trackKey, roots)) to it.dimension) to when {
-            it.value != null -> it.value
-            groupNull -> null
-            it.dimension == "MOOD" -> "NON_SPORT"
-            it.dimension == "GENRE" -> "NON_CLASSICAL"
-            else -> null
-        } }
+        val actual = db.tagDao().overrides()
+            .filter { it.trackKey.startsWith("foreign:") || it.trackKey !in excludeTrackKeys }
+            .sortedBy { !it.trackKey.startsWith("foreign:") }
+            .associate { (canonical(reference(it.trackKey, roots)) to it.dimension) to when {
+                it.value != null -> it.value
+                groupNull -> null
+                it.dimension == "MOOD" -> "NON_SPORT"
+                it.dimension == "GENRE" -> "NON_CLASSICAL"
+                else -> null
+            } }
         val keys = actual.keys + overrides.flatMap { (ref, dims) -> dims.keys.map { ref to it } }
         for ((ref, dim) in keys) {
             val value = actual[ref to dim]
@@ -208,7 +218,10 @@ class SyncService @Inject constructor(
             overrides.getOrPut(ref) { mutableMapOf() }[dim] = if (old != null && old.value == value) old else Stamped(value, maxOf(now, (old?.updatedAt ?: 0) + 1))
         }
         val offsets = previous.lyricsOffsets.toMutableMap()
-        val actualOffsets = db.lyricsDao().allOffsets().sortedBy { !it.trackKey.startsWith("foreign:") }.associate { canonical(reference(it.trackKey, roots)) to it.offsetMs }
+        val actualOffsets = db.lyricsDao().allOffsets()
+            .filter { it.trackKey.startsWith("foreign:") || it.trackKey !in excludeTrackKeys }
+            .sortedBy { !it.trackKey.startsWith("foreign:") }
+            .associate { canonical(reference(it.trackKey, roots)) to it.offsetMs }
         for (ref in actualOffsets.keys + offsets.keys) {
             val value = actualOffsets[ref] ?: 0L
             val old = previous.lyricsOffsets[ref]
@@ -266,7 +279,7 @@ class SyncService @Inject constructor(
                 // Capture and apply share Room's transaction so UI edits cannot be lost while reading remote files.
                 val result = db.withTransaction {
                     previous = SyncMerge.normalizeReferences(previous, ::canonical)
-                    val local = capture(folders, ::canonical)
+                    val local = capture(folders, canonical = ::canonical)
                     val merged = SyncMerge.merge(local, remotes, device.id, System.currentTimeMillis())
                     apply(merged, ::match)
                     if (merged.state.rules?.value != local.rules?.value) metadata.put("pending_rules", true)
@@ -292,7 +305,11 @@ class SyncService @Inject constructor(
         }
     }
 
-    private suspend fun apply(result: MergeResult, match: (String) -> String?): Boolean {
+    private suspend fun apply(
+        result: MergeResult,
+        match: (String) -> String?,
+        preserveLocalPlaylistTracks: Set<String> = emptySet(),
+    ): Boolean {
         var modified = false
         val now = System.currentTimeMillis()
         for (old in result.replaced) history.put(JSONObject().put("at", now).put("from", old.deviceName)
@@ -305,8 +322,16 @@ class SyncService @Inject constructor(
                 ids.put(it.toString(), uid)
                 modified = true
             }
-            val keys = p.items.map { match(it) ?: "foreign:$it" }
-            if (mine == null || mine.updatedAt != p.updatedAt || db.playlistDao().items(id).map { it.trackKey } != keys) {
+            val currentKeys = db.playlistDao().items(id).map { it.trackKey }
+            val keys = p.items.map { match(it) ?: "foreign:$it" }.toMutableList()
+            if (preserveLocalPlaylistTracks.isNotEmpty()) {
+                for (localKey in currentKeys) {
+                    if (!localKey.startsWith("foreign:") && localKey in preserveLocalPlaylistTracks && localKey !in keys) {
+                        keys += localKey
+                    }
+                }
+            }
+            if (mine == null || mine.updatedAt != p.updatedAt || currentKeys != keys) {
                 db.playlistDao().rename(id, p.name, p.updatedAt)
                 db.playlistDao().clearItems(id)
                 db.playlistDao().insertItems(keys.mapIndexed { i, key -> PlaylistItemEntity(playlistId = id, position = i, trackKey = key) })
@@ -517,6 +542,15 @@ class SyncService @Inject constructor(
         }
         return if (BackupRefs.isManagedReference(reference)) reference else "device:${device.id}/$reference"
     }
+    internal suspend fun forgetCollectionProjection(collectionId: String) = withContext(Dispatchers.IO) { mutex.withLock {
+        if (collectionId.isEmpty()) return@withLock
+        ensureLoaded()
+        db.withTransaction {
+            if (meshReplica.active) meshReplica.forgetCollectionProjection(collectionId)
+        }
+        groupLibrarySignatures = null
+    } }
+
     internal suspend fun bindGroupMapping(mapping: JSONObject) = withContext(Dispatchers.IO) { mutex.withLock {
         ensureLoaded()
         meshFrameUnlocked { true }
@@ -571,12 +605,18 @@ class SyncService @Inject constructor(
         fun canonical(value: String): String = canonicalMeshReference(value).let { historicalMap[it] ?: historicalMap[value] ?: it }
         val tracks = db.trackDao().allSyncInfo()
         val byKey = tracks.associateBy { it.trackKey }
+        val unsyncedTrackKeys = tracks
+            .filter { !lan.isTrackInSyncedFolder(it.trackKey) }
+            .map { it.trackKey }
+            .toSet()
         val folderFrame = if (captureLocal) folderArt.frame(byKey.keys) else null
         val librarySignatures = tracks.map { "${it.trackKey}:${it.size}:${it.dateModified}:${it.durationMs}:${it.startMs}" }
-        val references = tracks.associate { track ->
-            val reference = reference(track.trackKey, roots)
-            track.trackKey to if (BackupRefs.isManagedReference(reference)) canonical(reference) else "device:${device.id}/local:${track.trackKey}"
-        }
+        val references = tracks
+            .filter { it.trackKey !in unsyncedTrackKeys }
+            .associate { track ->
+                val reference = reference(track.trackKey, roots)
+                track.trackKey to if (BackupRefs.isManagedReference(reference)) canonical(reference) else "device:${device.id}/local:${track.trackKey}"
+            }
         val index = references.entries.groupBy { it.value }.filterValues { it.size == 1 }.mapValues { it.value.single().key }
         val bindingRows = GroupSqlRows(db)
         if (pendingBinding != null) {
@@ -617,21 +657,22 @@ class SyncService @Inject constructor(
         }
         fun match(value: String) = index[value] ?: index[canonical(value)]
         suspend fun projection(): SyncState {
-            val captured = capture(folders, ::canonical)
+            val captured = capture(folders, excludeTrackKeys = unsyncedTrackKeys, canonical = ::canonical)
             return if (metadata.optBoolean("pending_rules")) captured.copy(rules = previous.rules) else captured
         }
         suspend fun seeds(): Map<String, GroupSeed> {
             val state = SyncFormat.stateToJson(projection())
-            state.put("vocal_languages", LanguageExchange(db).export { references[it] ?: canonical(reference(it, roots)) })
+            state.put("vocal_languages", LanguageExchange(db).export { if (it in unsyncedTrackKeys) null else references[it] ?: canonical(reference(it, roots)) })
             val result = GroupUserData.flatten(state).toMutableMap()
             coverChoices.project(result, references, ::match)
             folderFrame?.let { result.putAll(it.seeds) }
             for (row in db.tagDao().allFeatures().filter { it.complete() && it.analyzerVersion == TagRepository.ANALYZER_VERSION }) {
                 val track = byKey[row.trackKey] ?: continue
+                val ref = references[track.trackKey] ?: continue
                 val expectedSig = "${track.dateModified}:${track.size}"
                 if (row.signature != expectedSig) continue
                 val (suffix, canonicalPayload) = cachedFeatureSeed(row, track)
-                result[GroupUserData.tupleKey("features", references.getValue(track.trackKey), suffix)] = GroupSeed(canonicalPayload, row.analyzedAt)
+                result[GroupUserData.tupleKey("features", ref, suffix)] = GroupSeed(canonicalPayload, row.analyzedAt)
             }
             return result
         }
@@ -644,7 +685,7 @@ class SyncService @Inject constructor(
                 if (captureLocal) {
                     previous = SyncMerge.normalizeReferences(previous, ::canonical)
                     if (groupLibrarySignatures != librarySignatures || pendingBinding != null) {
-                        if (apply(MergeResult(projection(), emptyList(), emptyList()), ::match)) changed = true
+                        if (apply(MergeResult(projection(), emptyList(), emptyList()), ::match, unsyncedTrackKeys)) changed = true
                     }
                     if (historicalMap.isNotEmpty()) meshReplica.rebindReferences({ historicalMap[it] ?: it }, seeds())
                     val s = seeds(); capturedSeeds = s; meshReplica.capture(s)
@@ -690,7 +731,7 @@ class SyncService @Inject constructor(
                         val local = projection()
                         val changes = SyncFormat.stateFromJson(GroupUserData.materialize(nonCacheMutations, stamp))
                         val merged = SyncMerge.merge(local, listOf(SyncFile(SyncDevice("mesh-projection", "同步网络", "mesh", "3"), stamp, changes)), device.id, stamp, retainTombstones = true)
-                        apply(merged, ::match)
+                        apply(merged, ::match, unsyncedTrackKeys)
                         if (changes.rules != null) metadata.put("pending_rules", true)
                         previous = merged.state
                     }

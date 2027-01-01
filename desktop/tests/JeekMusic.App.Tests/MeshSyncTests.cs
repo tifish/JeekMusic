@@ -132,6 +132,8 @@ public sealed class MeshSyncTests
         var collectionActions = collections["inputSchema"]!["properties"]!["action"]!["enum"]!.AsArray().Select(v => v!.GetValue<string>()).ToArray();
         Assert.Contains("bind_folder", collectionActions);
         Assert.Contains("clear_folder", collectionActions);
+        Assert.Contains("set_folder_sync", collectionActions);
+        Assert.Equal("boolean", collections["inputSchema"]!["properties"]!["enabled"]!["type"]!.GetValue<string>());
         Assert.Equal(64, collections["inputSchema"]!["properties"]!["collectionId"]!["maxLength"]!.GetValue<int>());
     }
 

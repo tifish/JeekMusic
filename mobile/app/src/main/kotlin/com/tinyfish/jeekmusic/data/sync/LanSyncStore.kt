@@ -221,6 +221,22 @@ class LanSyncStore @Inject constructor(@ApplicationContext context: Context, pri
         }
     }
 
+    fun setLocalFolderEnabled(collectionId: String, enabled: Boolean, nowMs: Long = System.currentTimeMillis()) = update(false) { state ->
+        val folder = state.optJSONObject("localFolders")?.optJSONObject(collectionId) ?: return@update
+        folder.put("enabled", enabled).put("updatedAt", nowMs)
+        if (!enabled) {
+            val existingMappings = state.optJSONArray("mappings")
+            if (existingMappings != null) {
+                val kept = JSONArray()
+                for (i in 0 until existingMappings.length()) {
+                    val m = existingMappings.getJSONObject(i)
+                    if (m.optString("collectionId") != collectionId) kept.put(m)
+                }
+                state.put("mappings", kept)
+            }
+        }
+    }
+
     fun upsertLocalFolderCatalog(localDeviceId: String, nowMs: Long = System.currentTimeMillis()): Boolean {
         if (!MeshTrust.isValidDeviceId(localDeviceId)) return false
         var changed = false
@@ -233,13 +249,14 @@ class LanSyncStore @Inject constructor(@ApplicationContext context: Context, pri
                 val keys = localObj.keys()
                 while (keys.hasNext()) {
                     val item = localObj.optJSONObject(keys.next()) ?: continue
+                    if (!item.optBoolean("enabled", true)) continue
                     val name = MeshFolderCatalog.tryNormalizeName(item.optString("name")) ?: continue
                     foldersArr.put(
                         JSONObject()
                             .put("name", name)
                             .put("collectionId", MeshFolderCatalog.collectionIdForName(name))
                             .put("rootId", "")
-                            .put("available", item.optBoolean("enabled", true)),
+                            .put("available", true),
                     )
                 }
             }
@@ -579,13 +596,26 @@ class LanSyncStore @Inject constructor(@ApplicationContext context: Context, pri
         val mappings = data.optJSONArray("mappings") ?: return null
         for (i in 0 until mappings.length()) {
             val m = mappings.getJSONObject(i)
-            if(!LanMappingTargets.isCurrent(m)) continue
+            if(!LanMappingTargets.isCurrent(m) || !m.optBoolean("enabled", true)) continue
             val prefix = m.optString("volume") + ":" + m.optString("relative")
             if (m.optString("relative").isNotEmpty() && trackKey.startsWith(prefix))
                 return (if (m.optString("peerId") == data.optString("primaryPeerId")) "" else "peer:${m.optString("peerId")}/") +
                     "root:${m.getString("rootId")}/" + trackKey.removePrefix(prefix)
         }
         return null
+    }
+    @Synchronized fun isTrackInSyncedFolder(trackKey: String): Boolean {
+        if (reference(trackKey) != null) return true
+        val localObj = data.optJSONObject("localFolders") ?: return false
+        val keys = localObj.keys()
+        while (keys.hasNext()) {
+            val item = localObj.optJSONObject(keys.next()) ?: continue
+            if (!item.optBoolean("enabled", true)) continue
+            val rel = item.optString("relative")
+            val vol = item.optString("volume")
+            if (rel.isNotEmpty() && trackKey.startsWith("$vol:$rel")) return true
+        }
+        return false
     }
     fun mappings(): List<JSONObject> = read().optJSONArray("mappings")?.let { a -> List(a.length()) { a.getJSONObject(it) } }.orEmpty()
     /** A rename transaction may temporarily remove the public name. Never infer a deletion. */

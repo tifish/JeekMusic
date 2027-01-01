@@ -112,11 +112,12 @@ public sealed partial class GroupSyncService
         var claimedIdentities = new HashSet<string>(StringComparer.Ordinal);
         var boundByCollection = new Dictionary<string, (string Name, LibraryFolder Folder, bool Explicit, List<LibraryFolder> Shadowed)>(StringComparer.Ordinal);
 
-        // 1. Apply explicit user overrides first.
+        // 1. Apply explicit user overrides first (skipping folders explicitly disabled from sync).
         foreach (var pair in overrides)
         {
             if (pair.Value is not JsonObject obj) continue;
             var folderIdentity = S(obj["folderIdentity"]);
+            if (unbound.Contains(folderIdentity)) continue;
             if (!byIdentity.TryGetValue(folderIdentity, out var folder)) continue;
             if (!MeshFolderCatalog.TryNormalizeName(S(obj["name"]), out var name))
                 name = MeshFolderCatalog.DeriveLocalFolderName(folder.Root, folder.DisplayName);
@@ -183,6 +184,142 @@ public sealed partial class GroupSyncService
         return bound.Any(b => b.FolderIdentity == folderIdentity);
     }
 
+    public bool IsFolderSyncEnabled(string? folderIdentity)
+    {
+        if (string.IsNullOrEmpty(folderIdentity)) return false;
+        lock (app.Db.Gate) return !ReadUnboundIdentitiesLocked().Contains(folderIdentity);
+    }
+
+    public bool IsFolderSyncEnabled(long folderId)
+    {
+        var folder = app.Db.Folders().FirstOrDefault(f => f.Id == folderId);
+        return folder is not null && IsFolderSyncEnabled(folder.Identity);
+    }
+
+    public JsonArray LocalFolders()
+    {
+        var folders = app.Db.Folders();
+        var (bound, conflicts) = ComputeLocalMeshFolders(includeRootIds: true);
+        var boundByIdentity = bound.ToDictionary(b => b.FolderIdentity, StringComparer.Ordinal);
+        var conflictIdentities = conflicts.SelectMany(c => c.Candidates).Select(f => f.Identity).ToHashSet(StringComparer.Ordinal);
+        JsonObject overrides;
+        HashSet<string> unbound;
+        lock (app.Db.Gate)
+        {
+            overrides = ReadOverridesLocked();
+            unbound = ReadUnboundIdentitiesLocked();
+        }
+        var overrideNameByIdentity = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var pair in overrides)
+        {
+            if (pair.Value is not JsonObject obj) continue;
+            var id = S(obj["folderIdentity"]);
+            if (id.Length > 0 && MeshFolderCatalog.TryNormalizeName(S(obj["name"]), out var overrideName))
+                overrideNameByIdentity[id] = overrideName;
+        }
+
+        var result = new JsonArray();
+        foreach (var f in folders.OrderBy(f => f.Id))
+        {
+            var syncEnabled = !string.IsNullOrEmpty(f.Identity) && !unbound.Contains(f.Identity);
+            boundByIdentity.TryGetValue(f.Identity, out var boundInfo);
+            var meshName = boundInfo?.Name
+                ?? overrideNameByIdentity.GetValueOrDefault(f.Identity)
+                ?? MeshFolderCatalog.DeriveLocalFolderName(f.Root, f.DisplayName);
+            var collectionId = boundInfo?.CollectionId ?? MeshFolderCatalog.CollectionIdForName(meshName);
+            result.Add((JsonNode)new JsonObject
+            {
+                ["folderId"] = f.Id,
+                ["name"] = f.DisplayName,
+                ["meshName"] = meshName,
+                ["collectionId"] = collectionId,
+                ["localRoot"] = f.Root,
+                ["available"] = f.Available && Directory.Exists(f.Root),
+                ["syncEnabled"] = syncEnabled,
+                ["boundToMesh"] = boundInfo is not null,
+                ["hasNameConflict"] = conflictIdentities.Contains(f.Identity),
+            });
+        }
+        return result;
+    }
+
+    public JsonObject SetFolderSyncEnabled(long folderId, bool enabled)
+    {
+        var folder = app.Db.Folders().FirstOrDefault(f => f.Id == folderId)
+            ?? throw new ArgumentException("Unknown library folder");
+        if (string.IsNullOrEmpty(folder.Identity))
+            throw new InvalidOperationException("Library folder identity is unavailable");
+
+        if (!enabled)
+        {
+            var (bound, _) = ComputeLocalMeshFolders(includeRootIds: true);
+            var existing = bound.FirstOrDefault(b => b.FolderIdentity == folder.Identity);
+            if (existing is not null)
+            {
+                app.WindowsReplicas?.UnbindCollection(existing.CollectionId);
+                ForgetCollectionProjection(existing.CollectionId);
+            }
+
+            lock (app.Db.Gate)
+            {
+                var unbound = ReadUnboundIdentitiesLocked();
+                if (unbound.Add(folder.Identity)) SaveUnboundIdentitiesLocked(unbound);
+
+                if (existing is not null)
+                {
+                    var bindings = JsonNode.Parse(app.Db.GetValue("group_collection_bindings") ?? "{}")!.AsObject();
+                    bool removedBinding = false;
+                    foreach (var key in bindings.Select(p => p.Key).ToArray())
+                    {
+                        if (key == existing.RootId || S(bindings[key]) == existing.CollectionId)
+                        {
+                            bindings.Remove(key);
+                            removedBinding = true;
+                        }
+                    }
+                    if (removedBinding) app.Db.SetValue("group_collection_bindings", bindings.ToJsonString());
+                }
+            }
+
+            app.LanSync?.InvalidateReferenceCache();
+            app.LanSync?.ReconcileRoots();
+            ReconcileLocalFolderBindings(triggerSync: true);
+            NotifyChanged();
+        }
+        else
+        {
+            lock (app.Db.Gate)
+            {
+                var unbound = ReadUnboundIdentitiesLocked();
+                if (unbound.Remove(folder.Identity)) SaveUnboundIdentitiesLocked(unbound);
+            }
+
+            app.LanSync?.InvalidateReferenceCache();
+            app.LanSync?.ReconcileRoots();
+            ReconcileLocalFolderBindings(triggerSync: true);
+            var (boundAfter, _) = ComputeLocalMeshFolders(includeRootIds: true);
+            var active = boundAfter.FirstOrDefault(b => b.FolderIdentity == folder.Identity);
+            if (active is not null)
+                _ = Task.Run(() => app.WindowsReplicas?.SynchronizeCollection(active.CollectionId) ?? Task.CompletedTask);
+            NotifyChanged();
+        }
+
+        var (finalBound, finalConflicts) = ComputeLocalMeshFolders(includeRootIds: true);
+        var finalItem = finalBound.FirstOrDefault(b => b.FolderIdentity == folder.Identity);
+        var meshName = finalItem?.Name ?? MeshFolderCatalog.DeriveLocalFolderName(folder.Root, folder.DisplayName);
+        var collectionId = finalItem?.CollectionId ?? MeshFolderCatalog.CollectionIdForName(meshName);
+        return new JsonObject
+        {
+            ["folderId"] = folder.Id,
+            ["name"] = folder.DisplayName,
+            ["meshName"] = meshName,
+            ["collectionId"] = collectionId,
+            ["syncEnabled"] = enabled,
+            ["boundToMesh"] = finalItem is not null,
+            ["hasNameConflict"] = finalConflicts.Any(c => c.Candidates.Any(x => x.Id == folder.Id)),
+        };
+    }
+
     internal string? MeshDisplayNameForFolder(LibraryFolder folder)
     {
         var (bound, _) = ComputeLocalMeshFolders(includeRootIds: false);
@@ -206,7 +343,8 @@ public sealed partial class GroupSyncService
             foreach (var item in bound)
             {
                 var rootId = app.LanSync.EnsureRootIdentity(item.FolderId);
-                var currentCollection = CollectionIdForRoot(rootId);
+                string? currentCollection;
+                lock (app.Db.Gate) currentCollection = Bindings().GetValueOrDefault(rootId);
                 if (!string.Equals(currentCollection, item.CollectionId, StringComparison.Ordinal))
                 {
                     try
@@ -231,6 +369,7 @@ public sealed partial class GroupSyncService
             catalogChanged = peers.UpsertLocalFolderCatalog(LocalDeviceId, localCatalogFolders, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         }
 
+        app.LanSync?.ReconcileRoots();
         app.WindowsReplicas?.ReconcileAutoBindings();
         if (catalogChanged)
         {
@@ -302,6 +441,7 @@ public sealed partial class GroupSyncService
             if (changedBindings) app.Db.SetValue("group_collection_bindings", bindings.ToJsonString());
         }
 
+        app.LanSync?.InvalidateReferenceCache();
         ReconcileLocalFolderBindings(triggerSync: true);
         _ = Task.Run(() => app.WindowsReplicas?.SynchronizeCollection(collectionId) ?? Task.CompletedTask);
         NotifyChanged();
@@ -336,6 +476,7 @@ public sealed partial class GroupSyncService
             if (unbound.Remove(folder.Identity)) SaveUnboundIdentitiesLocked(unbound);
         }
 
+        app.LanSync?.InvalidateReferenceCache();
         ReconcileLocalFolderBindings(triggerSync: true);
         _ = Task.Run(() => app.WindowsReplicas?.SynchronizeCollection(collectionId) ?? Task.CompletedTask);
         NotifyChanged();
@@ -353,6 +494,7 @@ public sealed partial class GroupSyncService
         app.WindowsReplicas?.UnbindCollection(collectionId);
         var (bound, _) = ComputeLocalMeshFolders(includeRootIds: true);
         var existing = bound.FirstOrDefault(b => b.CollectionId == collectionId);
+        ForgetCollectionProjection(collectionId);
 
         lock (app.Db.Gate)
         {
@@ -380,6 +522,8 @@ public sealed partial class GroupSyncService
             if (removedBinding) app.Db.SetValue("group_collection_bindings", bindings.ToJsonString());
         }
 
+        app.LanSync?.InvalidateReferenceCache();
+        app.LanSync?.ReconcileRoots();
         ReconcileLocalFolderBindings(triggerSync: true);
         NotifyChanged();
     }
@@ -572,6 +716,14 @@ public sealed partial class GroupSyncService
         var (localBound, localConflicts) = ComputeLocalMeshFolders(includeRootIds: true);
         var localByCollection = localBound.ToDictionary(b => b.CollectionId, StringComparer.Ordinal);
         var conflictsByCollection = localConflicts.ToDictionary(c => c.CollectionId, StringComparer.Ordinal);
+        var disabledLocalByCollection = new Dictionary<string, (long FolderId, string RootPath)>(StringComparer.Ordinal);
+        foreach (var lf in LocalFolders().OfType<JsonObject>())
+        {
+            if (lf["syncEnabled"]?.GetValue<bool>() != false) continue;
+            var cid = S(lf["collectionId"]);
+            if (cid.Length > 0 && !disabledLocalByCollection.ContainsKey(cid))
+                disabledLocalByCollection[cid] = (lf["folderId"]?.GetValue<long>() ?? 0L, S(lf["localRoot"]));
+        }
 
         var aggregated = MeshFolderCatalog.AggregateFolders(folderCatalog, directory, LocalDeviceId, LocalDeviceName, "windows");
         var replicaMappings = app.WindowsReplicas is not null
@@ -657,15 +809,19 @@ public sealed partial class GroupSyncService
 
             var mapArr = new JsonArray(mappings.Select(m => m.DeepClone()).ToArray());
 
+            (long FolderId, string RootPath) disabledMatch = default;
+            var hasDisabledMatch = local is null && disabledLocalByCollection.TryGetValue(collectionId, out disabledMatch);
+            if (hasDisabledMatch && nameConflict is null) phase = "local_disabled";
             result.Add((JsonNode)new JsonObject
             {
                 ["collectionId"] = collectionId,
                 ["name"] = name,
                 ["localBound"] = local is not null,
-                ["localFolderId"] = local?.FolderId ?? 0L,
-                ["localRoot"] = local?.RootPath ?? "",
+                ["localFolderId"] = local?.FolderId ?? (hasDisabledMatch ? disabledMatch.FolderId : 0L),
+                ["localRoot"] = local?.RootPath ?? (hasDisabledMatch ? disabledMatch.RootPath : ""),
                 ["localRootId"] = local?.RootId ?? "",
                 ["localAvailable"] = local?.Available ?? false,
+                ["localDisabled"] = hasDisabledMatch,
                 ["phase"] = phase,
                 ["lastError"] = lastError,
                 ["conflicts"] = totalConflicts,
@@ -735,10 +891,13 @@ public sealed partial class GroupSyncService
         var localRoots = new JsonArray();
         if (app.LanSync is not null)
         {
+            var boundIds = LocalBoundFoldersSnapshot().Select(f => f.FolderId).ToHashSet();
             var diag = app.LanSync.Diagnostics();
             foreach (var r in diag["roots"]!.AsArray().OfType<JsonObject>())
             {
                 if (r["revoked"]?.GetValue<bool>() == true) continue;
+                var fid = r["folderId"]?.GetValue<long>() ?? 0L;
+                if (!boundIds.Contains(fid)) continue;
                 var rootId = S(r["rootId"]);
                 localRoots.Add((JsonNode)new JsonObject
                 {
@@ -763,6 +922,7 @@ public sealed partial class GroupSyncService
                 ["mode"] = "mesh",
                 ["meshFolderProtocol"] = MeshFolderCatalog.ProtocolVersion,
                 ["localRoots"] = localRoots,
+                ["localFolders"] = LocalFolders(),
                 ["remoteRoots"] = remoteByPeer,
                 ["meshFolders"] = MeshFolders(),
                 ["folderCatalog"] = peers.MeshFolderCatalogSnapshot(),

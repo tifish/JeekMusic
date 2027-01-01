@@ -234,6 +234,20 @@ public static class GroupUserData
         try { return ReadTuple(key, "tag"); }
         catch (GroupSyncException) { return null; }
     }
+    public static bool KeyReferencesCollection(string key, string collectionId)
+    {
+        if (string.IsNullOrEmpty(collectionId)) return false;
+        var prefix = "collection:" + collectionId + "/";
+        if (IsFolderCover(key))
+            return key.AsSpan(FolderCoverPrefix.Length).StartsWith(prefix, StringComparison.Ordinal);
+        if (key.StartsWith("offset:", StringComparison.Ordinal))
+            return key.AsSpan(7).StartsWith(prefix, StringComparison.Ordinal);
+        if (TryParseTagKey(key) is { } tag)
+            return tag.Reference.StartsWith(prefix, StringComparison.Ordinal);
+        if (TryParseCacheKey(key) is { } cache)
+            return cache.Reference.StartsWith(prefix, StringComparison.Ordinal);
+        return false;
+    }
     static string CacheIdentity(JsonObject cache,bool language)
     {
         long Integer(string key) { if(cache[key] is not JsonValue value)throw Invalid();long result;if(value.TryGetValue<long>(out var wide))result=wide;else if(value.TryGetValue<int>(out var narrow))result=narrow;else throw Invalid();if(result<0 || result>GroupSyncContract.MaxInteger)throw Invalid();return result; }

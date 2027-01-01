@@ -392,6 +392,35 @@ public sealed class MeshJournal(IGroupRows rows, Func<long> now,
         SaveMeta(meta);
     }
 
+    /// <summary>
+    /// Drops local projection and pending-apply tracking for a collection without touching registers
+    /// or emitting tombstones, so disabling local folder sync never broadcasts deletions to the Mesh.
+    /// </summary>
+    public int ForgetCollectionProjection(string collectionId)
+    {
+        if (!Active || string.IsNullOrEmpty(collectionId)) return 0;
+        var removed = 0;
+        foreach (var kind in new[] { ProjectionKind, ApplyKind })
+        {
+            var keys = new List<string>();
+            string after = "";
+            while (true)
+            {
+                var page = rows.Scan(kind, after);
+                foreach (var row in page)
+                    if (GroupUserData.KeyReferencesCollection(row.Key, collectionId)) keys.Add(row.Key);
+                if (page.Count == 0) break;
+                after = page[^1].Key;
+            }
+            foreach (var key in keys)
+            {
+                rows.Delete(kind, key);
+                if (kind == ProjectionKind) removed++;
+            }
+        }
+        return removed;
+    }
+
     public JsonObject PullPage(long afterSeq, int limit = PageSize, bool includeArtistCovers = true, bool includeFolderCovers = true)
     {
         var meta = Meta;

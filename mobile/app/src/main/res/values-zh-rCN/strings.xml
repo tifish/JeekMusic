@@ -620,4 +620,15 @@
     <string name="mesh_folder_local_path_unset">本机路径：未指定（选择本地目录后自动同步）</string>
     <string name="mesh_folder_bound_devices">已绑定设备：</string>
     <string name="mesh_folder_save_and_sync">保存并同步</string>
+    <string name="mesh_folder_disabled_badge">本机不同步</string>
+    <string name="mesh_folder_local_path_disabled">本机路径：%1$s（已关闭同步，不参与 Mesh 同步）</string>
+    <string name="local_folders_sync_section">本机文件夹同步</string>
+    <string name="local_folders_sync_intro">按文件夹独立选择是否参与 Mesh 同步。仅存在于本机且关闭同步的文件夹不会出现在 Mesh 网络中；与其他设备同名的文件夹关闭同步后不会上传或下载，也不删除本地或对端文件。</string>
+    <string name="local_folder_sync_on_summary">%1$s · 参与同步（%2$s）</string>
+    <string name="local_folder_sync_off_summary">%1$s · 仅本机（不同步）</string>
+    <string name="folder_sync_enabled_short">参与同步</string>
+    <string name="folder_sync_local_only_short">仅本机</string>
+    <string name="folder_sync_busy">请先停止当前同步，再切换文件夹同步开关</string>
+    <string name="folder_sync_pending_transactions">存在未完成的同步事务，请等待或处理后再关闭该文件夹同步</string>
+    <string name="folder_sync_toggle_failed">切换文件夹同步失败</string>
 </resources>

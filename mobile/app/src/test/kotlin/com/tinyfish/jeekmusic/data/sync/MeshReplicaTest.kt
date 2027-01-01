@@ -425,4 +425,51 @@ class MeshReplicaTest {
         assertEquals(6729935L, matchedFeature.getLong("size"))
         assertEquals(128.0, matchedFeature.getJSONObject("features").getDouble("bpm"), 0.001)
     }
+
+    @Test
+    fun forgetCollectionProjectionPreventsTombstonesWhenDisablingFolderSync() {
+        val cidRock = MeshFolderCatalog.collectionIdForName("Rock")
+        val cidJazz = MeshFolderCatalog.collectionIdForName("Jazz")
+        val refRock = "collection:$cidRock/song.flac"
+        val refJazz = "collection:$cidJazz/tune.flac"
+        val tagRock = GroupUserData.tupleKey("tag", refRock, "MOOD")
+        val offsetRock = "offset:$refRock"
+        val coverRock = "${GroupUserData.FOLDER_COVER_PREFIX}collection:$cidRock/"
+        val tagJazz = GroupUserData.tupleKey("tag", refJazz, "MOOD")
+
+        assertTrue(GroupUserData.keyReferencesCollection(tagRock, cidRock))
+        assertTrue(GroupUserData.keyReferencesCollection(offsetRock, cidRock))
+        assertTrue(GroupUserData.keyReferencesCollection(coverRock, cidRock))
+        assertFalse(GroupUserData.keyReferencesCollection(tagJazz, cidRock))
+        assertFalse(GroupUserData.keyReferencesCollection("playlist:p1", cidRock))
+
+        val replica = MeshReplica(MemoryRows()) { 10_000L }
+        replica.ensureInitialized("phone-a", "inc-a")
+        replica.capture(
+            mapOf(
+                tagRock to GroupSeed("\"SPORT\"", 100L),
+                offsetRock to GroupSeed("250", 100L),
+                tagJazz to GroupSeed("\"CALM\"", 100L),
+            ),
+        )
+        val headBefore = replica.info().getLong("head")
+        assertEquals(3L, headBefore)
+
+        // Disable local sync for Rock: forget projection, then capture without Rock's keys.
+        val forgotten = replica.forgetCollectionProjection(cidRock)
+        assertEquals(2, forgotten)
+        replica.capture(mapOf(tagJazz to GroupSeed("\"CALM\"", 100L)))
+
+        // Zero tombstones emitted for Rock.
+        assertEquals(headBefore, replica.info().getLong("head"))
+
+        // Genuine deletion in still-synced Jazz still emits a tombstone.
+        replica.capture(emptyMap())
+        assertEquals(headBefore + 1, replica.info().getLong("head"))
+        val rows = replica.pullPage(headBefore).getJSONArray("rows")
+        assertEquals(1, rows.length())
+        val mutation = rows.getJSONObject(0).getJSONObject("mutation")
+        assertEquals(tagJazz, mutation.getString("key"))
+        assertTrue(mutation.isNull("payload"))
+    }
 }

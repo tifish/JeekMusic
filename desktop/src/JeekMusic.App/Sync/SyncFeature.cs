@@ -131,7 +131,7 @@ public sealed partial class SyncFeature : IFeature
         }
     }
 
-    JsonObject Capture(Dictionary<string, string> refs)
+    JsonObject Capture(Dictionary<string, string> refs, HashSet<string>? excludeTrackKeys = null)
     {
         string Reference(string key) => key.StartsWith("foreign:", StringComparison.Ordinal) ? key[8..] : refs.GetValueOrDefault(key, key);
         var state = new JsonObject();
@@ -146,12 +146,15 @@ public sealed partial class SyncFeature : IFeature
         state["playlists"] = new JsonArray(_app.Db.Playlists().Select(p => (JsonNode)new JsonObject
         {
             ["uid"] = p.Uid, ["name"] = p.Name, ["updated_at"] = p.UpdatedAt,
-            ["items"] = Strings(_app.Db.PlaylistItems(p.Id).Select(i => i.ForeignRef ?? Reference(i.TrackKey))),
+            ["items"] = Strings(_app.Db.PlaylistItems(p.Id)
+                .Where(i => i.ForeignRef is not null || excludeTrackKeys is null || !excludeTrackKeys.Contains(i.TrackKey))
+                .Select(i => i.ForeignRef ?? Reference(i.TrackKey))),
         }).ToArray());
         state["deleted_playlists"] = new JsonArray(_app.Db.Tombstones("PLAYLIST").Select(d => (JsonNode)new JsonObject { ["uid"] = d.Key, ["deleted_at"] = d.Value }).ToArray());
         var overrides = new JsonObject();
         foreach (var o in _app.Db.TagOverrides().OrderBy(o=>o.TrackKey.StartsWith("foreign:",StringComparison.Ordinal)?0:1))
         {
+            if (!o.TrackKey.StartsWith("foreign:", StringComparison.Ordinal) && excludeTrackKeys?.Contains(o.TrackKey) == true) continue;
             var reference = Reference(o.TrackKey);
             if (overrides[reference] is null) overrides[reference] = new JsonObject();
             if(overrides[reference]![o.Dimension] is not { } previous || Number(previous["updated_at"])<=o.UpdatedAt)
@@ -161,6 +164,7 @@ public sealed partial class SyncFeature : IFeature
         var offsets = new JsonObject();
         foreach (var o in _app.Db.LyricsOffsets().OrderBy(o=>o.TrackKey.StartsWith("foreign:",StringComparison.Ordinal)?0:1))
         {
+            if (!o.TrackKey.StartsWith("foreign:", StringComparison.Ordinal) && excludeTrackKeys?.Contains(o.TrackKey) == true) continue;
             var reference=Reference(o.TrackKey);
             if(offsets[reference] is not { } previous || Number(previous["updated_at"])<=o.UpdatedAt)offsets[reference]=new JsonObject { ["offset_ms"]=o.OffsetMs,["updated_at"]=o.UpdatedAt };
         }
@@ -320,7 +324,7 @@ public sealed partial class SyncFeature : IFeature
         finally { _running = false; _mergeGate.Release(); if (_again) { _again = false; Schedule(); } }
     }
 
-    void Apply(MergeResult result, Func<string, string?> match, bool prune = true)
+    void Apply(MergeResult result, Func<string, string?> match, bool prune = true, HashSet<string>? preserveLocalPlaylistTracks = null)
     {
         var state = result.State; var db = _app.Db;
         db.InTransaction(() =>
@@ -331,8 +335,17 @@ public sealed partial class SyncFeature : IFeature
             {
                 var uid = Str(p["uid"]); var stamp = Number(p["updated_at"]);
                 var id = existing.TryGetValue(uid, out var mine) ? mine.Id : db.CreatePlaylist(Str(p["name"]), uid, stamp);
+                var currentItems = db.PlaylistItems(id);
                 var items = ReadStrings(p["items"]).Select(r => match(r) is { } key ? (key, (string?)null) : ("foreign:" + r, (string?)r)).ToList();
-                if (mine is null || mine.UpdatedAt != stamp || !db.PlaylistItems(id).Select(i => (i.TrackKey, i.ForeignRef)).SequenceEqual(items))
+                if (preserveLocalPlaylistTracks is { Count: > 0 })
+                {
+                    foreach (var localItem in currentItems)
+                    {
+                        if (localItem.ForeignRef is null && preserveLocalPlaylistTracks.Contains(localItem.TrackKey) && !items.Any(x => x.Item1 == localItem.TrackKey && x.Item2 is null))
+                            items.Add((localItem.TrackKey, null));
+                    }
+                }
+                if (mine is null || mine.UpdatedAt != stamp || !currentItems.Select(i => (i.TrackKey, i.ForeignRef)).SequenceEqual(items))
                     db.SetPlaylistItems(id, items, stamp, Str(p["name"]));
             }
             foreach (var tombstone in Objects(state["deleted_playlists"]))

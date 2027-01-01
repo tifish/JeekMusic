@@ -30,7 +30,7 @@
   - `forget(peerId)`：移除本机出站连接记录（不删音乐）。
   - `revoke(deviceId)`：彻底移除并吊销设备，写入 `revoked` 墓碑并清理目录与 `folderCatalog`，随后向全网传播防止复活。
 - `sync_mesh`：`status` / `sync(peerId?)`（默认始终启用），返回对等网状状态（含 `meshFolderProtocol=1`、`meshFolderCount`、`peers` 等）。
-- `sync_collections`：`list` 返回本机 `localRoots`、缓存 `remoteRoots`、全网汇总的 `meshFolders`、脱敏 `folderCatalog` 和本地 `bindings`；`roots(peerId)` 实时读取指定对端的共享曲库；`bind_folder(name, path)` 将逻辑目录名绑定到本机目录并自动触发同步；`clear_folder(collectionId)` 清除本机路径绑定（不删文件）；`bind(peerId, rootId/collectionId, folderId)` 与 `unbind(mappingId)` 保持向后兼容（`collectionId` 支持 32–64 字符含 `fn_` 前缀）。
+- `sync_collections`：`list` 返回本机 `localRoots`、所有本机曲库文件夹及同步开关状态 `localFolders`、缓存 `remoteRoots`、全网汇总的 `meshFolders`、脱敏 `folderCatalog` 和本地 `bindings`；`roots(peerId)` 实时读取指定对端的共享曲库；`bind_folder(name, path)` 将逻辑目录名绑定到本机目录并自动触发同步；`clear_folder(collectionId)` 清除本机路径绑定（不删文件）；`set_folder_sync(folderId, enabled)` 切换本机指定文件夹是否参与 Mesh 同步（不删本机文件、不广播 Mesh 删除；独属文件夹关闭后不出现在 Mesh 中，同名文件夹关闭后不上传也不下载）；`bind(peerId, rootId/collectionId, folderId)` 与 `unbind(mappingId)` 保持向后兼容（`collectionId` 支持 32–64 字符含 `fn_` 前缀）。
 - 已移除旧 `sync_groups` 工具及旧同步组 `GroupJournal`/`GroupReplica` 实现；LAN capabilities 公布 `meshSyncProtocol=1`、`meshFolderProtocol=1`、`meshAuthProtocol=1`、`deviceId`、`platform`、`pin`。
 
 ## Syncthing 兼容增强与局域网自动发现
@@ -281,7 +281,7 @@ Windows 客户端内置 MCP 服务，Debug、Release 和 Native AOT 发布包使
 | `edit_playlist` | `action`：`create` 需 `name`；其余需 `playlistId`。`rename` 需 `name`，`delete` 删除列表，`add` 需 `trackIds`，`remove` 需 `positions`，`move` 需 `positions` 和 `target`（移动前的目标位置，可等于条目数）。触发正常持久化及同步事件，不删除音频文件 |
 | `open_files` | `paths` 为 1–1000 个现存绝对音频路径；先播放，再异步显示第一个成功打开文件所在的临时目录。不注册曲库，返回仅表示排队；状态见 `get_diagnostics.externalFiles` |
 | `folder_cover` | 按曲库根 ID 和相对子目录查询、指定或恢复文件夹封面，详见[文件夹封面](#文件夹封面) |
-| `list_folders` | 无参数。曲库文件夹 ID、名称、完整路径和可用状态（不含临时目录） |
+| `list_folders` | 无参数。曲库文件夹 ID、名称、完整路径、可用状态以及本机文件夹同步状态（`syncEnabled`、`boundToMesh`、`meshName`、`collectionId`，不含临时目录） |
 | `add_folder` | `path` 为存在的绝对目录；如果包含已添加的子目录，需显式提供 `replaceChildren: true` 才会替换。添加后排队扫描 |
 | `remove_folder` | `folderId`。排队移出曲库，保留音频文件 |
 | `rescan_library` | 可选 `full`，默认增量扫描；`true` 重建曲库 |

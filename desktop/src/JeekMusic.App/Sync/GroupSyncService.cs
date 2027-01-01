@@ -16,7 +16,7 @@ public sealed partial class GroupSyncService
 {
     readonly AppServices app;
     readonly MeshJournal mesh;
-    readonly LanPeerStore peers = new();
+    readonly LanPeerStore peers;
     readonly CancellationTokenSource lifetime = new();
     readonly SemaphoreSlim network = new(1, 1);
     readonly Lock frameGate = new();
@@ -48,9 +48,10 @@ public sealed partial class GroupSyncService
         return number;
     }
 
-    public GroupSyncService(AppServices app)
+    public GroupSyncService(AppServices app, string? peerStorePath = null)
     {
         this.app = app;
+        peers = peerStorePath is null ? new LanPeerStore() : new LanPeerStore(peerStorePath);
         mesh = new MeshJournal(app.Library.SyncRows, () => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
             cacheSpaceAvailable: () => !skipCacheWrites && app.Library.SyncRows.CacheSpaceAvailable());
         Refresh();
@@ -257,6 +258,17 @@ public sealed partial class GroupSyncService
     {
         if (feature is null) return;
         Frame(() => true);
+    }
+
+    internal void ForgetCollectionProjection(string collectionId)
+    {
+        if (string.IsNullOrEmpty(collectionId)) return;
+        lock (frameGate)
+        {
+            if (!mesh.Active) return;
+            app.Db.InTransaction(() => mesh.ForgetCollectionProjection(collectionId));
+            projectedLibraryVersion = -1;
+        }
     }
 
     internal JsonObject BuildSelfDirectoryEntry()

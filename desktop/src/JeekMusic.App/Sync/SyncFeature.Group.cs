@@ -21,7 +21,7 @@ public sealed partial class SyncFeature
         _device=new JsonObject { ["id"]=deviceId,["name"]="test-pc",["platform"]="windows" };
         app.GroupSync.Bind(this);
     }
-    internal sealed record GroupContext(Dictionary<string,string> References,Func<string,string> Canonical,Func<string,string?> Match, Dictionary<long,string>? FolderRoots = null);
+    internal sealed record GroupContext(Dictionary<string,string> References,Func<string,string> Canonical,Func<string,string?> Match, Dictionary<long,string>? FolderRoots = null, HashSet<string>? UnsyncedTrackKeys = null);
     internal GroupContext PrepareGroupContext(IReadOnlyDictionary<string,string> bindings)
     {
         string Canonical(string reference)
@@ -33,16 +33,27 @@ public sealed partial class SyncFeature
             }
             return BackupRefs.IsManagedReference(reference)?reference:"device:"+DeviceId+"/"+reference;
         }
+        var snapshot = _app.Library.Snapshot;
+        var syncedFolderIds = snapshot.Folders
+            .Where(f => _app.GroupSync.IsFolderBoundToMesh(f.Identity))
+            .Select(f => f.Id)
+            .ToHashSet();
+        var unsyncedTrackKeys = snapshot.ByKey.Values
+            .Where(t => !syncedFolderIds.Contains(t.FolderId))
+            .Select(t => t.TrackKey)
+            .ToHashSet(StringComparer.Ordinal);
         var legacy=References();
-        var references=legacy.ToDictionary(p=>p.Key,p=>BackupRefs.IsManagedReference(p.Value)?Canonical(p.Value):"device:"+DeviceId+"/local:"+p.Key);
+        var references=legacy
+            .Where(p=>!unsyncedTrackKeys.Contains(p.Key))
+            .ToDictionary(p=>p.Key,p=>BackupRefs.IsManagedReference(p.Value)?Canonical(p.Value):"device:"+DeviceId+"/local:"+p.Key);
         var index=references.GroupBy(p=>p.Value,StringComparer.Ordinal).Where(g=>g.Count()==1).ToDictionary(g=>g.Key,g=>g.Single().Key,StringComparer.Ordinal);
-        foreach(var pair in legacy.Where(p=>BackupRefs.IsManagedReference(p.Value)))index.TryAdd(pair.Value,pair.Key);
+        foreach(var pair in legacy.Where(p=>!unsyncedTrackKeys.Contains(p.Key) && BackupRefs.IsManagedReference(p.Value)))index.TryAdd(pair.Value,pair.Key);
         string? Match(string reference)=>index.GetValueOrDefault(reference)??index.GetValueOrDefault(Canonical(reference));
         var roots = new Dictionary<long, string>();
-        foreach (var root in _app.Library.Snapshot.Roots)
-            if (_app.LanSync.Reference(root.Folder.Id, "") is { } reference)
+        foreach (var root in snapshot.Roots)
+            if (syncedFolderIds.Contains(root.Folder.Id) && _app.LanSync.Reference(root.Folder.Id, "") is { } reference)
                 roots[root.Folder.Id] = GroupUserData.FolderCoverPrefix + Canonical(reference);
-        return new(references,Canonical,Match,roots);
+        return new(references,Canonical,Match,roots,unsyncedTrackKeys);
     }
     internal bool NormalizeGroupLocal(GroupContext context)
     {
@@ -53,7 +64,7 @@ public sealed partial class SyncFeature
         _applying=true;
         try
         {
-            Apply(new(NormalizeReferences(Capture(context.References),context.Canonical),[],[]),context.Match,prune:false);
+            Apply(new(NormalizeReferences(Capture(context.References,context.UnsyncedTrackKeys),context.Canonical),[],[]),context.Match,prune:false,preserveLocalPlaylistTracks:context.UnsyncedTrackKeys);
             foreach(var key in oldKeys.Where(k=>context.Match(context.Canonical(k[8..])) is not null || context.Canonical(k[8..])!=k[8..]))
             {
                 _app.Db.Exec("DELETE FROM tag_override WHERE track_key=$key",null,("$key",key));
@@ -164,7 +175,7 @@ public sealed partial class SyncFeature
             finally { _applying=false; }
             return;
         }
-        var local=NormalizeReferences(Capture(context.References),context.Canonical);
+        var local=NormalizeReferences(Capture(context.References,context.UnsyncedTrackKeys),context.Canonical);
         changes["format"]=2;changes["device"]=new JsonObject { ["id"]="group-projection",["name"]="同步组" };changes["written_at"]=stamp;
         var merged=Merge(local,[changes],DeviceId,stamp,retainTombstones:true);
         // Rules live in a JSON settings file. Persist intent inside the DB transaction, then apply after commit.
@@ -173,7 +184,7 @@ public sealed partial class SyncFeature
         _applying=true;
         try
         {
-            Apply(merged,context.Match,prune:false);
+            Apply(merged,context.Match,prune:false,preserveLocalPlaylistTracks:context.UnsyncedTrackKeys);
             _app.Db.Exec("DELETE FROM sync_history WHERE replaced_at<$cutoff",null,("$cutoff",DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()-30L*86_400_000));
         }
         finally { _applying=false; }
@@ -254,7 +265,7 @@ public sealed partial class SyncFeature
     }
     Dictionary<string,GroupSeed> FlattenUserData(GroupContext context)
     {
-        var state=NormalizeReferences(Capture(context.References),context.Canonical);
+        var state=NormalizeReferences(Capture(context.References,context.UnsyncedTrackKeys),context.Canonical);
         if(_app.Db.GetValue("group_pending_rules") is { } rules)state["rules"]=JsonNode.Parse(rules);
         return GroupUserData.Flatten(state);
     }

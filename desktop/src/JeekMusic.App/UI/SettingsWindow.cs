@@ -355,12 +355,48 @@ public sealed class SettingsWindow : Window
     static Control LibrarySection(SettingsContext c)
     {
         var list = new StackPanel { Spacing = 6 };
+        var detached = false;
         void Fill()
         {
+            if (detached) return;
             list.Children.Clear();
             foreach (var f in c.App.Library.Db.Folders())
             {
                 var count = c.App.Library.Snapshot.Tracks.Count(t => t.FolderId == f.Id);
+                var syncEnabled = c.App.GroupSync.IsFolderSyncEnabled(f.Identity);
+                var syncToggle = new CheckBox
+                {
+                    Content = L.T("参与同步"),
+                    IsChecked = syncEnabled,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 10, 0),
+                };
+                AutomationProperties.SetAutomationId(syncToggle, $"library-folder-sync-{f.Id}");
+                var updatingToggle = false;
+                syncToggle.IsCheckedChanged += async (_, _) =>
+                {
+                    if (updatingToggle) return;
+                    var target = syncToggle.IsChecked == true;
+                    syncToggle.IsEnabled = false;
+                    try
+                    {
+                        await Task.Run(() => c.App.GroupSync.SetFolderSyncEnabled(f.Id, target));
+                    }
+                    catch (Exception ex)
+                    {
+                        updatingToggle = true;
+                        syncToggle.IsChecked = !target;
+                        updatingToggle = false;
+                        var msg = ex is Sync.LanFileDeferred { Reason: "confirm_transactions_before_unbind" }
+                            ? L.T("存在未完成的同步事务，请等待或处理后再关闭该文件夹同步。")
+                            : ex.Message;
+                        await Dialogs.Confirm(c.Window, L.T("切换文件夹同步失败"), msg, L.T("确定"));
+                    }
+                    finally
+                    {
+                        syncToggle.IsEnabled = true;
+                    }
+                };
                 var remove = new Button { Content = L.T("移除"), Padding = new Thickness(10, 3), Classes = { "settings-danger" } };
                 remove.Click += async (_, _) =>
                 {
@@ -374,12 +410,13 @@ public sealed class SettingsWindow : Window
                     Padding = new Thickness(12, 9),
                     Child = new Grid
                     {
-                        ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"),
+                        ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto"),
                         Children =
                         {
                             new TextBlock { Text = f.Root.TrimEnd('\\') + (f.Available ? "" : L.T("（不可用）")), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis },
                             Col(new TextBlock { Text = Text.Count(count), Opacity = 0.62, Margin = new Thickness(12, 0), VerticalAlignment = VerticalAlignment.Center, FontSize = 12 }, 1),
-                            Col(remove, 2),
+                            Col(syncToggle, 2),
+                            Col(remove, 3),
                         },
                     },
                 };
@@ -387,8 +424,10 @@ public sealed class SettingsWindow : Window
             }
             if (list.Children.Count == 0) list.Children.Add(Note(L.T("还没有添加音乐文件夹。")));
         }
+        void OnGroupChanged() => Avalonia.Threading.Dispatcher.UIThread.Post(Fill);
         Fill();
         c.App.Library.SnapshotChanged += Fill;
+        c.App.GroupSync.Changed += OnGroupChanged;
         var unsupportedNote = c.App.Library.UnsupportedCount > 0
             ? Note(L.F($"有 {c.App.Library.UnsupportedCount} 个不支持的文件（如 DSD），没有加入曲库。可以转换成 FLAC。"))
             : null;
@@ -409,7 +448,12 @@ public sealed class SettingsWindow : Window
                     { _ = c.App.Library.RescanAsync(full: true); c.Main.ViewModel.ShowToast(L.T("正在重建曲库")); }
                 })));
         var panel = Page(foldersCard, maintenanceCard);
-        panel.DetachedFromVisualTree += (_, _) => c.App.Library.SnapshotChanged -= Fill;
+        panel.DetachedFromVisualTree += (_, _) =>
+        {
+            detached = true;
+            c.App.Library.SnapshotChanged -= Fill;
+            c.App.GroupSync.Changed -= OnGroupChanged;
+        };
         DragDrop.SetAllowDrop(panel, true);
         panel.AddHandler(DragDrop.DropEvent, async (_, e) =>
         {

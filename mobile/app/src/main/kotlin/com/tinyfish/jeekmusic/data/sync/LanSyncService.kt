@@ -239,16 +239,17 @@ class LanSyncService @Inject constructor(
         )
         return aggregated.map { agg ->
             val local = localByCollection[agg.collectionId]
+            val localEnabled = local != null && local.optBoolean("enabled", true)
             val maps = mappingsByCollection[agg.collectionId].orEmpty()
             val conflicts = maps.sumOf { fileDatabase.pendingIssueCount(it.getString("key")) }
             MeshFolderItem(
                 collectionId = agg.collectionId,
                 name = agg.name,
-                localBound = local != null,
+                localBound = localEnabled,
                 localFolder = local,
                 direction = local?.optString("direction", FileReconciliation.DIRECTION_SEND_RECEIVE)
                     ?: FileReconciliation.DIRECTION_SEND_RECEIVE,
-                enabled = local?.optBoolean("enabled", true) ?: false,
+                enabled = localEnabled,
                 devices = agg.devices,
                 mappings = maps,
                 conflictCount = conflicts,
@@ -878,7 +879,7 @@ class LanSyncService @Inject constructor(
      * or updates a whole-directory (selection = [""]) mapping so syncing starts with zero extra clicks.
      */
     internal fun reconcileMeshMappings() {
-        val localFolders = store.localFolders()
+        val localFolders = store.localFolders().filter { it.optBoolean("enabled", true) }
         val localByCollection = localFolders.associateBy { it.getString("collectionId") }
         val catalog = store.meshFolderCatalogSnapshot()
         val enabledPeers = store.syncEnabledPeers()
@@ -994,7 +995,7 @@ class LanSyncService @Inject constructor(
             val path = SafPaths.fromTreeDocumentId(id) ?: error("Unsupported local storage")
 
             val otherFolderAsMappings = store.localFolders()
-                .filter { it.getString("collectionId") != collectionId }
+                .filter { it.getString("collectionId") != collectionId && it.optBoolean("enabled", true) }
                 .map {
                     JSONObject()
                         .put("layoutVersion", LanMappingTargets.VERSION)
@@ -1057,6 +1058,7 @@ class LanSyncService @Inject constructor(
                     throw LanLocalDeferred("confirm_transactions_before_unbind")
                 }
             }
+            sync.forgetCollectionProjection(collectionId)
             store.removeLocalFolder(collectionId)
             store.upsertLocalFolderCatalog(sync.lanDeviceId())
             report()
@@ -1067,6 +1069,87 @@ class LanSyncService @Inject constructor(
         if (store.syncEnabledPeers().isNotEmpty()) {
             scope.launch(Dispatchers.IO) { runCatching { synchronizeMesh() } }
         }
+    }
+
+    fun localFolderForLibrary(folder: LibraryFolderEntity): JSONObject? =
+        store.localFolders().firstOrNull { local ->
+            local.optString("treeUri") == folder.treeUri ||
+                (local.optString("volume") == folder.volumeName && local.optString("relative") == folder.relativePath)
+        }
+
+    fun isLibraryFolderSyncEnabled(folder: LibraryFolderEntity): Boolean =
+        localFolderForLibrary(folder)?.optBoolean("enabled", true) == true
+
+    suspend fun setLocalFolderSyncEnabled(collectionId: String, enabled: Boolean) = withContext(Dispatchers.IO) {
+        if (!gate.tryLock()) throw LanMappingBusyException()
+        val matchedMappings: List<JSONObject>
+        try {
+            if (job?.isActive == true) throw LanMappingBusyException()
+            val local = store.localFolders().firstOrNull { it.getString("collectionId") == collectionId } ?: return@withContext
+            if (!enabled) {
+                for (m in store.mappings().filter { it.optString("collectionId") == collectionId }) {
+                    if (fileDatabase.hasPendingTransactions(m.getString("key"))) {
+                        throw LanLocalDeferred("confirm_transactions_before_unbind")
+                    }
+                }
+                sync.forgetCollectionProjection(collectionId)
+                store.setLocalFolderEnabled(collectionId, false)
+                store.upsertLocalFolderCatalog(sync.lanDeviceId())
+                matchedMappings = emptyList()
+                report()
+                automation.configure()
+            } else {
+                val otherFolderAsMappings = store.localFolders()
+                    .filter { it.getString("collectionId") != collectionId && it.optBoolean("enabled", true) }
+                    .map {
+                        JSONObject()
+                            .put("layoutVersion", LanMappingTargets.VERSION)
+                            .put("rootId", it.getString("collectionId"))
+                            .put("collectionId", it.getString("collectionId"))
+                            .put("volume", it.getString("volume"))
+                            .put("relative", it.getString("relative"))
+                    }
+                LanMappingTargets.requireSeparate(
+                    otherFolderAsMappings,
+                    collectionId,
+                    local.optString("volume"),
+                    local.optString("relative"),
+                    null,
+                    collectionId,
+                )
+                store.setLocalFolderEnabled(collectionId, true)
+                store.upsertLocalFolderCatalog(sync.lanDeviceId())
+                reconcileMeshMappings()
+                matchedMappings = store.mappings().filter { LanMappingTargets.isCurrent(it) && it.optString("collectionId") == collectionId }
+                for (mapping in matchedMappings) {
+                    sync.bindGroupMapping(mapping)
+                    resumePeer(mappingPeer(mapping))
+                }
+                report()
+                automation.resume()
+            }
+        } finally {
+            gate.unlock()
+        }
+        if (store.syncEnabledPeers().isNotEmpty()) {
+            scope.launch(Dispatchers.IO) {
+                runCatching { synchronizeMesh() }
+                if (enabled && matchedMappings.isNotEmpty()) {
+                    automation.hint("folder_bound", manual = true)
+                }
+            }
+        }
+    }
+
+    suspend fun setLibraryFolderSyncEnabled(folder: LibraryFolderEntity, enabled: Boolean) {
+        val existing = localFolderForLibrary(folder)
+        if (existing != null) {
+            setLocalFolderSyncEnabled(existing.getString("collectionId"), enabled)
+            return
+        }
+        if (!enabled) return
+        val name = MeshFolderCatalog.deriveLocalFolderName(folder.relativePath, folder.displayName)
+        bindLocalFolder(name, Uri.parse(folder.treeUri))
     }
 
     fun setLocalFolderDirection(collectionId: String, direction: String) {

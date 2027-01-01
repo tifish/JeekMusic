@@ -349,6 +349,32 @@ class MeshReplica(
         save(meta)
     }
 
+    /**
+     * Drops local projection and pending-apply tracking for a collection without touching registers
+     * or emitting tombstones, so disabling local folder sync never broadcasts deletions to the Mesh.
+     */
+    fun forgetCollectionProjection(collectionId: String): Int {
+        if (!active || collectionId.isEmpty()) return 0
+        var removed = 0
+        for (kind in listOf(PROJECTION_KIND, APPLY_KIND)) {
+            val keys = mutableListOf<String>()
+            var after = ""
+            while (true) {
+                val page = rows.scan(kind, after)
+                for (row in page) {
+                    if (GroupUserData.keyReferencesCollection(row.key, collectionId)) keys += row.key
+                }
+                if (page.isEmpty()) break
+                after = page.last().key
+            }
+            for (key in keys) {
+                rows.delete(kind, key)
+                if (kind == PROJECTION_KIND) removed++
+            }
+        }
+        return removed
+    }
+
     fun pullPage(afterSeq: Long, limit: Int = PAGE_SIZE, includeArtistCovers: Boolean = true, includeFolderCovers: Boolean = true): JSONObject {
         val meta = meta()
         check(afterSeq in 0..GroupSyncContract.MAX_INTEGER, "invalid_checkpoint")

@@ -31,6 +31,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import com.tinyfish.jeekmusic.ui.folders.FolderCover
@@ -183,6 +184,17 @@ class SettingsViewModel @Inject constructor(
     val scanState: StateFlow<ScanState> = scanner.state
 
     fun removeFolder(folder: LibraryFolderEntity) = viewModelScope.launch { library.removeFolder(folder) }
+    fun setLibraryFolderSyncEnabled(folder: LibraryFolderEntity, enabled: Boolean) = viewModelScope.launch {
+        runCatching { lan.setLibraryFolderSyncEnabled(folder, enabled) }
+            .onFailure { err ->
+                val res = when (err) {
+                    is com.tinyfish.jeekmusic.data.sync.LanMappingBusyException -> R.string.folder_sync_busy
+                    is com.tinyfish.jeekmusic.data.sync.LanLocalDeferred -> R.string.folder_sync_pending_transactions
+                    else -> R.string.folder_sync_toggle_failed
+                }
+                messages.post(UiMessage(res))
+            }
+    }
     fun rescan() = scanner.requestScan(full = false, recheckCue = true)
     fun rebuild() = scanner.requestScan(full = true)
     fun setThemeColor(color: ThemeColor) = viewModelScope.launch { settingsRepository.setThemeColor(color) }
@@ -355,6 +367,12 @@ fun SettingsScreen(onBack: () -> Unit, viewModel: SettingsViewModel = hiltViewMo
                     item { SettingsSectionHeader(stringResource(R.string.settings_library)) }
                     items(folders, key = { it.folder.id }) { (folder, count) ->
                         var menuOpen by remember(folder.id) { mutableStateOf(false) }
+                        val syncEnabled = remember(folder, lanStoreRevision) {
+                            viewModel.lan.isLibraryFolderSyncEnabled(folder)
+                        }
+                        val syncStateLabel = stringResource(
+                            if (syncEnabled) R.string.folder_sync_enabled_short else R.string.folder_sync_local_only_short,
+                        )
                         Row(
                             Modifier
                                 .fillMaxWidth()
@@ -369,11 +387,17 @@ fun SettingsScreen(onBack: () -> Unit, viewModel: SettingsViewModel = hiltViewMo
                             Column(Modifier.weight(1f)) {
                                 Text(folder.displayName)
                                 Text(
-                                    "${libraryPathLabel(folder.relativePath).ifEmpty { "/" }} · ${songCount(count)}",
+                                    "${libraryPathLabel(folder.relativePath).ifEmpty { "/" }} · ${songCount(count)} · $syncStateLabel",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
+                            Switch(
+                                checked = syncEnabled,
+                                enabled = !lanStatus.running,
+                                onCheckedChange = { checked -> viewModel.setLibraryFolderSyncEnabled(folder, checked) },
+                                modifier = Modifier.testTag("library_folder_sync_${folder.id}"),
+                            )
                             Box {
                                 IconButton(
                                     onClick = { menuOpen = true },
@@ -671,7 +695,7 @@ fun SettingsScreen(onBack: () -> Unit, viewModel: SettingsViewModel = hiltViewMo
                 }
                 if (page == SettingsPage.PREFERENCE) { item { com.tinyfish.jeekmusic.ui.preference.PreferencePanel() } }
                 if (page == SettingsPage.DEVICES) {
-                    item { LanSyncSettings(viewModel.lan) }
+                    item { LanSyncSettings(viewModel.lan, folders) }
                     item { SyncSettings(viewModel.sync) }
                 }
                 if (page == SettingsPage.ABOUT) {

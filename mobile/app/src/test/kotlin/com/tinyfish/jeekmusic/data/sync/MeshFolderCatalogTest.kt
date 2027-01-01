@@ -165,4 +165,46 @@ class MeshFolderCatalogTest {
         assertTrue(localFolders.has(expectedCid))
         assertEquals("Classical", localFolders.getJSONObject(expectedCid).getString("name"))
     }
+
+    @Test
+    fun disabledUniqueFolderOmittedFromMeshAndDisabledSharedFolderRemainsRemoteOnly() {
+        val now = 1_750_000_000_000L
+        val rockCid = MeshFolderCatalog.collectionIdForName("Rock")
+        val privateCid = MeshFolderCatalog.collectionIdForName("PhonePrivate")
+        val pcRootRock = "11111111111111111111111111111111"
+
+        // Phone has both Rock (shared) and PhonePrivate (unique), both disabled locally -> empty folders array in catalog.
+        val phoneCatalog = JSONObject().put(
+            "phone-local-01",
+            JSONObject()
+                .put("updatedAt", now)
+                .put("folders", JSONArray()),
+        )
+        val pcCatalog = JSONObject().put(
+            "pc-peer-01",
+            JSONObject()
+                .put("updatedAt", now + 1000)
+                .put(
+                    "folders",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("name", "Rock")
+                            .put("collectionId", rockCid)
+                            .put("rootId", pcRootRock)
+                            .put("available", true),
+                    ),
+                ),
+        )
+        val merged = MeshFolderCatalog.mergeCatalog(phoneCatalog, pcCatalog, JSONObject(), "phone-local-01", now)
+        val directory = JSONObject().put("pc-peer-01", JSONObject().put("name", "HomePC").put("platform", "windows"))
+        val aggregated = MeshFolderCatalog.aggregateFolders(merged, directory, "phone-local-01", "Pixel", "android")
+
+        // Unique disabled folder does NOT appear in Mesh at all.
+        assertTrue(aggregated.none { it.collectionId == privateCid })
+        // Shared folder appears from peer only, with localBound = false.
+        val rock = aggregated.single { it.collectionId == rockCid }
+        assertFalse(rock.localBound)
+        assertEquals(1, rock.devices.size)
+        assertEquals("pc-peer-01", rock.devices.single().deviceId)
+    }
 }

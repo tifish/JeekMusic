@@ -628,4 +628,15 @@
     <string name="mesh_folder_local_path_unset">Local path: Not set (pick a local folder to auto-sync)</string>
     <string name="mesh_folder_bound_devices">Bound devices:</string>
     <string name="mesh_folder_save_and_sync">Save &amp; sync</string>
+    <string name="mesh_folder_disabled_badge">Not synced</string>
+    <string name="mesh_folder_local_path_disabled">Local path: %1$s (sync off; excluded from Mesh)</string>
+    <string name="local_folders_sync_section">Local folder sync</string>
+    <string name="local_folders_sync_intro">Choose per folder whether to participate in Mesh sync. Unique folders with sync off will not appear in the Mesh network; same-name folders with sync off will neither upload nor download, and never delete local or peer files.</string>
+    <string name="local_folder_sync_on_summary">%1$s · Synced as \"%2$s\"</string>
+    <string name="local_folder_sync_off_summary">%1$s · Local only (not synced)</string>
+    <string name="folder_sync_enabled_short">Synced</string>
+    <string name="folder_sync_local_only_short">Local only</string>
+    <string name="folder_sync_busy">Cancel active sync before changing folder sync</string>
+    <string name="folder_sync_pending_transactions">Finish pending sync transactions before disabling this folder</string>
+    <string name="folder_sync_toggle_failed">Failed to update folder sync</string>
 </resources>

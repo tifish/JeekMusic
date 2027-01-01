@@ -882,5 +882,15 @@
   "已批量指定 {0} 个冲突采用「{1}」，等待手机同步执行。": "Queued \"{1}\" for {0} conflict(s); waiting for phone sync.",
   "共 {0} 个冲突，已跳过 {1} 个已变化或已选择的条目。": "Total {0} conflict(s); skipped {1} changed or already-chosen item(s).",
   "对端正在同步已指定的冲突文件": "Peer is syncing the selected conflict files",
-  "对端已指定": "selected on peer"
+  "对端已指定": "selected on peer",
+  "参与同步": "Sync",
+  "本机不同步": "Not synced on this PC",
+  "仅本机 · 不同步": "Local only · Not synced",
+  "本机文件夹同步": "Local folder sync",
+  "按文件夹独立选择是否参与 Mesh 同步。仅存在于本机且关闭同步的文件夹不会出现在 Mesh 网络中；与其他设备同名的文件夹关闭同步后不会上传或下载，也不删除本地或对端文件。": "Choose per folder whether to participate in Mesh sync. Unique folders with sync off will not appear in the Mesh network; same-name folders with sync off will neither upload nor download, and never delete local or peer files.",
+  "开启本机同步": "Enable sync on this PC",
+  "本机路径: {0}（已关闭同步，不参与 Mesh 同步）": "Local path: {0} (sync off; excluded from Mesh sync)",
+  "该文件夹的同步开关已关闭": "Sync is disabled for this folder",
+  "切换文件夹同步失败": "Failed to update folder sync",
+  "存在未完成的同步事务，请等待或处理后再关闭该文件夹同步。": "Pending sync transactions exist; finish or resolve them before disabling sync for this folder."
 }

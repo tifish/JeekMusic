@@ -37,6 +37,8 @@ import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tinyfish.jeekmusic.R
+import com.tinyfish.jeekmusic.data.db.FolderWithCount
+import com.tinyfish.jeekmusic.ui.components.libraryPathLabel
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.tinyfish.jeekmusic.data.sync.FileReconciliation
 import com.tinyfish.jeekmusic.data.sync.LanConnectionRoute
@@ -64,7 +66,7 @@ import org.json.JSONObject
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun LanSyncSettings(lan: LanSyncService) {
+fun LanSyncSettings(lan: LanSyncService, libraryFolders: List<FolderWithCount> = emptyList()) {
     val status by lan.status.collectAsStateWithLifecycle()
     val schedule by lan.schedule.collectAsStateWithLifecycle()
     val network by lan.networkPolicy.state.collectAsStateWithLifecycle()
@@ -310,7 +312,50 @@ fun LanSyncSettings(lan: LanSyncService) {
             }
         }
 
-        // ── 3. 完整同步目录列表 ──
+        // ── 3. 本机文件夹同步与 Mesh 同步目录 ──
+        if (libraryFolders.isNotEmpty()) {
+            SettingsSectionHeader(stringResource(R.string.local_folders_sync_section))
+            SettingSummary(stringResource(R.string.local_folders_sync_intro), Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+            for ((libFolder, _) in libraryFolders) {
+                key("lib_${libFolder.id}") {
+                    val localMatch = remember(libFolder, revision, storeRevision) {
+                        lan.localFolderForLibrary(libFolder)
+                    }
+                    val syncEnabled = localMatch?.optBoolean("enabled", true) == true
+                    val meshName = localMatch?.optString("name")?.takeIf { it.isNotBlank() }
+                        ?: MeshFolderCatalog.deriveLocalFolderName(libFolder.relativePath, libFolder.displayName)
+                    val pathText = libraryPathLabel(libFolder.relativePath).ifEmpty { "/" }
+                    val subtitle = if (syncEnabled) {
+                        stringResource(R.string.local_folder_sync_on_summary, pathText, meshName)
+                    } else {
+                        stringResource(R.string.local_folder_sync_off_summary, pathText)
+                    }
+                    SwitchRow(
+                        title = libFolder.displayName,
+                        checked = syncEnabled,
+                        onChange = { checked ->
+                            scope.launch {
+                                busy = true
+                                error = null
+                                try {
+                                    lan.setLibraryFolderSyncEnabled(libFolder, checked)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    error = e.message ?: e.javaClass.simpleName
+                                } finally {
+                                    busy = false
+                                }
+                            }
+                        },
+                        summary = subtitle,
+                        enabled = !busy && !status.running,
+                        modifier = Modifier.testTag("sync_local_folder_${libFolder.id}"),
+                    )
+                }
+            }
+        }
+
         SettingsSectionHeader(stringResource(R.string.sync_folders))
         SettingSummary(stringResource(R.string.mesh_folders_intro), Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
         SettingItem(stringResource(R.string.lan_files_access), summary = stringResource(if (mtimeAllowed) R.string.lan_files_access_allowed else R.string.lan_files_access_needed), modifier = Modifier.testTag("lan_files_access"), onClick = {
@@ -342,6 +387,23 @@ fun LanSyncSettings(lan: LanSyncService) {
                     enabled = !busy && !status.running,
                     onPickPath = { launchFolderPicker(folder.name) },
                     onClearPath = { pendingClearFolder = folder },
+                    onToggleSync = if (folder.localFolder != null) {
+                        { nextEnabled ->
+                            scope.launch {
+                                busy = true
+                                error = null
+                                try {
+                                    lan.setLocalFolderSyncEnabled(folder.collectionId, nextEnabled)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    error = e.message ?: e.javaClass.simpleName
+                                } finally {
+                                    busy = false
+                                }
+                            }
+                        }
+                    } else null,
                     onDirectionChange = { dir ->
                         runCatching { lan.setLocalFolderDirection(folder.collectionId, dir) }
                             .onFailure { e -> error = e.message ?: e.javaClass.simpleName }
@@ -938,6 +1000,7 @@ private fun MeshFolderCard(
     enabled: Boolean,
     onPickPath: () -> Unit,
     onClearPath: () -> Unit,
+    onToggleSync: ((Boolean) -> Unit)? = null,
     onDirectionChange: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -971,8 +1034,18 @@ private fun MeshFolderCard(
                         containerColor = MaterialTheme.colorScheme.primaryContainer,
                         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
+                } else if (folder.localFolder != null) {
+                    SmallTagChip(text = stringResource(R.string.mesh_folder_disabled_badge))
                 } else {
                     SmallTagChip(text = stringResource(R.string.mesh_folder_unassigned_badge))
+                }
+                if (onToggleSync != null) {
+                    Switch(
+                        checked = folder.enabled,
+                        enabled = enabled,
+                        onCheckedChange = onToggleSync,
+                        modifier = Modifier.testTag("mesh_folder_toggle_${folder.collectionId}"),
+                    )
                 }
             }
 
@@ -996,10 +1069,13 @@ private fun MeshFolderCard(
 
             val localUri = folder.localFolder?.optString("treeUri").orEmpty()
             Text(
-                text = if (folder.localBound && localUri.isNotEmpty()) {
-                    stringResource(R.string.mesh_folder_local_path, targetLabel(Uri.parse(localUri)))
-                } else {
-                    stringResource(R.string.mesh_folder_local_path_unset)
+                text = when {
+                    folder.localBound && localUri.isNotEmpty() ->
+                        stringResource(R.string.mesh_folder_local_path, targetLabel(Uri.parse(localUri)))
+                    folder.localFolder != null && localUri.isNotEmpty() ->
+                        stringResource(R.string.mesh_folder_local_path_disabled, targetLabel(Uri.parse(localUri)))
+                    else ->
+                        stringResource(R.string.mesh_folder_local_path_unset)
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1029,6 +1105,27 @@ private fun MeshFolderCard(
                         label = { Text(stringResource(R.string.sync_direction_receive_only)) },
                     )
                 }
+                FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        enabled = enabled,
+                        onClick = onPickPath,
+                        modifier = Modifier.testTag("mesh_folder_change_${folder.collectionId}"),
+                    ) {
+                        Text(stringResource(R.string.mesh_folder_change_path))
+                    }
+                    OutlinedButton(
+                        enabled = enabled,
+                        onClick = onClearPath,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.testTag("mesh_folder_clear_${folder.collectionId}"),
+                    ) {
+                        Text(stringResource(R.string.mesh_folder_clear_path))
+                    }
+                }
+            } else if (folder.localFolder != null) {
                 FlowRow(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

@@ -187,6 +187,19 @@ object GroupUserData {
     }
 
     fun isCache(key: String)=key.startsWith("language:") || key.startsWith("features:")
+    fun keyReferencesCollection(key: String, collectionId: String): Boolean {
+        if (collectionId.isEmpty()) return false
+        val prefix = "collection:$collectionId/"
+        if (isFolderCover(key)) return key.startsWith(FOLDER_COVER_PREFIX + prefix)
+        if (key.startsWith("offset:")) return key.startsWith("offset:$prefix")
+        for (kind in listOf("tag", "language", "features")) {
+            if (key.startsWith("$kind:")) {
+                val reference = try { readTuple(key, kind).first } catch (_: GroupSyncException) { return false }
+                return reference.startsWith(prefix)
+            }
+        }
+        return false
+    }
     private fun cacheIdentity(cache: JSONObject,language: Boolean): String {
         fun integer(key: String): Long { val value=cache.get(key);if(value !is Long && value !is Int)invalid();return (value as Number).toLong().also { if(it !in 0..GroupSyncContract.MAX_INTEGER)invalid() } }
         val prefix=if(language)cache.getString("source") else integer("analyzer_version").toString()

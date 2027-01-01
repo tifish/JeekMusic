@@ -102,7 +102,13 @@ class GroupSyncService @Inject constructor(
             // Upgrade to the unfiltered stream independently of the legacy peer cursor.
             val covers = capabilities.optInt("artistCoverProtocol") == 1
             val folders = capabilities.optInt("folderCoverProtocol") == 1
-            val cursorKey = if (folders) "folder-cover-v1:$remoteDeviceId" else if (covers) "artist-cover-v1:$remoteDeviceId" else remoteDeviceId
+            val folderPlayback = capabilities.optInt("folderPlaybackProtocol") == 1
+            val cursorKey = when {
+                folderPlayback -> "folder-playback-v1:$remoteDeviceId"
+                folders -> "folder-cover-v1:$remoteDeviceId"
+                covers -> "artist-cover-v1:$remoteDeviceId"
+                else -> remoteDeviceId
+            }
             val cursor = sync.meshProtocolStep { it.readPeerCursor(cursorKey) }
             var pullSeq = cursor.pullSeq
             var pushSeq = cursor.pushSeq
@@ -112,7 +118,7 @@ class GroupSyncService @Inject constructor(
             while (batches++ < 200) {
                 val pullArgs = JSONObject()
                     .put("meshSyncProtocol", 1)
-                    .put("artistCoverProtocol", 1).put("folderCoverProtocol", 1)
+                    .put("artistCoverProtocol", 1).put("folderCoverProtocol", 1).put("folderPlaybackProtocol", 1)
                     .put("afterSeq", pullSeq)
                     .put("limit", MeshReplica.PAGE_SIZE)
                 if (batches == 1) pullArgs.put("refresh", true)
@@ -126,7 +132,7 @@ class GroupSyncService @Inject constructor(
                         "mesh_pull",
                         JSONObject()
                             .put("meshSyncProtocol", 1)
-                            .put("artistCoverProtocol", 1).put("folderCoverProtocol", 1)
+                            .put("artistCoverProtocol", 1).put("folderCoverProtocol", 1).put("folderPlaybackProtocol", 1)
                             .put("afterSeq", 0L)
                             .put("limit", MeshReplica.PAGE_SIZE)
                             .put("refresh", true),
@@ -137,7 +143,13 @@ class GroupSyncService @Inject constructor(
                 val arr = page.optJSONArray("rows") ?: JSONArray()
                 val incoming = List(arr.length()) { GroupSyncContract.readMutation(arr.getJSONObject(it).getJSONObject("mutation")) }
                 if (incoming.isNotEmpty()) {
-                    sync.meshReceiveStep(captureLocal = incoming.any { GroupUserData.isArtistCover(it.key) || GroupUserData.isFolderCover(it.key) }) {
+                    sync.meshReceiveStep(
+                        captureLocal = incoming.any {
+                            GroupUserData.isArtistCover(it.key) ||
+                                GroupUserData.isFolderCover(it.key) ||
+                                GroupUserData.isFolderPlayback(it.key)
+                        },
+                    ) {
                         it.mergeIncoming(incoming)
                     }
                 }
@@ -147,7 +159,7 @@ class GroupSyncService @Inject constructor(
 
             batches = 0
             while (batches++ < 200) {
-                val localPage = sync.meshProtocolStep { it.pullPage(pushSeq, MeshReplica.PAGE_SIZE, covers, folders) }
+                val localPage = sync.meshProtocolStep { it.pullPage(pushSeq, MeshReplica.PAGE_SIZE, covers, folders, folderPlayback) }
                 val rows = localPage.getJSONArray("rows")
                 if (rows.length() == 0) {
                     pushSeq = localPage.getLong("next")

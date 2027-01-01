@@ -21,7 +21,13 @@ public sealed partial class SyncFeature
         _device=new JsonObject { ["id"]=deviceId,["name"]="test-pc",["platform"]="windows" };
         app.GroupSync.Bind(this);
     }
-    internal sealed record GroupContext(Dictionary<string,string> References,Func<string,string> Canonical,Func<string,string?> Match, Dictionary<long,string>? FolderRoots = null, HashSet<string>? UnsyncedTrackKeys = null);
+    internal sealed record GroupContext(
+        Dictionary<string,string> References,
+        Func<string,string> Canonical,
+        Func<string,string?> Match,
+        Dictionary<long,string>? FolderRoots = null,
+        HashSet<string>? UnsyncedTrackKeys = null,
+        Dictionary<long,string>? FolderCollections = null);
     internal GroupContext PrepareGroupContext(IReadOnlyDictionary<string,string> bindings)
     {
         string Canonical(string reference)
@@ -34,6 +40,7 @@ public sealed partial class SyncFeature
             return BackupRefs.IsManagedReference(reference)?reference:"device:"+DeviceId+"/"+reference;
         }
         var snapshot = _app.Library.Snapshot;
+        var folderCollections = _app.GroupSync.BoundFolderCollections();
         var syncedFolderIds = snapshot.Folders
             .Where(f => _app.GroupSync.IsFolderBoundToMesh(f.Identity))
             .Select(f => f.Id)
@@ -53,14 +60,15 @@ public sealed partial class SyncFeature
         foreach (var root in snapshot.Roots)
             if (syncedFolderIds.Contains(root.Folder.Id) && _app.LanSync.Reference(root.Folder.Id, "") is { } reference)
                 roots[root.Folder.Id] = GroupUserData.FolderCoverPrefix + Canonical(reference);
-        return new(references,Canonical,Match,roots,unsyncedTrackKeys);
+        return new(references,Canonical,Match,roots,unsyncedTrackKeys,folderCollections);
     }
     internal bool NormalizeGroupLocal(GroupContext context)
     {
+        var resolvedFolderPlayback = ResolveForeignFolderPlaybacks(context);
         var oldKeys=_app.Db.TagOverrides().Select(t=>t.TrackKey).Concat(_app.Db.LyricsOffsets().Select(t=>t.TrackKey)).Where(k=>k.StartsWith("foreign:",StringComparison.Ordinal)).Distinct().ToArray();
         bool changed=oldKeys.Any(key=>context.Match(context.Canonical(key[8..])) is not null || context.Canonical(key[8..])!=key[8..]) ||
             _app.Db.AllPlaylistItems().Values.SelectMany(items=>items).Any(item=>item.ForeignRef is { } reference && (context.Match(context.Canonical(reference)) is not null || context.Canonical(reference)!=reference));
-        if(!changed)return false;
+        if(!changed)return resolvedFolderPlayback;
         _applying=true;
         try
         {
@@ -73,6 +81,90 @@ public sealed partial class SyncFeature
         }
         finally { _applying=false; }
         return true;
+    }
+
+    string? FindTrackKeyInFolder(long folderId, string relativeWithOptionalCue)
+    {
+        foreach (var track in _app.Library.Snapshot.ByKey.Values)
+        {
+            if (track.FolderId != folderId) continue;
+            var trackRel = track.RelativePath.Replace('\\', '/') + (track.CueTrackNo is { } n ? $"#{n:00}" : "");
+            if (string.Equals(trackRel, relativeWithOptionalCue, StringComparison.OrdinalIgnoreCase))
+                return track.TrackKey;
+        }
+        return null;
+    }
+
+    bool ResolveForeignFolderPlaybacks(GroupContext context)
+    {
+        var changed = false;
+        foreach (var row in _app.Db.FolderPlaybacks())
+        {
+            if (!row.TrackKey.StartsWith("foreign:", StringComparison.Ordinal)) continue;
+            var foreignRef = row.TrackKey[8..];
+            var matched = context.Match(foreignRef);
+            if (matched is null && context.FolderCollections is { } fc && fc.TryGetValue(row.FolderId, out var cid))
+            {
+                var prefix = "collection:" + cid + "/";
+                if (foreignRef.StartsWith(prefix, StringComparison.Ordinal))
+                    matched = FindTrackKeyInFolder(row.FolderId, foreignRef[prefix.Length..]);
+            }
+            if (matched is not null)
+            {
+                _app.Db.SetFolderPlayback(row.FolderId, row.Dir, matched, row.PositionMs, row.UpdatedAt);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    void AddFolderPlaybackSeeds(GroupContext context, Dictionary<string, GroupSeed> result, HashSet<string>? onlyKeys = null)
+    {
+        if (context.FolderCollections is not { Count: > 0 } folderCollections) return;
+        foreach (var row in _app.Db.FolderPlaybacks())
+        {
+            if (!folderCollections.TryGetValue(row.FolderId, out var collectionId)) continue;
+            var dir = Library.LibraryDb.NormalizeFolderDir(row.Dir);
+            var key = GroupUserData.FolderPlaybackPrefix + "collection:" + collectionId + "/" + dir;
+            if (onlyKeys is not null && !onlyKeys.Contains(key)) continue;
+            if (!GroupUserData.ValidFolderPlaybackKey(key)) continue;
+            var folderRefPrefix = "collection:" + collectionId + "/" + dir;
+            string? relTrack = null;
+            if (row.TrackKey.StartsWith("foreign:", StringComparison.Ordinal))
+            {
+                var foreignRef = row.TrackKey[8..];
+                if (foreignRef.StartsWith(folderRefPrefix, StringComparison.Ordinal))
+                    relTrack = foreignRef[folderRefPrefix.Length..];
+            }
+            else if (_app.Library.ByKey(row.TrackKey) is { } track && track.FolderId == row.FolderId)
+            {
+                var trackRel = track.RelativePath.Replace('\\', '/') + (track.CueTrackNo is { } n ? $"#{n:00}" : "");
+                if (dir.Length == 0) relTrack = trackRel;
+                else if (trackRel.StartsWith(dir, StringComparison.OrdinalIgnoreCase)) relTrack = trackRel[dir.Length..];
+            }
+            if (string.IsNullOrEmpty(relTrack) || !GroupUserData.IsCoverReference(folderRefPrefix + relTrack)) continue;
+            result[key] = new GroupSeed(GroupUserData.FormatFolderPlaybackPayload(relTrack, row.PositionMs), row.UpdatedAt);
+        }
+    }
+
+    void ApplyFolderPlaybackMutation(GroupContext context, Dictionary<string, long> collectionFolders, GroupMutation mutation)
+    {
+        if (GroupUserData.TryParseFolderPlaybackKey(mutation.Key) is not { } parsed) return;
+        if (!collectionFolders.TryGetValue(parsed.CollectionId, out var folderId)) return;
+        var remoteStamp = mutation.Version.Clock.PhysicalMs;
+        var existing = _app.Db.GetFolderPlayback(folderId, parsed.Dir);
+        if (existing is not null && existing.UpdatedAt > remoteStamp) return;
+        if (mutation.Payload is null)
+        {
+            if (existing is not null) _app.Db.DeleteFolderPlayback(folderId, parsed.Dir);
+            return;
+        }
+        if (GroupUserData.TryParseFolderPlaybackPayload(mutation.Payload) is not { } pb) return;
+        var fullRef = "collection:" + parsed.CollectionId + "/" + parsed.Dir + pb.Track;
+        var matched = context.Match(fullRef) ?? FindTrackKeyInFolder(folderId, parsed.Dir + pb.Track);
+        var trackKey = matched ?? ("foreign:" + fullRef);
+        if (existing is not null && existing.TrackKey == trackKey && existing.PositionMs == pb.PositionMs && existing.UpdatedAt == remoteStamp) return;
+        _app.Db.SetFolderPlayback(folderId, parsed.Dir, trackKey, pb.PositionMs, remoteStamp);
     }
     long NewestLocalTimestamp()
     {
@@ -105,11 +197,18 @@ public sealed partial class SyncFeature
         var stamp=Math.Max(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),newest+1);
         var nonCache=new List<GroupMutation>();
         var languageInputs=new List<JsonObject>();
+        Dictionary<string, long>? collectionFolders = null;
         foreach(var mutation in mutations)
         {
             if (GroupUserData.IsFolderCover(mutation.Key))
             {
                 _app.Library.SyncRows.Put("folder-pending", mutation.Key, mutation.Payload ?? "");
+                continue;
+            }
+            if (GroupUserData.IsFolderPlayback(mutation.Key))
+            {
+                collectionFolders ??= (context.FolderCollections ?? []).ToDictionary(p => p.Value, p => p.Key, StringComparer.Ordinal);
+                ApplyFolderPlaybackMutation(context, collectionFolders, mutation);
                 continue;
             }
             if (GroupUserData.IsArtistCover(mutation.Key))
@@ -276,6 +375,7 @@ public sealed partial class SyncFeature
         var result=FlattenUserData(context);
         coversChanged = _app.Library.ArtistCovers.Project(result, context.References, context.Match);
         coversChanged |= ProjectFolderCovers(context, result);
+        AddFolderPlaybackSeeds(context, result);
         AddLanguageSeeds(context,result,null);
         AddFeatureSeeds(context,result,null);
         return result;
@@ -284,11 +384,13 @@ public sealed partial class SyncFeature
     {
         bool hasComplexNonCache=false, hasCovers=false;
         List<string>? simpleKeys=null;
+        HashSet<string>? folderPlaybackKeys=null;
         HashSet<string>? languageTracks=null;
         HashSet<string>? featureTracks=null;
         foreach(var mutation in mutations)
         {
             if (GroupUserData.IsFolderCover(mutation.Key)) continue;
+            if (GroupUserData.IsFolderPlayback(mutation.Key)) { (folderPlaybackKeys ??= new(StringComparer.Ordinal)).Add(mutation.Key); continue; }
             if (GroupUserData.IsArtistCover(mutation.Key)) { hasCovers=true; continue; }
             if(!GroupUserData.IsCache(mutation.Key))
             {
@@ -325,6 +427,7 @@ public sealed partial class SyncFeature
             }
         }
         if(hasCovers)_app.Library.ArtistCovers.Project(result,context.References,context.Match);
+        if(folderPlaybackKeys is not null)AddFolderPlaybackSeeds(context,result,folderPlaybackKeys);
         if(languageTracks is not null)AddLanguageSeeds(context,result,languageTracks);
         if(featureTracks is not null)AddFeatureSeeds(context,result,featureTracks);
         return result;

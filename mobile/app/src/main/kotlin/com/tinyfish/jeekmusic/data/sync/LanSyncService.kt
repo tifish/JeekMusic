@@ -364,6 +364,14 @@ class LanSyncService @Inject constructor(
         store.isPeerSyncEnabled(mappingPeer(mapping))
     private val fileSynchronizer by lazy { LanFileSynchronizer(context,fileDatabase,playing,localFileIndex) }
     private val automation by lazy { LanAutoSync(context,scope,this) }
+    @Volatile private var lastFolderPlaybackHintMs = 0L
+    internal fun notifyFolderPlaybackChanged() {
+        if (store.syncEnabledPeers().isEmpty()) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastFolderPlaybackHintMs < 15_000L) return
+        lastFolderPlaybackHintMs = now
+        automation.hint("folder_playback")
+    }
     val schedule get()=automation.state
     fun initializeAutomation()=automation.initialize()
     internal fun isSyncRunning()=job?.isCompleted==false
@@ -1118,6 +1126,7 @@ class LanSyncService @Inject constructor(
                     collectionId,
                 )
                 store.setLocalFolderEnabled(collectionId, true)
+                sync.reapplyCollectionFolderPlayback(collectionId)
                 store.upsertLocalFolderCatalog(sync.lanDeviceId())
                 reconcileMeshMappings()
                 matchedMappings = store.mappings().filter { LanMappingTargets.isCurrent(it) && it.optString("collectionId") == collectionId }

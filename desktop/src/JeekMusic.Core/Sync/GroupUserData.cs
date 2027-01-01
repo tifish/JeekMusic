@@ -15,6 +15,42 @@ public static class GroupUserData
     public static bool ValidFolderKey(string key) => IsFolderCover(key) && key.EndsWith('/') &&
         IsCoverReference(key[FolderCoverPrefix.Length..] + "x");
 
+    public const string FolderPlaybackPrefix = "folder-playback:";
+    public static bool IsFolderPlayback(string key) => key.StartsWith(FolderPlaybackPrefix, StringComparison.Ordinal);
+    public static bool ValidFolderPlaybackKey(string key) => IsFolderPlayback(key) && key.EndsWith('/') &&
+        IsCoverReference(key[FolderPlaybackPrefix.Length..] + "x");
+
+    public static (string CollectionId, string Dir)? TryParseFolderPlaybackKey(string key)
+    {
+        if (!ValidFolderPlaybackKey(key)) return null;
+        const string prefix = "collection:";
+        var rest = key[FolderPlaybackPrefix.Length..];
+        var slash = rest.IndexOf('/');
+        if (!rest.StartsWith(prefix, StringComparison.Ordinal) || slash <= prefix.Length) return null;
+        return (rest[prefix.Length..slash], rest[(slash + 1)..]);
+    }
+
+    public static string FormatFolderPlaybackPayload(string relativeTrack, long positionMs) =>
+        Canonical(new JsonObject { ["position_ms"] = Math.Max(0, positionMs), ["track"] = relativeTrack });
+
+    public static (string Track, long PositionMs)? TryParseFolderPlaybackPayload(string? payload)
+    {
+        if (string.IsNullOrEmpty(payload)) return null;
+        try
+        {
+            if (ParsePayload(payload) is not JsonObject obj || obj.Count != 2) return null;
+            if (obj["track"] is not JsonValue tv || !tv.TryGetValue<string>(out var track) || track.Length == 0) return null;
+            if (obj["position_ms"] is not JsonValue pv) return null;
+            long pos;
+            if (pv.TryGetValue<long>(out var wide)) pos = wide;
+            else if (pv.TryGetValue<int>(out var narrow)) pos = narrow;
+            else return null;
+            if (pos < 0 || pos > GroupSyncContract.MaxInteger) return null;
+            return (track, pos);
+        }
+        catch (Exception e) when (e is GroupSyncException or JsonException) { return null; }
+    }
+
     public const string ArtistCoverPrefix = "artist-cover:";
     public static bool IsArtistCover(string key) => key.StartsWith(ArtistCoverPrefix, StringComparison.Ordinal);
 
@@ -140,6 +176,21 @@ public static class GroupUserData
                         !Convert.TryFromBase64String(image, new byte[image.Length / 4 * 3], out var size) || size == 0) throw Invalid();
                 }
             }
+            else if (IsFolderPlayback(key))
+            {
+                if (!ValidFolderPlaybackKey(key)) throw Invalid();
+                if (mutation.Payload is not null)
+                {
+                    if (value is not JsonObject pb || pb.Count != 2) throw Invalid();
+                    var track = Text(pb["track"]);
+                    if (track.Length == 0 || !IsCoverReference(key[FolderPlaybackPrefix.Length..] + track)) throw Invalid();
+                    long pos;
+                    if (pb["position_ms"] is JsonValue pv && pv.TryGetValue<long>(out var wide)) pos = wide;
+                    else if (pb["position_ms"] is JsonValue pvi && pvi.TryGetValue<int>(out var narrow)) pos = narrow;
+                    else throw Invalid();
+                    if (pos < 0 || pos > GroupSyncContract.MaxInteger) throw Invalid();
+                }
+            }
             else if (IsArtistCover(key))
             {
                 if (mutation.Payload is not null && !IsCoverReference(Text(value))) throw Invalid();
@@ -240,6 +291,8 @@ public static class GroupUserData
         var prefix = "collection:" + collectionId + "/";
         if (IsFolderCover(key))
             return key.AsSpan(FolderCoverPrefix.Length).StartsWith(prefix, StringComparison.Ordinal);
+        if (IsFolderPlayback(key))
+            return key.AsSpan(FolderPlaybackPrefix.Length).StartsWith(prefix, StringComparison.Ordinal);
         if (key.StartsWith("offset:", StringComparison.Ordinal))
             return key.AsSpan(7).StartsWith(prefix, StringComparison.Ordinal);
         if (TryParseTagKey(key) is { } tag)

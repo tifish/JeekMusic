@@ -240,7 +240,14 @@ class QueueController(
      * 播放 [tracks]（来自 [source] 的列表，按列表顺序），从 [startIndex] 开始；[startIndex] 为 null 时从头开始，随机时随机挑一首。
      * [shuffle] 为 null 时保持当前的随机模式。手动添加、还没播的歌保留在当前歌曲后面。
      */
-    fun play(source: QueueSource, title: String, tracks: List<TrackEntity>, startIndex: Int?, shuffle: Boolean?) {
+    fun play(
+        source: QueueSource,
+        title: String,
+        tracks: List<TrackEntity>,
+        startIndex: Int?,
+        shuffle: Boolean?,
+        startPositionMs: Long = 0L,
+    ) {
         if (tracks.isEmpty()) return
         beginPlay()
         val random = shuffle ?: player.shuffleModeEnabled
@@ -275,7 +282,7 @@ class QueueController(
 
         setShuffle(random)
         withWindowMutation {
-            player.setMediaItems(windowItems, current - windowStart, 0)
+            player.setMediaItems(windowItems, current - windowStart, startPositionMs.coerceAtLeast(0L))
         }
         player.prepare()
         player.play()

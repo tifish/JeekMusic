@@ -224,3 +224,25 @@ data class TrackTagEntity(
 @Entity(tableName = "tag_review")
 data class TagReviewEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0,
     @ColumnInfo(name = "track_key") val trackKey: String, val record: String)
+
+/** 每个文件夹单独记录的上次播放曲目与位置（支持按 LWW 跨端 Mesh 同步）。 */
+@Entity(
+    tableName = "folder_playback",
+    primaryKeys = ["folder_id", "dir"],
+    foreignKeys = [
+        ForeignKey(
+            entity = LibraryFolderEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["folder_id"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+)
+data class FolderPlaybackEntity(
+    @ColumnInfo(name = "folder_id") val folderId: Long,
+    /** 相对于所属音乐文件夹根目录的子目录路径（正斜杠；根目录为空串，子目录以 "/" 结尾）。 */
+    val dir: String,
+    @ColumnInfo(name = "track_key") val trackKey: String,
+    @ColumnInfo(name = "position_ms") val positionMs: Long,
+    @ColumnInfo(name = "updated_at") val updatedAt: Long,
+)

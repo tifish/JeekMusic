@@ -68,6 +68,8 @@ class PlaybackService : MediaLibraryService() {
     @Inject lateinit var playbackLog: PlaybackLog
     @Inject lateinit var uriResolver: com.tinyfish.jeekmusic.data.scanner.AudioUriResolver
     @Inject lateinit var logicalQueueStore: LogicalQueueStore
+    @Inject lateinit var folderPlayback: FolderPlaybackStore
+    @Inject lateinit var lanSync: com.tinyfish.jeekmusic.data.sync.LanSyncService
 
     private val scope = CoroutineScope(
         SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, error ->
@@ -436,6 +438,27 @@ class PlaybackService : MediaLibraryService() {
         scope.launch { persistence.saveState(index, position, shuffle, repeat) }
     }
 
+    private fun captureFolderPlaybackSnapshot(player: Player): Triple<QueueSource.Folder, Long, Long>? {
+        if (restoring || !::queue.isInitialized) return null
+        val source = queue.context?.source as? QueueSource.Folder ?: return null
+        val current = player.currentMediaItem ?: return null
+        if (MediaItemMapper.isManual(current)) return null
+        val trackId = MediaItemMapper.trackId(current.mediaId) ?: return null
+        val posMs = player.currentPosition.coerceAtLeast(0L)
+        return Triple(source, trackId, posMs)
+    }
+
+    private fun recordFolderPlayback(player: Player, notifySync: Boolean) {
+        val snapshot = captureFolderPlaybackSnapshot(player) ?: return
+        val (source, trackId, posMs) = snapshot
+        scope.launch(Dispatchers.IO) {
+            val track = trackDao.byId(trackId) ?: return@launch
+            if (folderPlayback.record(source, track, posMs) && notifySync) {
+                lanSync.notifyFolderPlaybackChanged()
+            }
+        }
+    }
+
     private fun savePositionBlocking() {
         val player = session?.player ?: return
         val pendingQueue = saveQueueJob?.isActive == true
@@ -450,12 +473,19 @@ class PlaybackService : MediaLibraryService() {
         val saveModes = modeRestored || modeTouched
         val shuffle = player.shuffleModeEnabled
         val repeat = player.repeatMode
+        val folderSnapshot = captureFolderPlaybackSnapshot(player)
         runCatching {
-            runBlocking {
+            runBlocking(Dispatchers.IO) {
                 if (items != null) persistence.saveQueue(items)
                 if (player.mediaItemCount > 0) {
                     if (saveModes) persistence.saveState(index, position, shuffle, repeat)
                     else persistence.savePosition(index, position)
+                }
+                if (folderSnapshot != null) {
+                    val (source, trackId, posMs) = folderSnapshot
+                    trackDao.byId(trackId)?.let { track ->
+                        folderPlayback.record(source, track, posMs)
+                    }
                 }
             }
         }
@@ -469,7 +499,21 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            if (!restoring) saveState(player)
+            if (!restoring) {
+                saveState(player)
+                recordFolderPlayback(player, notifySync = true)
+            }
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            if (!restoring && reason == Player.DISCONTINUITY_REASON_SEEK) {
+                saveState(player)
+                recordFolderPlayback(player, notifySync = true)
+            }
         }
 
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
@@ -491,10 +535,12 @@ class PlaybackService : MediaLibraryService() {
                     while (isActive) {
                         delay(10_000)
                         saveState(player)
+                        recordFolderPlayback(player, notifySync = false)
                     }
                 }
             } else if (!restoring) {
                 saveState(player)
+                recordFolderPlayback(player, notifySync = true)
             }
         }
 
@@ -588,6 +634,7 @@ class PlaybackService : MediaLibraryService() {
                 PlaybackCommands.FOLLOW_SOURCE -> {
                     val source = QueueSource.decode(args.getString(PlaybackCommands.EXTRA_SOURCE))
                         ?: return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
+                    recordFolderPlayback(session.player, notifySync = true)
                     queue.follow(source, args.getString(PlaybackCommands.EXTRA_SOURCE_TITLE).orEmpty())
                 }
                 PlaybackCommands.PLAY_FILTERED -> return handlePlayFiltered(session.player, args)
@@ -597,8 +644,24 @@ class PlaybackService : MediaLibraryService() {
                     val title = args.getString(PlaybackCommands.EXTRA_SOURCE_TITLE).orEmpty()
                     val start = args.getInt(PlaybackCommands.EXTRA_START, -1).takeIf { it >= 0 }
                     val shuffle = if (args.containsKey(PlaybackCommands.EXTRA_SHUFFLE)) args.getBoolean(PlaybackCommands.EXTRA_SHUFFLE) else null
+                    recordFolderPlayback(session.player, notifySync = true)
                     val version = queue.beginPlay()
-                    withTracks(args) { if (queue.isCurrentRequest(version)) queue.play(source, title, it, start, shuffle) }
+                    withTracks(args) { tracks ->
+                        if (!queue.isCurrentRequest(version)) return@withTracks
+                        if (start == null && shuffle != true && source is QueueSource.Folder) {
+                            scope.launch {
+                                val resume = withContext(Dispatchers.IO) { folderPlayback.resolveResume(source, tracks) }
+                                if (!queue.isCurrentRequest(version)) return@launch
+                                if (resume != null) {
+                                    queue.play(source, title, tracks, resume.first, shuffle, startPositionMs = resume.second)
+                                } else {
+                                    queue.play(source, title, tracks, null, shuffle)
+                                }
+                            }
+                        } else {
+                            queue.play(source, title, tracks, start, shuffle)
+                        }
+                    }
                 }
                 PlaybackCommands.PLAY_NEXT -> withTracks(args) { queue.playNext(it) }
                 PlaybackCommands.ADD_TO_QUEUE -> withTracks(args) { queue.addToQueue(it) }

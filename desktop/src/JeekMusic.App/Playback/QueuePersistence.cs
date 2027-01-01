@@ -18,25 +18,38 @@ public sealed class QueuePersistence : IDisposable
     readonly Action _onQueueChanged;
     readonly Action _onStateChanged;
     readonly Action _onModeChanged;
+    readonly Action<Track?> _onTrackChanged;
+    readonly Action _onSeeked;
+    readonly Action _onBeforePlaybackChange;
+    bool _restoring;
     bool _disposed;
+
+    /// <summary>某个文件夹的播放曲目或位置在离散节点发生变化（切歌、seek、暂停、切源），供 Mesh 同步节流捕获。</summary>
+    public event Action? FolderPlaybackChanged;
 
     public QueuePersistence(LibraryDb db, PlayerService player)
     {
         _db = db;
         _player = player;
         _debounce = UiTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, () => { _debounce!.Stop(); if (!_disposed) SaveQueue(); });
-        _progress = UiTimer(TimeSpan.FromSeconds(10), DispatcherPriority.Background, () => { if (!_disposed) SavePosition(); });
+        _progress = UiTimer(TimeSpan.FromSeconds(10), DispatcherPriority.Background, () => { if (!_disposed) SavePosition(notifySync: false); });
         _onQueueChanged = () => { if (_disposed) return; _debounce.Stop(); _debounce.Start(); };
         _onStateChanged = () =>
         {
             if (_disposed) return;
             if (player.IsPlaying) { if (!_progress.IsEnabled) _progress.Start(); }
-            else { _progress.Stop(); SavePosition(); }
+            else { _progress.Stop(); SavePosition(notifySync: true); }
         };
         _onModeChanged = () => { if (!_disposed) SaveModes(); };
+        _onTrackChanged = _ => { if (!_disposed && !_restoring) SaveFolderPlayback(notifySync: true); };
+        _onSeeked = () => { if (!_disposed && !_restoring) SavePosition(notifySync: true); };
+        _onBeforePlaybackChange = () => { if (!_disposed && !_restoring) SaveFolderPlayback(notifySync: true); };
         player.Queue.Changed += _onQueueChanged;
         player.StateChanged += _onStateChanged;
         player.ModeChanged += _onModeChanged;
+        player.TrackChanged += _onTrackChanged;
+        player.Seeked += _onSeeked;
+        player.BeforePlaybackChange += _onBeforePlaybackChange;
         RestoreModes();
     }
 
@@ -47,6 +60,9 @@ public sealed class QueuePersistence : IDisposable
         _player.Queue.Changed -= _onQueueChanged;
         _player.StateChanged -= _onStateChanged;
         _player.ModeChanged -= _onModeChanged;
+        _player.TrackChanged -= _onTrackChanged;
+        _player.Seeked -= _onSeeked;
+        _player.BeforePlaybackChange -= _onBeforePlaybackChange;
         _debounce.Stop();
         _progress.Stop();
     }
@@ -66,7 +82,7 @@ public sealed class QueuePersistence : IDisposable
         _db.SetValue("queue_repeat", q.Repeat.ToString());
         _db.SetValue("queue_context", q.Context?.Source.Encode());
         _db.SetValue("queue_context_title", q.Context?.Title);
-        SavePosition();
+        SavePosition(notifySync: false);
     }
 
     public void SaveModes()
@@ -76,8 +92,52 @@ public sealed class QueuePersistence : IDisposable
         _db.SetValue("queue_repeat", q.Repeat.ToString());
     }
 
-    public void SavePosition() =>
+    public void SavePosition() => SavePosition(notifySync: false);
+
+    void SavePosition(bool notifySync)
+    {
         _db.SetValue("queue_position_ms", ((long)_player.Position.TotalMilliseconds).ToString(CultureInfo.InvariantCulture));
+        SaveFolderPlayback(notifySync);
+    }
+
+    public void SaveFolderPlayback(bool notifySync = false)
+    {
+        if (_restoring) return;
+        if (_player.Queue.Context?.Source is not QueueSource.Folder folder) return;
+        if (_player.Queue.Current is not { Manual: false } entry) return;
+        if (_player.CurrentTrack is not { } track || track.Id != entry.TrackId) return;
+        if (track.FolderId != folder.FolderId) return;
+        var normFolderDir = LibraryDb.NormalizeFolderDir(folder.Dir);
+        var normTrackDir = LibraryDb.NormalizeFolderDir(track.Dir);
+        if (normFolderDir.Length > 0 && !normTrackDir.StartsWith(normFolderDir, StringComparison.OrdinalIgnoreCase)) return;
+
+        var posMs = Math.Max(0L, (long)_player.Position.TotalMilliseconds);
+        var existing = _db.GetFolderPlayback(folder.FolderId, normFolderDir);
+        if (existing is not null && existing.TrackKey == track.TrackKey && existing.PositionMs == posMs) return;
+
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var updatedAt = existing is null ? now : Math.Max(now, existing.UpdatedAt + 1);
+        _db.SetFolderPlayback(folder.FolderId, normFolderDir, track.TrackKey, posMs, updatedAt);
+        if (notifySync) FolderPlaybackChanged?.Invoke();
+    }
+
+    /// <summary>解析文件夹上次播放的曲目索引与位置；若无记录或曲目已删/不在当前列表中则返回 null 以平滑回退。</summary>
+    public (int Index, TimeSpan Position)? ResolveFolderResume(QueueSource.Folder folder, IReadOnlyList<Track> tracks)
+    {
+        if (tracks.Count == 0) return null;
+        var saved = _db.GetFolderPlayback(folder.FolderId, folder.Dir);
+        if (saved is null || string.IsNullOrEmpty(saved.TrackKey)) return null;
+        var index = -1;
+        for (var i = 0; i < tracks.Count; i++)
+        {
+            if (tracks[i].TrackKey == saved.TrackKey) { index = i; break; }
+        }
+        if (index < 0) return null;
+        var durationMs = tracks[index].DurationMs;
+        var maxMs = durationMs > 1000 ? durationMs - 1000 : 0;
+        var clampedMs = Math.Clamp(saved.PositionMs, 0, maxMs);
+        return (index, TimeSpan.FromMilliseconds(clampedMs));
+    }
 
     public void RestoreModes()
     {
@@ -108,6 +168,8 @@ public sealed class QueuePersistence : IDisposable
         if (entries.Count == 0) { RestoreModes(); return; }
         var context = QueueSource.Decode(_db.GetValue("queue_context")) is { } source ? new QueueContext(source, _db.GetValue("queue_context_title") ?? "") : null;
         var position = long.TryParse(_db.GetValue("queue_position_ms"), out var ms) ? TimeSpan.FromMilliseconds(ms) : TimeSpan.Zero;
-        _player.Restore(entries, Math.Min(newIndex, entries.Count - 1), shuffle, repeat, context, position, newAnchor);
+        _restoring = true;
+        try { _player.Restore(entries, Math.Min(newIndex, entries.Count - 1), shuffle, repeat, context, position, newAnchor); }
+        finally { _restoring = false; }
     }
 }

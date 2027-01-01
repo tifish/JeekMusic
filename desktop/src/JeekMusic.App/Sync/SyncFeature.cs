@@ -21,6 +21,7 @@ public sealed partial class SyncFeature : IFeature
     Shell _shell = null!;
     JsonObject _device = null!;
     DispatcherTimer _timer = null!;
+    DispatcherTimer? _folderPlaybackTimer;
     readonly SemaphoreSlim _mergeGate = new(1,1);
     bool _running, _again, _stopped, _restoreDeclined;
     volatile bool _applying;
@@ -51,6 +52,7 @@ public sealed partial class SyncFeature : IFeature
         _device["app_version"] = typeof(SyncFeature).Assembly.GetName().Version?.ToString();
         File.WriteAllText(AppPaths.Device, _device.ToJsonString());
         _timer = UiTimer(TimeSpan.FromSeconds(2), DispatcherPriority.Background, () => { _timer.Stop(); _ = SynchronizeScheduled(); });
+        _folderPlaybackTimer = UiTimer(TimeSpan.FromSeconds(5), DispatcherPriority.Background, () => { _folderPlaybackTimer?.Stop(); Schedule(); });
         app.GroupSync.Bind(this);
         app.Library.SnapshotChanged += Schedule;
         app.Library.SyncFolderChanged += _ => Dispatcher.UIThread.Post(Schedule);
@@ -59,6 +61,7 @@ public sealed partial class SyncFeature : IFeature
         app.Lyrics.OffsetChanged += Schedule;
         app.CoverArt.ArtistCoverEdited += Schedule;
         app.CoverArt.FolderCoverEdited += Schedule;
+        app.QueuePersistence.FolderPlaybackChanged += ScheduleFolderPlaybackSync;
         app.Settings.Changed += c => { if (c == "rules") Schedule(); };
         AnalysisFeature.Current.ResultsChanged += Schedule;
         app.SingingLanguages.Changed += Schedule;
@@ -84,9 +87,17 @@ public sealed partial class SyncFeature : IFeature
         _timer.Stop(); _timer.Start();
     }
 
+    void ScheduleFolderPlaybackSync()
+    {
+        if (_stopped || _applying || _folderPlaybackTimer is null) return;
+        _folderPlaybackTimer.Stop();
+        _folderPlaybackTimer.Start();
+    }
+
     void Stop()
     {
         _timer.Stop();
+        _folderPlaybackTimer?.Stop();
         lock (_fileGate)
         {
             _stopped = true;

@@ -137,6 +137,8 @@ public sealed partial class PlayerService : IDisposable
     public event Action? ModeChanged;
     /// <summary>换了一首歌（包括自动播到下一首）。</summary>
     public event Action<Track?>? TrackChanged;
+    /// <summary>切歌单 / 切文件夹或替换队列前触发，便于持久化当前文件夹的最后播放位置。</summary>
+    public event Action? BeforePlaybackChange;
     /// <summary>一次有效的开始/恢复/重播或自然换歌。内部输出重建不产生新的定位请求。</summary>
     public event Action<Track>? PlaybackStarted;
 
@@ -249,13 +251,14 @@ public sealed partial class PlayerService : IDisposable
     // ── 命令 ──
 
     /// <summary>播放一个列表（需求 G-3、P-15）。</summary>
-    public void Play(QueueContext? context, IReadOnlyList<long> ids, int? startIndex, bool? shuffle = null)
+    public void Play(QueueContext? context, IReadOnlyList<long> ids, int? startIndex, bool? shuffle = null, TimeSpan? startPosition = null)
     {
+        BeforePlaybackChange?.Invoke();
         CancelSourceSwitch(resync: false);
         var previousShuffle = Queue.Shuffle;
         Queue.Play(context, ids, startIndex, shuffle);
         if (Queue.Shuffle != previousShuffle) ModeChanged?.Invoke();
-        LoadCurrent(play: true, reveal: true);
+        LoadCurrent(play: true, start: startPosition, reveal: true);
     }
 
     public void PlayNext(IReadOnlyList<long> ids)

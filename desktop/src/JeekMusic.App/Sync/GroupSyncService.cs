@@ -137,6 +137,7 @@ public sealed partial class GroupSyncService
             result["meshFolderProtocol"] = MeshFolderCatalog.ProtocolVersion;
             result["artistCoverProtocol"] = 1;
             result["folderCoverProtocol"] = 1;
+            result["folderPlaybackProtocol"] = 1;
             result["storage"] = app.Library.SyncRows.StorageStatus();
             result["storage"]!["cacheWriteRetries"] = Interlocked.Read(ref cacheWriteRetries);
             result["joined"] = active;
@@ -267,6 +268,17 @@ public sealed partial class GroupSyncService
         {
             if (!mesh.Active) return;
             app.Db.InTransaction(() => mesh.ForgetCollectionProjection(collectionId));
+            projectedLibraryVersion = -1;
+        }
+    }
+
+    internal void ReapplyCollectionFolderPlayback(string collectionId)
+    {
+        if (string.IsNullOrEmpty(collectionId)) return;
+        lock (frameGate)
+        {
+            if (!mesh.Active) return;
+            app.Db.InTransaction(() => mesh.ReapplyCollectionFolderPlayback(collectionId));
             projectedLibraryVersion = -1;
         }
     }
@@ -622,7 +634,9 @@ public sealed partial class GroupSyncService
             // subsequent pages read directly from the SQLite cursor index without rescanning the library.
             var needsCapture = afterSeq == 0 || request["refresh"]?.GetValue<bool>() == true;
             var includeCovers = N(request["artistCoverProtocol"]) == 1;
-            return Frame(() => mesh.PullPage(afterSeq, limit, includeCovers, N(request["folderCoverProtocol"]) == 1), authorization, captureLocal: needsCapture, applyPending: false);
+            var includeFolderCovers = N(request["folderCoverProtocol"]) == 1;
+            var includeFolderPlayback = N(request["folderPlaybackProtocol"]) == 1;
+            return Frame(() => mesh.PullPage(afterSeq, limit, includeCovers, includeFolderCovers, includeFolderPlayback), authorization, captureLocal: needsCapture, applyPending: false);
         }
 
         if (operation == "mesh_push")
@@ -762,7 +776,11 @@ public sealed partial class GroupSyncService
             // A peer upgraded from a filtered stream must also receive choices before its old cursor.
             var covers = N(caps["artistCoverProtocol"]) == 1;
             var folders = N(caps["folderCoverProtocol"]) == 1;
-            var cursorKey = folders ? "folder-cover-v1:" + remoteDeviceId : covers ? "artist-cover-v1:" + remoteDeviceId : remoteDeviceId;
+            var folderPlayback = N(caps["folderPlaybackProtocol"]) == 1;
+            var cursorKey = folderPlayback ? "folder-playback-v1:" + remoteDeviceId
+                : folders ? "folder-cover-v1:" + remoteDeviceId
+                : covers ? "artist-cover-v1:" + remoteDeviceId
+                : remoteDeviceId;
             var cursor = await Task.Run(() => { lock (app.Db.Gate) return mesh.ReadPeerCursor(cursorKey); }, cancellation);
             var pullSeq = cursor.PullSeq;
             var pushSeq = cursor.PushSeq;
@@ -773,7 +791,7 @@ public sealed partial class GroupSyncService
                 var pullArgs = new JsonObject
                 {
                     ["meshSyncProtocol"] = 1,
-                    ["artistCoverProtocol"] = 1, ["folderCoverProtocol"] = 1,
+                    ["artistCoverProtocol"] = 1, ["folderCoverProtocol"] = 1, ["folderPlaybackProtocol"] = 1,
                     ["afterSeq"] = pullSeq,
                     ["limit"] = MeshJournal.PageSize,
                 };
@@ -786,7 +804,7 @@ public sealed partial class GroupSyncService
                     remoteIncarnation = inc;
                     pullSeq = 0;
                     pushSeq = 0;
-                    page = await client.Call("mesh_pull", new JsonObject { ["meshSyncProtocol"] = 1, ["artistCoverProtocol"] = 1, ["folderCoverProtocol"] = 1, ["afterSeq"] = 0, ["limit"] = MeshJournal.PageSize, ["refresh"] = true }, cancellation);
+                    page = await client.Call("mesh_pull", new JsonObject { ["meshSyncProtocol"] = 1, ["artistCoverProtocol"] = 1, ["folderCoverProtocol"] = 1, ["folderPlaybackProtocol"] = 1, ["afterSeq"] = 0, ["limit"] = MeshJournal.PageSize, ["refresh"] = true }, cancellation);
                 }
                 else if (inc.Length > 0)
                 {
@@ -798,7 +816,7 @@ public sealed partial class GroupSyncService
                     .ToArray();
                 if (rows.Length > 0)
                 {
-                    await Task.Run(() => Frame(() => mesh.MergeIncoming(rows), captureLocal: rows.Any(m => GroupUserData.IsArtistCover(m.Key) || GroupUserData.IsFolderCover(m.Key)), applyPending: true), cancellation);
+                    await Task.Run(() => Frame(() => mesh.MergeIncoming(rows), captureLocal: rows.Any(m => GroupUserData.IsArtistCover(m.Key) || GroupUserData.IsFolderCover(m.Key) || GroupUserData.IsFolderPlayback(m.Key)), applyPending: true), cancellation);
                 }
                 pullSeq = Integer(page, "next");
                 if (page["hasMore"]?.GetValue<bool>() != true) break;
@@ -806,7 +824,7 @@ public sealed partial class GroupSyncService
 
             for (int batch = 0; batch < 200; batch++)
             {
-                var localPage = await Task.Run(() => { lock (app.Db.Gate) return mesh.PullPage(pushSeq, MeshJournal.PageSize, covers, folders); }, cancellation);
+                var localPage = await Task.Run(() => { lock (app.Db.Gate) return mesh.PullPage(pushSeq, MeshJournal.PageSize, covers, folders, folderPlayback); }, cancellation);
                 var rows = localPage["rows"]!.AsArray().OfType<JsonObject>().ToArray();
                 if (rows.Length == 0)
                 {

@@ -143,7 +143,15 @@ public partial class MainWindow
     {
         var list = ListBuilder.Tracks(_app.Library.Snapshot, source, _app.Settings.Current, _app.Playlists);
         if (list.Count == 0) return;
-        _app.Player.Play(new QueueContext(source, title), list.Select(t => t.Id).ToList(), null, shuffle);
+        int? startIndex = null;
+        TimeSpan? startPosition = null;
+        if (shuffle != true && source is QueueSource.Folder folder &&
+            _app.QueuePersistence.ResolveFolderResume(folder, list) is { } resume)
+        {
+            startIndex = resume.Index;
+            startPosition = resume.Position;
+        }
+        _app.Player.Play(new QueueContext(source, title), list.Select(t => t.Id).ToList(), startIndex, shuffle, startPosition);
     }
 
     void OpenFolder(NavNode node)

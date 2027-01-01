@@ -132,13 +132,21 @@ public partial class MainWindow : Window
         _app.Player.Play(source is null ? null : new QueueContext(source, _vm.ContentTitle), playable.Select(t => t.Id).ToList(), index, shuffle);
     }
 
-    /// <summary>"播放全部"/"随机播放"（文件夹的更多菜单，同移动端 F-6）。"播放全部"保持当前随机模式。</summary>
+    /// <summary>"播放全部"/"随机播放"（文件夹的更多菜单，同移动端 F-6）。"播放全部"保持当前随机模式；文件夹入口支持按上次记录续播。</summary>
     internal void PlayAll(bool? shuffle)
     {
         var source = _vm.CurrentSource;
         var list = _vm.Rows.Where(r => r.Track is not null).Select(r => r.Track!).ToList();
         if (list.Count == 0) return;
-        _app.Player.Play(source is null ? null : new QueueContext(source, _vm.ContentTitle), list.Select(t => t.Id).ToList(), null, shuffle);
+        int? startIndex = null;
+        TimeSpan? startPosition = null;
+        if (shuffle != true && source is QueueSource.Folder folder &&
+            _app.QueuePersistence.ResolveFolderResume(folder, list) is { } resume)
+        {
+            startIndex = resume.Index;
+            startPosition = resume.Position;
+        }
+        _app.Player.Play(source is null ? null : new QueueContext(source, _vm.ContentTitle), list.Select(t => t.Id).ToList(), startIndex, shuffle, startPosition);
     }
 
     IReadOnlyList<Track> SelectedTracks() =>

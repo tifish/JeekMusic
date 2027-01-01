@@ -141,6 +141,16 @@ public sealed partial class LibraryDb : IDisposable
         CREATE INDEX index_sync_group_row_kind_cursor_key ON sync_group_row(kind,cursor,key);
         INSERT INTO sync_group_row(kind,key,value,cursor) VALUES('quota','global','{"rows":0,"bytes":0}',0);
         """,
+        """
+        CREATE TABLE folder_playback (
+            folder_id INTEGER NOT NULL REFERENCES library_folder(id) ON DELETE CASCADE,
+            dir TEXT NOT NULL,
+            track_key TEXT NOT NULL,
+            position_ms INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(folder_id, dir)
+        );
+        """,
     ];
 
     void Migrate()

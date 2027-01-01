@@ -1136,6 +1136,7 @@ public sealed partial class LanSyncService : IDisposable
                     ["meshFolderProtocol"] = 1,
                     ["artistCoverProtocol"] = 1,
                     ["folderCoverProtocol"] = 1,
+                    ["folderPlaybackProtocol"] = 1,
                     ["meshAuthProtocol"] = 1,
                     ["userDataFormat"] = 3,
                     ["peerScheduleProtocol"] = 1,

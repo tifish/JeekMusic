@@ -689,6 +689,9 @@ interface FileMoveDao {
     @Query("UPDATE OR REPLACE track_tag SET track_key = :newKey WHERE track_key = :oldKey")
     suspend fun moveTags(oldKey: String, newKey: String)
 
+    @Query("UPDATE folder_playback SET track_key = :newKey WHERE track_key = :oldKey")
+    suspend fun moveFolderPlayback(oldKey: String, newKey: String)
+
     @Transaction
     suspend fun move(oldKey: String, newKey: String, folderId: Long, relativePath: String, fileName: String) {
         moveTrack(oldKey, newKey, folderId, relativePath, fileName)
@@ -700,5 +703,21 @@ interface FileMoveDao {
         moveTagOverrides(oldKey, newKey)
         moveTagReviews(oldKey, newKey)
         moveTags(oldKey, newKey)
+        moveFolderPlayback(oldKey, newKey)
     }
+}
+
+@Dao
+interface FolderPlaybackDao {
+    @Query("SELECT * FROM folder_playback WHERE folder_id = :folderId AND dir = :dir")
+    suspend fun get(folderId: Long, dir: String): FolderPlaybackEntity?
+
+    @Query("SELECT * FROM folder_playback")
+    suspend fun all(): List<FolderPlaybackEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: FolderPlaybackEntity)
+
+    @Query("DELETE FROM folder_playback WHERE folder_id = :folderId AND dir = :dir")
+    suspend fun delete(folderId: Long, dir: String)
 }

@@ -15,6 +15,8 @@ public sealed record NavItem(string Type, string? Ref);
 
 public sealed record QueueItemRow(string TrackKey, bool Manual);
 
+public sealed record FolderPlayback(long FolderId, string Dir, string TrackKey, long PositionMs, long UpdatedAt);
+
 /// <summary>智能标签：分析结果（JSON）和物化的标签。</summary>
 public sealed record FeaturesRow(string TrackKey, string Signature, int AnalyzerVersion, string? Data, bool Failed);
 
@@ -323,6 +325,55 @@ public sealed partial class LibraryDb
             tx.Commit();
         }
     }
+
+    // ── 按文件夹播放进度 ──
+
+    public static string NormalizeFolderDir(string? dir)
+    {
+        if (string.IsNullOrEmpty(dir)) return "";
+        var normalized = dir.Replace('\\', '/').TrimStart('/');
+        if (normalized.Length == 0) return "";
+        return normalized.EndsWith('/') ? normalized : normalized + "/";
+    }
+
+    public List<FolderPlayback> FolderPlaybacks()
+    {
+        lock (Gate)
+        {
+            using var cmd = Command("SELECT folder_id, dir, track_key, position_ms, updated_at FROM folder_playback");
+            using var r = cmd.ExecuteReader();
+            var list = new List<FolderPlayback>();
+            while (r.Read())
+                list.Add(new FolderPlayback(r.GetInt64(0), r.GetString(1), r.GetString(2), r.GetInt64(3), r.GetInt64(4)));
+            return list;
+        }
+    }
+
+    public FolderPlayback? GetFolderPlayback(long folderId, string? dir)
+    {
+        var normDir = NormalizeFolderDir(dir);
+        lock (Gate)
+        {
+            using var cmd = Command("SELECT track_key, position_ms, updated_at FROM folder_playback WHERE folder_id = $f AND dir = $d");
+            cmd.Parameters.AddWithValue("$f", folderId);
+            cmd.Parameters.AddWithValue("$d", normDir);
+            using var r = cmd.ExecuteReader();
+            return r.Read() ? new FolderPlayback(folderId, normDir, r.GetString(0), r.GetInt64(1), r.GetInt64(2)) : null;
+        }
+    }
+
+    public void SetFolderPlayback(long folderId, string? dir, string trackKey, long positionMs, long? updatedAt = null)
+    {
+        var normDir = NormalizeFolderDir(dir);
+        var pos = Math.Max(0, positionMs);
+        Exec("""
+            INSERT INTO folder_playback(folder_id, dir, track_key, position_ms, updated_at) VALUES($f, $d, $k, $p, $u)
+            ON CONFLICT(folder_id, dir) DO UPDATE SET track_key = excluded.track_key, position_ms = excluded.position_ms, updated_at = excluded.updated_at
+            """, null, ("$f", folderId), ("$d", normDir), ("$k", trackKey), ("$p", pos), ("$u", updatedAt ?? Now()));
+    }
+
+    public void DeleteFolderPlayback(long folderId, string? dir) =>
+        Exec("DELETE FROM folder_playback WHERE folder_id = $f AND dir = $d", null, ("$f", folderId), ("$d", NormalizeFolderDir(dir)));
 
     // ── 智能标签 ──
 

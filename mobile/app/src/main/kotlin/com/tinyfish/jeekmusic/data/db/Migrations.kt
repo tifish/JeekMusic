@@ -3,6 +3,21 @@ package com.tinyfish.jeekmusic.data.db
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
+val MIGRATION_10_11 = object : Migration(10, 11) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `folder_playback` (" +
+                "`folder_id` INTEGER NOT NULL, " +
+                "`dir` TEXT NOT NULL, " +
+                "`track_key` TEXT NOT NULL, " +
+                "`position_ms` INTEGER NOT NULL, " +
+                "`updated_at` INTEGER NOT NULL, " +
+                "PRIMARY KEY(`folder_id`, `dir`), " +
+                "FOREIGN KEY(`folder_id`) REFERENCES `library_folder`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE)",
+        )
+    }
+}
+
 val MIGRATION_9_10 = object : Migration(9, 10) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("CREATE TABLE IF NOT EXISTS `sync_group_row` (`kind` TEXT NOT NULL, `key` TEXT NOT NULL, `value` TEXT NOT NULL, `cursor` INTEGER NOT NULL, PRIMARY KEY(`kind`, `key`))")

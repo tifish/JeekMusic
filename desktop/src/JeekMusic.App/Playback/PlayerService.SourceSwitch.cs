@@ -15,6 +15,7 @@ public sealed partial class PlayerService
     internal long BeginSourceSwitch(QueueContext context, Func<IReadOnlyList<long>> resolve)
     {
         ArgumentNullException.ThrowIfNull(resolve);
+        BeforePlaybackChange?.Invoke();
         SourceSwitchRevision++;
         if (Queue.Current is null) { SourceSwitchStatus = "empty"; return SourceSwitchRevision; }
         PendingSourceContext = context;

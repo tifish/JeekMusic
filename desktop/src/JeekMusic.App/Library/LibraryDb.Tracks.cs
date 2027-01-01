@@ -406,7 +406,7 @@ public sealed partial class LibraryDb
     public void RekeyReferences(SqliteTransaction tx, string oldKey, string newKey)
     {
         Exec("UPDATE kv SET value = $new WHERE key GLOB 'folder-cover:*' AND value = $old", tx, ("$new", newKey), ("$old", oldKey));
-        foreach (var table in new[] { "playlist_item", "tag_override", "tag_review", "track_tag", "track_features", "lyrics_offset", "lyrics_cache", "queue_item" })
+        foreach (var table in new[] { "playlist_item", "tag_override", "tag_review", "track_tag", "track_features", "lyrics_offset", "lyrics_cache", "queue_item", "folder_playback" })
             Exec($"UPDATE OR REPLACE {table} SET track_key = $new WHERE track_key = $old", tx, ("$new", newKey), ("$old", oldKey));
     }
 }

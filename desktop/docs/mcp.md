@@ -281,7 +281,7 @@ Windows 客户端内置 MCP 服务，Debug、Release 和 Native AOT 发布包使
 | `edit_playlist` | `action`：`create` 需 `name`；其余需 `playlistId`。`rename` 需 `name`，`delete` 删除列表，`add` 需 `trackIds`，`remove` 需 `positions`，`move` 需 `positions` 和 `target`（移动前的目标位置，可等于条目数）。触发正常持久化及同步事件，不删除音频文件 |
 | `open_files` | `paths` 为 1–1000 个现存绝对音频路径；先播放，再异步显示第一个成功打开文件所在的临时目录。不注册曲库，返回仅表示排队；状态见 `get_diagnostics.externalFiles` |
 | `folder_cover` | 按曲库根 ID 和相对子目录查询、指定或恢复文件夹封面，详见[文件夹封面](#文件夹封面) |
-| `list_folders` | 无参数。曲库文件夹 ID、名称、完整路径、可用状态以及本机文件夹同步状态（`syncEnabled`、`boundToMesh`、`meshName`、`collectionId`，不含临时目录） |
+| `list_folders` | 无参数。曲库文件夹 ID、名称、完整路径、可用状态、本机文件夹同步状态（`syncEnabled`、`boundToMesh`、`meshName`、`collectionId`）以及该文件夹根目录的已记录播放进度 `playback`（含 `trackId`、`trackKey`、`positionMs`、`updatedAt`，无记录时为 `null`，不含临时目录） |
 | `add_folder` | `path` 为存在的绝对目录；如果包含已添加的子目录，需显式提供 `replaceChildren: true` 才会替换。添加后排队扫描 |
 | `remove_folder` | `folderId`。排队移出曲库，保留音频文件 |
 | `rescan_library` | 可选 `full`，默认增量扫描；`true` 重建曲库 |
@@ -803,7 +803,7 @@ Android 语言结果显示与后台交换：新版本后台同步在文件检查
 
 结果包括 `mode`（`auto`、`track`、`image`）、`automatic`、指定的 `selectedTrackId`、实际使用的 `effectiveTrackId` 和 `hasCover`。没有对应歌曲时 ID 为空。自动模式优先使用当前目录的歌曲，再按子目录顺序查找，同专辑共用封面。指定的歌曲不可用时保留选择并优先使用同步缩略图，缺失时暂用自动封面，无图时（包括空目录）返回 `hasCover: false`，文件夹树和列表页头显示与歌曲相同的默认唱片封面，颜色由文件夹名决定。结果另含 `folderCoverProtocol: 1` 和 `waitingForTrack`（指定歌曲尚未出现在本机）。本机按卷和目录保存，不修改歌曲文件。
 
-`sync_mesh status` 返回 `folderCoverProtocol: 1`。使用平时的同步入口，或通过 `sync_mesh sync` 触发已启用的 PC 对端同步。Android 仍由手机发起连接。手选图片、歌曲及恢复自动随 Mesh 用户数据双向合并，只在映射集合中按相对目录应用。图片路径仅用于 Windows 本机导入。手机自动模式可按目录获取电脑实际显示的歌曲缩略图。兼容性和选择范围见[网状同步](../../docs/mesh-sync.md)。
+`sync_mesh status` 返回 `folderCoverProtocol: 1` 与 `folderPlaybackProtocol: 1`。使用平时的同步入口，或通过 `sync_mesh sync` 触发已启用的 PC 对端同步。Android 仍由手机发起连接。手选图片、歌曲及恢复自动随 Mesh 用户数据双向合并，只在映射集合中按相对目录应用；按文件夹记录的上次播放曲目与位置亦通过 `folderPlaybackProtocol: 1` 按最后修改时间（LWW）双向同步，并受本机文件夹同步开关隔离（关闭同步不上传、不应用、不广播删除）。图片路径仅用于 Windows 本机导入。手机自动模式可按目录获取电脑实际显示的歌曲缩略图。兼容性和选择范围见[网状同步](../../docs/mesh-sync.md)。
 
 ## 艺术家封面
 

@@ -339,6 +339,17 @@ public sealed class MeshJournal(IGroupRows rows, Func<long> now,
                 clock = new(seed.EditedAtMs, 0);
                 if (clock.PhysicalMs > Clock(meta).PhysicalMs) SetClock(meta, clock);
             }
+            else if (GroupUserData.IsFolderPlayback(key) && seed.EditedAtMs > 0)
+            {
+                Check(seed.EditedAtMs <= GroupSyncContract.MaxInteger, "invalid_contract");
+                var prev = Read(RegisterKind, key) is { } oldObj ? GroupSyncContract.ReadMutation(oldObj).Version.Clock : null;
+                clock = prev is null || seed.EditedAtMs > prev.PhysicalMs
+                    ? new(seed.EditedAtMs, 0)
+                    : GroupSyncContract.NextClock(prev, seed.EditedAtMs);
+                var currentClock = Clock(meta);
+                if (clock.PhysicalMs > currentClock.PhysicalMs || (clock.PhysicalMs == currentClock.PhysicalMs && clock.LogicalCounter > currentClock.LogicalCounter))
+                    SetClock(meta, clock);
+            }
             else
             {
                 clock = GroupSyncContract.NextClock(Clock(meta), now());
@@ -352,6 +363,8 @@ public sealed class MeshJournal(IGroupRows rows, Func<long> now,
             if (!won && rows.Read(RegisterKind, key) is null) continue;
             Project(key, seed.Payload);
             if (won || RegisterValue(key).Payload == seed.Payload) rows.Delete(ApplyKind, key);
+            else if (GroupUserData.IsFolderPlayback(key) && rows.Read(RegisterKind, key) is { } winningRaw)
+                rows.Put(ApplyKind, key, winningRaw, N(meta["head"]));
         }
         meta["seeded"] = true;
         SaveMeta(meta);
@@ -421,7 +434,30 @@ public sealed class MeshJournal(IGroupRows rows, Func<long> now,
         return removed;
     }
 
-    public JsonObject PullPage(long afterSeq, int limit = PageSize, bool includeArtistCovers = true, bool includeFolderCovers = true)
+    public int ReapplyCollectionFolderPlayback(string collectionId)
+    {
+        if (!Active || string.IsNullOrEmpty(collectionId)) return 0;
+        var prefix = GroupUserData.FolderPlaybackPrefix + "collection:" + collectionId + "/";
+        var enqueued = 0;
+        string after = "";
+        while (true)
+        {
+            var page = rows.Scan(RegisterKind, after);
+            foreach (var row in page)
+            {
+                if (row.Key.StartsWith(prefix, StringComparison.Ordinal))
+                {
+                    rows.Put(ApplyKind, row.Key, row.Value, row.Cursor);
+                    enqueued++;
+                }
+            }
+            if (page.Count == 0) break;
+            after = page[^1].Key;
+        }
+        return enqueued;
+    }
+
+    public JsonObject PullPage(long afterSeq, int limit = PageSize, bool includeArtistCovers = true, bool includeFolderCovers = true, bool includeFolderPlayback = true)
     {
         var meta = Meta;
         Check(afterSeq is >= 0 and <= GroupSyncContract.MaxInteger, "invalid_checkpoint");
@@ -434,7 +470,8 @@ public sealed class MeshJournal(IGroupRows rows, Func<long> now,
         if (!hasMore) next = head; // Cleanup can leave gaps at the end of the stream.
         // The cursor covers the whole page, even when an older client cannot read any row on it.
         var items = new JsonArray(page.Where(r => (includeArtistCovers || !GroupUserData.IsArtistCover(r.Key)) &&
-            (includeFolderCovers || !GroupUserData.IsFolderCover(r.Key))).Select(r => (JsonNode)new JsonObject
+            (includeFolderCovers || !GroupUserData.IsFolderCover(r.Key)) &&
+            (includeFolderPlayback || !GroupUserData.IsFolderPlayback(r.Key))).Select(r => (JsonNode)new JsonObject
         {
             ["seq"] = r.Cursor,
             ["mutation"] = JsonNode.Parse(r.Value),

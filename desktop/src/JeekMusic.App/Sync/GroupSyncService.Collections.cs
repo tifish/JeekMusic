@@ -31,6 +31,14 @@ public sealed partial class GroupSyncService
         string Name,
         IReadOnlyList<LibraryFolder> Candidates);
 
+    internal Dictionary<long, string> BoundFolderCollections()
+    {
+        var (bound, _) = ComputeLocalMeshFolders(includeRootIds: false);
+        var map = new Dictionary<long, string>(bound.Count);
+        foreach (var item in bound) map[item.FolderId] = item.CollectionId;
+        return map;
+    }
+
     internal string CollectionIdForRoot(string rootId)
     {
         lock (app.Db.Gate)
@@ -300,7 +308,11 @@ public sealed partial class GroupSyncService
             var (boundAfter, _) = ComputeLocalMeshFolders(includeRootIds: true);
             var active = boundAfter.FirstOrDefault(b => b.FolderIdentity == folder.Identity);
             if (active is not null)
+            {
+                ReapplyCollectionFolderPlayback(active.CollectionId);
+                CaptureLocal();
                 _ = Task.Run(() => app.WindowsReplicas?.SynchronizeCollection(active.CollectionId) ?? Task.CompletedTask);
+            }
             NotifyChanged();
         }
 

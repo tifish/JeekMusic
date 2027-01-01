@@ -297,6 +297,19 @@ class MeshReplica(
             val versionClock = if (!meta.optBoolean("seeded")) {
                 check(seed.editedAtMs in 0..GroupSyncContract.MAX_INTEGER, "invalid_contract")
                 GroupClock(seed.editedAtMs, 0).also { if (it.physicalMs > clock(meta).physicalMs) setClock(meta, it) }
+            } else if (GroupUserData.isFolderPlayback(key) && seed.editedAtMs > 0) {
+                check(seed.editedAtMs <= GroupSyncContract.MAX_INTEGER, "invalid_contract")
+                val prev = read(REGISTER_KIND, key)?.let { GroupSyncContract.readMutation(it).version.clock }
+                val next = if (prev == null || seed.editedAtMs > prev.physicalMs) {
+                    GroupClock(seed.editedAtMs, 0)
+                } else {
+                    GroupSyncContract.nextClock(prev, seed.editedAtMs)
+                }
+                val currentClock = clock(meta)
+                if (next.physicalMs > currentClock.physicalMs || (next.physicalMs == currentClock.physicalMs && next.logicalCounter > currentClock.logicalCounter)) {
+                    setClock(meta, next)
+                }
+                next
             } else {
                 GroupSyncContract.nextClock(clock(meta), now()).also { setClock(meta, it) }
             }
@@ -310,7 +323,13 @@ class MeshReplica(
             val won = upsertRegister(meta, mutation, enqueueApply = true)
             if (!won && rows.read(REGISTER_KIND, key) == null) continue
             project(key, seed.payload, sha)
-            if (won || registerValue(key).payload == seed.payload) rows.delete(APPLY_KIND, key)
+            if (won || registerValue(key).payload == seed.payload) {
+                rows.delete(APPLY_KIND, key)
+            } else if (GroupUserData.isFolderPlayback(key)) {
+                rows.read(REGISTER_KIND, key)?.let { winningRaw ->
+                    rows.put(APPLY_KIND, key, winningRaw, meta.optLong("head"))
+                }
+            }
         }
         if (changed.isNotEmpty() || !meta.optBoolean("seeded") || meta.optLong("cacheBytes") > cacheLimit) {
             meta.put("seeded", true)
@@ -375,7 +394,32 @@ class MeshReplica(
         return removed
     }
 
-    fun pullPage(afterSeq: Long, limit: Int = PAGE_SIZE, includeArtistCovers: Boolean = true, includeFolderCovers: Boolean = true): JSONObject {
+    fun reapplyCollectionFolderPlayback(collectionId: String): Int {
+        if (!active || collectionId.isEmpty()) return 0
+        val prefix = GroupUserData.FOLDER_PLAYBACK_PREFIX + "collection:$collectionId/"
+        var enqueued = 0
+        var after = ""
+        while (true) {
+            val page = rows.scan(REGISTER_KIND, after)
+            for (row in page) {
+                if (row.key.startsWith(prefix)) {
+                    rows.put(APPLY_KIND, row.key, row.value, row.cursor)
+                    enqueued++
+                }
+            }
+            if (page.isEmpty()) break
+            after = page.last().key
+        }
+        return enqueued
+    }
+
+    fun pullPage(
+        afterSeq: Long,
+        limit: Int = PAGE_SIZE,
+        includeArtistCovers: Boolean = true,
+        includeFolderCovers: Boolean = true,
+        includeFolderPlayback: Boolean = true,
+    ): JSONObject {
         val meta = meta()
         check(afterSeq in 0..GroupSyncContract.MAX_INTEGER, "invalid_checkpoint")
         check(limit in 1..PAGE_SIZE, "batch_limit")
@@ -388,6 +432,7 @@ class MeshReplica(
         for (row in page) {
             if (!includeFolderCovers && GroupUserData.isFolderCover(row.key)) continue
             if (!includeArtistCovers && GroupUserData.isArtistCover(row.key)) continue
+            if (!includeFolderPlayback && GroupUserData.isFolderPlayback(row.key)) continue
             items.put(JSONObject().put("seq", row.cursor).put("mutation", JSONObject(row.value)))
         }
         return JSONObject()

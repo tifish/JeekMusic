@@ -13,6 +13,40 @@ object GroupUserData {
     fun validFolderKey(key: String) = isFolderCover(key) && key.endsWith('/') &&
         isCoverReference(key.removePrefix(FOLDER_COVER_PREFIX) + "x")
 
+    const val FOLDER_PLAYBACK_PREFIX = "folder-playback:"
+    fun isFolderPlayback(key: String) = key.startsWith(FOLDER_PLAYBACK_PREFIX)
+    fun validFolderPlaybackKey(key: String) = isFolderPlayback(key) && key.endsWith('/') &&
+        isCoverReference(key.removePrefix(FOLDER_PLAYBACK_PREFIX) + "x")
+
+    fun tryParseFolderPlaybackKey(key: String): Pair<String, String>? {
+        if (!validFolderPlaybackKey(key)) return null
+        val prefix = "collection:"
+        val rest = key.removePrefix(FOLDER_PLAYBACK_PREFIX)
+        val slash = rest.indexOf('/')
+        if (!rest.startsWith(prefix) || slash <= prefix.length) return null
+        return rest.substring(prefix.length, slash) to rest.substring(slash + 1)
+    }
+
+    fun formatFolderPlaybackPayload(relativeTrack: String, positionMs: Long): String =
+        canonical(JSONObject().put("position_ms", positionMs.coerceAtLeast(0L)).put("track", relativeTrack))
+
+    fun tryParseFolderPlaybackPayload(payload: String?): Pair<String, Long>? {
+        if (payload.isNullOrEmpty()) return null
+        return try {
+            val value = GroupJson.parse(payload) as? JSONObject ?: return null
+            if (value.length() != 2) return null
+            val track = value.opt("track") as? String ?: return null
+            if (track.isEmpty()) return null
+            val rawPos = value.opt("position_ms")
+            if (rawPos !is Long && rawPos !is Int) return null
+            val pos = (rawPos as Number).toLong()
+            if (pos !in 0..GroupSyncContract.MAX_INTEGER) return null
+            track to pos
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     const val ARTIST_COVER_PREFIX = "artist-cover:"
     fun isArtistCover(key: String) = key.startsWith(ARTIST_COVER_PREFIX)
     fun isCoverReference(reference: String): Boolean {
@@ -115,6 +149,18 @@ object GroupUserData {
                         try { java.util.Base64.getDecoder().decode(image) } catch (_: IllegalArgumentException) { invalid() }
                     }
                 }
+                isFolderPlayback(key) -> {
+                    if (!validFolderPlaybackKey(key)) invalid()
+                    if (mutation.payload != null) {
+                        if (value !is JSONObject || value.length() != 2) invalid()
+                        val track = value.opt("track") as? String ?: invalid()
+                        if (track.isEmpty() || !isCoverReference(key.removePrefix(FOLDER_PLAYBACK_PREFIX) + track)) invalid()
+                        val rawPos = value.opt("position_ms")
+                        if (rawPos !is Long && rawPos !is Int) invalid()
+                        val pos = (rawPos as Number).toLong()
+                        if (pos !in 0..GroupSyncContract.MAX_INTEGER) invalid()
+                    }
+                }
                 isArtistCover(key) -> {
                     if (mutation.payload != null && (value !is String || !isCoverReference(value))) invalid()
                     objectAt(state, "artist_covers").put(key.removePrefix(ARTIST_COVER_PREFIX), value ?: JSONObject.NULL)
@@ -191,6 +237,7 @@ object GroupUserData {
         if (collectionId.isEmpty()) return false
         val prefix = "collection:$collectionId/"
         if (isFolderCover(key)) return key.startsWith(FOLDER_COVER_PREFIX + prefix)
+        if (isFolderPlayback(key)) return key.startsWith(FOLDER_PLAYBACK_PREFIX + prefix)
         if (key.startsWith("offset:")) return key.startsWith("offset:$prefix")
         for (kind in listOf("tag", "language", "features")) {
             if (key.startsWith("$kind:")) {

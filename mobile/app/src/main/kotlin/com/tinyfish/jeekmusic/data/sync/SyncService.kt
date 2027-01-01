@@ -517,6 +517,7 @@ class SyncService @Inject constructor(
         ensureLoaded()
         (if (meshReplica.active) meshReplica.info().put("joined", true) else JSONObject().put("joined", false))
             .put("mode", "mesh")
+            .put("folderPlaybackProtocol", 1)
     } }
     private fun canonicalMeshReference(value: String): String {
         val mappings = lan.mappings().filter { LanMappingTargets.isCurrent(it) }
@@ -547,6 +548,15 @@ class SyncService @Inject constructor(
         ensureLoaded()
         db.withTransaction {
             if (meshReplica.active) meshReplica.forgetCollectionProjection(collectionId)
+        }
+        groupLibrarySignatures = null
+    } }
+
+    internal suspend fun reapplyCollectionFolderPlayback(collectionId: String) = withContext(Dispatchers.IO) { mutex.withLock {
+        if (collectionId.isEmpty()) return@withLock
+        ensureLoaded()
+        db.withTransaction {
+            if (meshReplica.active) meshReplica.reapplyCollectionFolderPlayback(collectionId)
         }
         groupLibrarySignatures = null
     } }
@@ -601,6 +611,10 @@ class SyncService @Inject constructor(
         if (pendingBinding != null) lan.saveMapping(pendingBinding)
         val folders = db.folderDao().all()
         val roots = folders.map { BackupRefs.Root(it.volumeName, it.relativePath) }
+        val foldersById = folders.associateBy { it.id }
+        val syncedFolderCollections = buildSyncedFolderCollections(folders)
+        val collectionToFolder = syncedFolderCollections.entries.associate { (folderId, cid) -> cid to foldersById[folderId] }
+            .filterValues { it != null }.mapValues { it.value!! }
         var historicalMap = emptyMap<String, String>()
         fun canonical(value: String): String = canonicalMeshReference(value).let { historicalMap[it] ?: historicalMap[value] ?: it }
         val tracks = db.trackDao().allSyncInfo()
@@ -660,12 +674,70 @@ class SyncService @Inject constructor(
             val captured = capture(folders, excludeTrackKeys = unsyncedTrackKeys, canonical = ::canonical)
             return if (metadata.optBoolean("pending_rules")) captured.copy(rules = previous.rules) else captured
         }
+        suspend fun resolveForeignFolderPlaybacks() {
+            for (row in db.folderPlaybackDao().all()) {
+                if (!row.trackKey.startsWith("foreign:")) continue
+                val foreignRef = row.trackKey.removePrefix("foreign:")
+                val folder = foldersById[row.folderId]
+                val cid = syncedFolderCollections[row.folderId]
+                val matched = match(foreignRef) ?: if (folder != null && cid != null) {
+                    val prefix = "collection:$cid/"
+                    if (foreignRef.startsWith(prefix)) findTrackKeyInFolder(folder, foreignRef.removePrefix(prefix), byKey) else null
+                } else null
+                if (matched != null) {
+                    db.folderPlaybackDao().upsert(row.copy(trackKey = matched))
+                }
+            }
+        }
+        suspend fun addFolderPlaybackSeeds(result: MutableMap<String, GroupSeed>) {
+            if (syncedFolderCollections.isEmpty()) return
+            for (row in db.folderPlaybackDao().all()) {
+                val cid = syncedFolderCollections[row.folderId] ?: continue
+                val folder = foldersById[row.folderId] ?: continue
+                val dir = com.tinyfish.jeekmusic.playback.FolderPlaybackPaths.normalizeDir(row.dir)
+                val key = GroupUserData.FOLDER_PLAYBACK_PREFIX + "collection:$cid/$dir"
+                if (!GroupUserData.validFolderPlaybackKey(key)) continue
+                val folderRefPrefix = "collection:$cid/$dir"
+                val relTrack = if (row.trackKey.startsWith("foreign:")) {
+                    val foreignRef = row.trackKey.removePrefix("foreign:")
+                    if (foreignRef.startsWith(folderRefPrefix)) foreignRef.removePrefix(folderRefPrefix) else null
+                } else if (row.trackKey in byKey) {
+                    val folderPrefix = "${folder.volumeName}:${folder.relativePath}"
+                    if (row.trackKey.startsWith(folderPrefix)) {
+                        val relFromRoot = row.trackKey.removePrefix(folderPrefix)
+                        if (dir.isEmpty()) relFromRoot
+                        else if (relFromRoot.startsWith(dir, ignoreCase = true)) relFromRoot.substring(dir.length)
+                        else null
+                    } else null
+                } else null
+                if (relTrack.isNullOrEmpty() || !GroupUserData.isCoverReference(folderRefPrefix + relTrack)) continue
+                result[key] = GroupSeed(GroupUserData.formatFolderPlaybackPayload(relTrack, row.positionMs), row.updatedAt)
+            }
+        }
+        suspend fun applyFolderPlaybackMutation(mutation: GroupMutation) {
+            val (cid, dir) = GroupUserData.tryParseFolderPlaybackKey(mutation.key) ?: return
+            val folder = collectionToFolder[cid] ?: return
+            val remoteStamp = mutation.version.clock.physicalMs
+            val existing = db.folderPlaybackDao().get(folder.id, dir)
+            if (existing != null && existing.updatedAt > remoteStamp) return
+            if (mutation.payload == null) {
+                if (existing != null) db.folderPlaybackDao().delete(folder.id, dir)
+                return
+            }
+            val (relTrack, posMs) = GroupUserData.tryParseFolderPlaybackPayload(mutation.payload) ?: return
+            val fullRef = "collection:$cid/$dir$relTrack"
+            val matched = match(fullRef) ?: findTrackKeyInFolder(folder, dir + relTrack, byKey)
+            val trackKey = matched ?: "foreign:$fullRef"
+            if (existing != null && existing.trackKey == trackKey && existing.positionMs == posMs && existing.updatedAt == remoteStamp) return
+            db.folderPlaybackDao().upsert(FolderPlaybackEntity(folder.id, dir, trackKey, posMs, remoteStamp))
+        }
         suspend fun seeds(): Map<String, GroupSeed> {
             val state = SyncFormat.stateToJson(projection())
             state.put("vocal_languages", LanguageExchange(db).export { if (it in unsyncedTrackKeys) null else references[it] ?: canonical(reference(it, roots)) })
             val result = GroupUserData.flatten(state).toMutableMap()
             coverChoices.project(result, references, ::match)
             folderFrame?.let { result.putAll(it.seeds) }
+            addFolderPlaybackSeeds(result)
             for (row in db.tagDao().allFeatures().filter { it.complete() && it.analyzerVersion == TagRepository.ANALYZER_VERSION }) {
                 val track = byKey[row.trackKey] ?: continue
                 val ref = references[track.trackKey] ?: continue
@@ -684,6 +756,7 @@ class SyncService @Inject constructor(
                 var capturedSeeds: Map<String, GroupSeed>? = null
                 if (captureLocal) {
                     previous = SyncMerge.normalizeReferences(previous, ::canonical)
+                    resolveForeignFolderPlaybacks()
                     if (groupLibrarySignatures != librarySignatures || pendingBinding != null) {
                         if (apply(MergeResult(projection(), emptyList(), emptyList()), ::match, unsyncedTrackKeys)) changed = true
                     }
@@ -705,7 +778,10 @@ class SyncService @Inject constructor(
                 }
                 while (true) {
                     val mutations = meshReplica.pendingApply(); if (mutations.isEmpty()) break
-                    val (covers, others) = mutations.filterNot { GroupUserData.isFolderCover(it.key) }.partition { GroupUserData.isArtistCover(it.key) }
+                    val (folderPlaybacks, afterFolderPlayback) = mutations.filterNot { GroupUserData.isFolderCover(it.key) }
+                        .partition { GroupUserData.isFolderPlayback(it.key) }
+                    for (mutation in folderPlaybacks) applyFolderPlaybackMutation(mutation)
+                    val (covers, others) = afterFolderPlayback.partition { GroupUserData.isArtistCover(it.key) }
                     for (mutation in covers) coverChoices.apply(mutation, ::match)
                     val nonCacheMutations = others.filterNot { GroupUserData.isCache(it.key) }
                     val cacheMutations = others.filter { GroupUserData.isCache(it.key) }
@@ -760,6 +836,50 @@ class SyncService @Inject constructor(
         } catch (exception: Exception) {
             if (!committed) loaded = false
             throw exception
+        }
+    }
+
+    private fun buildSyncedFolderCollections(folders: List<LibraryFolderEntity>): Map<Long, String> {
+        if (folders.isEmpty()) return emptyMap()
+        val localEntries = lan.localFolders()
+        val disabledCollections = localEntries
+            .filter { !it.optBoolean("enabled", true) }
+            .mapNotNull { it.optString("collectionId").takeIf(String::isNotEmpty) }
+            .toSet()
+        val byPath = mutableMapOf<Pair<String, String>, String>()
+        for (entry in localEntries) {
+            if (!entry.optBoolean("enabled", true)) continue
+            val cid = entry.optString("collectionId")
+            val vol = entry.optString("volume")
+            val rel = com.tinyfish.jeekmusic.playback.FolderPlaybackPaths.normalizeDir(entry.optString("relative"))
+            if (cid.isNotEmpty() && vol.isNotEmpty()) byPath[vol to rel] = cid
+        }
+        for (mapping in lan.mappings()) {
+            if (!LanMappingTargets.isCurrent(mapping) || !mapping.optBoolean("enabled", true)) continue
+            val cid = mapping.optString("collectionId").ifEmpty { mapping.optString("rootId") }
+            if (cid.isEmpty() || cid in disabledCollections) continue
+            val vol = mapping.optString("volume")
+            val rel = com.tinyfish.jeekmusic.playback.FolderPlaybackPaths.normalizeDir(mapping.optString("relative"))
+            if (vol.isNotEmpty()) byPath.putIfAbsent(vol to rel, cid)
+        }
+        val result = mutableMapOf<Long, String>()
+        for (folder in folders) {
+            val key = folder.volumeName to com.tinyfish.jeekmusic.playback.FolderPlaybackPaths.normalizeDir(folder.relativePath)
+            byPath[key]?.let { result[folder.id] = it }
+        }
+        return result
+    }
+
+    private fun findTrackKeyInFolder(
+        folder: LibraryFolderEntity,
+        relativeWithOptionalCue: String,
+        byKey: Map<String, TrackSyncInfo>,
+    ): String? {
+        val exact = "${folder.volumeName}:${folder.relativePath}$relativeWithOptionalCue"
+        if (exact in byKey) return exact
+        val folderPrefix = "${folder.volumeName}:${folder.relativePath}"
+        return byKey.keys.firstOrNull { key ->
+            key.startsWith(folderPrefix) && key.removePrefix(folderPrefix).equals(relativeWithOptionalCue, ignoreCase = true)
         }
     }
     private fun featureJson(row: TrackFeaturesEntity)=JSONObject()

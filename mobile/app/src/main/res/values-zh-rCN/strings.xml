@@ -424,6 +424,8 @@
     <string name="list_download_background">后台运行</string>
     <string name="list_download_stop">停止</string>
     <string name="now_playing_mark">正在播放</string>
+    <string name="remembered_playback_mark">上次播放</string>
+    <string name="remembered_playback_at">上次播放 %1$s</string>
     <string name="menu_select">多选</string>
     <string name="selection_exit">退出多选</string>
     <plurals name="selection_count">

@@ -430,6 +430,8 @@
     <string name="list_download_background">Run in background</string>
     <string name="list_download_stop">Stop</string>
     <string name="now_playing_mark">Now playing</string>
+    <string name="remembered_playback_mark">Last played</string>
+    <string name="remembered_playback_at">Last played %1$s</string>
     <string name="menu_select">Select</string>
     <string name="selection_exit">Exit selection</string>
     <plurals name="selection_count">

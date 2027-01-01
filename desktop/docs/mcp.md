@@ -345,7 +345,7 @@ English: `playback` with `action: "toggle"` shares the main/mini player's unmodi
 
 歌曲表格当前曲使用独立暖琥珀色系的跨列整行背景和边框：浅色主题为浅金底，深色主题为暗棕金底，悬浮时略加强。播放色通过专用语义资源定义，不修改系统强调色；普通选中/多选继续使用主题选中色（当前为蓝色），当前曲同时选中时保留该选中色，并叠加加粗的金色整行边框。键盘焦点仍显示在原单元格，不用播放状态替换选择或焦点。列表、队列和播放栏不再显示占用歌名空间的播放/暂停文字标签或装饰图示，也不保留标签空白；真实播放/暂停按钮保留。列表侧线和队列复用同一播放色系，标题加粗且保持完整标题提示，播放栏保留 16 DIP 歌名。暂停时当前曲保留整行身份；切歌/清空队列及虚拟化复用后旧行高亮清除。播放/暂停状态通过行或标题的 AutomationProperties.HelpText 提供，不占可见布局空间。真实播放状态仍读取现有 `get_status.playing`，当前曲读取 `get_status.track`，不新增视觉样式控制工具或参数。开发版与正式版共用这些 UI 和业务状态。
 
-`get_diagnostics.songVisibility` 和 `queueVisibility` 是兼容性新增，只读取既有控件状态；未创建或已关闭时返回 `created: false`。开发版与正式版同样提供，查询不创建窗口、计算列表、滚动或启动音频。
+`get_diagnostics.songVisibility`、`rememberedVisibility` 和 `queueVisibility` 是兼容性新增，只读取既有控件状态；未创建或已关闭时返回 `created: false`。其中 `rememberedVisibility` 报告切换文件夹视图时对 `folder_playback` 上次播放曲目的一次性自动滚入与定位状态。开发版与正式版同样提供，查询不创建窗口、计算列表、滚动或启动音频。
 
 - `visible`、`currentTrackId`、`containsCurrent`、`currentFullyVisible`：当前控件状态；完整可见按真实行与数据行视口的纵向边界判断，0.5 逻辑像素容差，不要求歌曲表格横向展示所有列。
 - `requestedTrackId`、`requestVersion`、`positionPending`、`layoutPasses`、`rowsReady`：最近请求、代次、是否等待异步列表/布局、有限校正次数（最多 6 次）和列表是否就绪。快速切歌只处理最新请求，视图重算/切换、用户输入、关闭窗口会取消旧请求。

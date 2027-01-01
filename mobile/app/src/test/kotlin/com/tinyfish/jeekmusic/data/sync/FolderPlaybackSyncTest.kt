@@ -6,11 +6,17 @@ import com.tinyfish.jeekmusic.data.db.FolderPlaybackEntity
 import com.tinyfish.jeekmusic.data.db.FolderWithCount
 import com.tinyfish.jeekmusic.data.db.LibraryFolderEntity
 import com.tinyfish.jeekmusic.data.db.TrackEntity
+import com.tinyfish.jeekmusic.playback.FolderPlayDecision
 import com.tinyfish.jeekmusic.playback.FolderPlaybackPaths
 import com.tinyfish.jeekmusic.playback.FolderPlaybackStore
 import com.tinyfish.jeekmusic.playback.QueueSource
+import com.tinyfish.jeekmusic.playback.RememberedFolderTrack
+import com.tinyfish.jeekmusic.playback.resolveRememberedFolderTrack
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -52,11 +58,17 @@ class FolderPlaybackSyncTest {
     }
 
     private class FakeFolderPlaybackDao : FolderPlaybackDao {
-        private val entries = linkedMapOf<Pair<Long, String>, FolderPlaybackEntity>()
-        override suspend fun get(folderId: Long, dir: String): FolderPlaybackEntity? = entries[folderId to dir]
-        override suspend fun all(): List<FolderPlaybackEntity> = entries.values.toList()
-        override suspend fun upsert(entry: FolderPlaybackEntity) { entries[entry.folderId to entry.dir] = entry }
-        override suspend fun delete(folderId: Long, dir: String) { entries.remove(folderId to dir) }
+        private val entries = MutableStateFlow<Map<Pair<Long, String>, FolderPlaybackEntity>>(emptyMap())
+        override suspend fun get(folderId: Long, dir: String): FolderPlaybackEntity? = entries.value[folderId to dir]
+        override fun observe(folderId: Long, dir: String): Flow<FolderPlaybackEntity?> =
+            entries.map { it[folderId to dir] }
+        override suspend fun all(): List<FolderPlaybackEntity> = entries.value.values.toList()
+        override suspend fun upsert(entry: FolderPlaybackEntity) {
+            entries.value = entries.value + ((entry.folderId to entry.dir) to entry)
+        }
+        override suspend fun delete(folderId: Long, dir: String) {
+            entries.value = entries.value - (folderId to dir)
+        }
     }
 
     private fun sampleTrack(id: Long, folderId: Long, relDir: String, fileName: String, durationMs: Long = 180_000L): TrackEntity {
@@ -219,5 +231,148 @@ class FolderPlaybackSyncTest {
         val reapplied = replicaA.pendingApply()
         assertEquals(1, reapplied.size)
         assertEquals(payloadB, reapplied[0].payload)
+    }
+
+    @Test
+    fun folderTrackClickResumesRememberedKeepsCurrentPlaysOtherFromZeroAndReactsToSync() = runBlocking {
+        val folderA = LibraryFolderEntity(1, "content://a", "primary:MusicA", "primary", "MusicA/", "MusicA", 0L)
+        val folderB = LibraryFolderEntity(2, "content://b", "primary:MusicB", "primary", "MusicB/", "MusicB", 0L)
+        val dao = FakeFolderPlaybackDao()
+        val store = FolderPlaybackStore(FakeFolderDao(listOf(folderA, folderB)), dao)
+
+        val a1 = sampleTrack(1, 1, "MusicA/", "a1.flac", 120_000L)
+        val a2 = sampleTrack(2, 1, "MusicA/", "a2.flac", 120_000L)
+        val a3 = sampleTrack(3, 1, "MusicA/", "a3.flac", 120_000L)
+        val tracksA = listOf(a1, a2, a3)
+        val srcA = QueueSource.Folder(1, "MusicA/", recursive = false)
+        val srcB = QueueSource.Folder(2, "MusicB/", recursive = false)
+
+        // Record a2 @ 45s in Folder A
+        assertTrue(store.record(srcA, a2, 45_000L, nowMs = 1_000L))
+
+        // Highlight target matches a2 with clamped position; missing/filtered track yields null
+        val observed1 = store.observe(1, "MusicA/").first()
+        assertEquals(RememberedFolderTrack(a2.id, 45_000L), resolveRememberedFolderTrack(observed1, tracksA))
+        assertNull(resolveRememberedFolderTrack(observed1, listOf(a1, a3)))
+        assertNull(resolveRememberedFolderTrack(null, tracksA))
+
+        // 1. Clicking remembered track a2 while listening to Folder B resumes a2 at 45s
+        assertEquals(
+            FolderPlayDecision.Play(startIndex = 1, startPositionMs = 45_000L),
+            store.resolvePlayDecision(
+                source = srcA,
+                tracks = tracksA,
+                startIndex = 1,
+                shuffle = null,
+                currentSource = srcB,
+                currentTrackId = 99L,
+                currentIsManual = false,
+                currentEnded = false,
+            ),
+        )
+
+        // 2. Clicking a2 when ALREADY playing/paused on a2 in Folder A keeps current progress (no reset)
+        assertEquals(
+            FolderPlayDecision.KeepOrResumeCurrent,
+            store.resolvePlayDecision(
+                source = srcA,
+                tracks = tracksA,
+                startIndex = 1,
+                shuffle = null,
+                currentSource = srcA,
+                currentTrackId = a2.id,
+                currentIsManual = false,
+                currentEnded = false,
+            ),
+        )
+
+        // 3. Clicking a2 when loaded from another source or as manual queue item switches & resumes Folder A
+        assertEquals(
+            FolderPlayDecision.Play(startIndex = 1, startPositionMs = 45_000L),
+            store.resolvePlayDecision(
+                source = srcA,
+                tracks = tracksA,
+                startIndex = 1,
+                shuffle = null,
+                currentSource = QueueSource.Album("alb"),
+                currentTrackId = a2.id,
+                currentIsManual = false,
+                currentEnded = false,
+            ),
+        )
+        assertEquals(
+            FolderPlayDecision.Play(startIndex = 1, startPositionMs = 45_000L),
+            store.resolvePlayDecision(
+                source = srcA,
+                tracks = tracksA,
+                startIndex = 1,
+                shuffle = null,
+                currentSource = srcA,
+                currentTrackId = a2.id,
+                currentIsManual = true,
+                currentEnded = false,
+            ),
+        )
+
+        // 4. Clicking another track (a1) in Folder A starts from 0ms
+        assertEquals(
+            FolderPlayDecision.Play(startIndex = 0, startPositionMs = 0L),
+            store.resolvePlayDecision(
+                source = srcA,
+                tracks = tracksA,
+                startIndex = 0,
+                shuffle = null,
+                currentSource = srcB,
+                currentTrackId = 99L,
+                currentIsManual = false,
+                currentEnded = false,
+            ),
+        )
+
+        // 5. Play All (startIndex == null) preserves auto-resume; Shuffle (shuffle == true) starts fresh
+        assertEquals(
+            FolderPlayDecision.Play(startIndex = 1, startPositionMs = 45_000L),
+            store.resolvePlayDecision(
+                source = srcA,
+                tracks = tracksA,
+                startIndex = null,
+                shuffle = null,
+                currentSource = srcB,
+                currentTrackId = 99L,
+                currentIsManual = false,
+                currentEnded = false,
+            ),
+        )
+        assertEquals(
+            FolderPlayDecision.Play(startIndex = null, startPositionMs = 0L),
+            store.resolvePlayDecision(
+                source = srcA,
+                tracks = tracksA,
+                startIndex = null,
+                shuffle = true,
+                currentSource = srcB,
+                currentTrackId = 99L,
+                currentIsManual = false,
+                currentEnded = false,
+            ),
+        )
+
+        // 6. Remote Mesh sync updates folder_playback -> observe() reflects latest track & position (clamped)
+        dao.upsert(FolderPlaybackEntity(folderId = 1, dir = "", trackKey = a3.trackKey, positionMs = 999_000L, updatedAt = 50_000L))
+        val observed2 = store.observe(1, "MusicA/").first()
+        assertEquals(RememberedFolderTrack(a3.id, 119_000L), resolveRememberedFolderTrack(observed2, tracksA))
+        assertEquals(
+            FolderPlayDecision.Play(startIndex = 2, startPositionMs = 119_000L),
+            store.resolvePlayDecision(
+                source = srcA,
+                tracks = tracksA,
+                startIndex = 2,
+                shuffle = null,
+                currentSource = srcB,
+                currentTrackId = 99L,
+                currentIsManual = false,
+                currentEnded = false,
+            ),
+        )
     }
 }

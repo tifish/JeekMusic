@@ -362,6 +362,9 @@ public sealed partial class LibraryDb
         }
     }
 
+    /// <summary>folder_playback 记录发生变更（本地播放保存、Mesh 同步或删除）。</summary>
+    public event Action? FolderPlaybackChanged;
+
     public void SetFolderPlayback(long folderId, string? dir, string trackKey, long positionMs, long? updatedAt = null)
     {
         var normDir = NormalizeFolderDir(dir);
@@ -370,10 +373,14 @@ public sealed partial class LibraryDb
             INSERT INTO folder_playback(folder_id, dir, track_key, position_ms, updated_at) VALUES($f, $d, $k, $p, $u)
             ON CONFLICT(folder_id, dir) DO UPDATE SET track_key = excluded.track_key, position_ms = excluded.position_ms, updated_at = excluded.updated_at
             """, null, ("$f", folderId), ("$d", normDir), ("$k", trackKey), ("$p", pos), ("$u", updatedAt ?? Now()));
+        FolderPlaybackChanged?.Invoke();
     }
 
-    public void DeleteFolderPlayback(long folderId, string? dir) =>
+    public void DeleteFolderPlayback(long folderId, string? dir)
+    {
         Exec("DELETE FROM folder_playback WHERE folder_id = $f AND dir = $d", null, ("$f", folderId), ("$d", NormalizeFolderDir(dir)));
+        FolderPlaybackChanged?.Invoke();
+    }
 
     // ── 智能标签 ──
 

@@ -448,15 +448,20 @@ class PlaybackService : MediaLibraryService() {
         return Triple(source, trackId, posMs)
     }
 
+    private suspend fun persistFolderPlaybackSnapshot(
+        snapshot: Triple<QueueSource.Folder, Long, Long>,
+        notifySync: Boolean,
+    ) {
+        val (source, trackId, posMs) = snapshot
+        val track = trackDao.byId(trackId) ?: return
+        if (folderPlayback.record(source, track, posMs) && notifySync) {
+            lanSync.notifyFolderPlaybackChanged()
+        }
+    }
+
     private fun recordFolderPlayback(player: Player, notifySync: Boolean) {
         val snapshot = captureFolderPlaybackSnapshot(player) ?: return
-        val (source, trackId, posMs) = snapshot
-        scope.launch(Dispatchers.IO) {
-            val track = trackDao.byId(trackId) ?: return@launch
-            if (folderPlayback.record(source, track, posMs) && notifySync) {
-                lanSync.notifyFolderPlaybackChanged()
-            }
-        }
+        scope.launch(Dispatchers.IO) { persistFolderPlaybackSnapshot(snapshot, notifySync) }
     }
 
     private fun savePositionBlocking() {
@@ -644,21 +649,60 @@ class PlaybackService : MediaLibraryService() {
                     val title = args.getString(PlaybackCommands.EXTRA_SOURCE_TITLE).orEmpty()
                     val start = args.getInt(PlaybackCommands.EXTRA_START, -1).takeIf { it >= 0 }
                     val shuffle = if (args.containsKey(PlaybackCommands.EXTRA_SHUFFLE)) args.getBoolean(PlaybackCommands.EXTRA_SHUFFLE) else null
-                    recordFolderPlayback(session.player, notifySync = true)
+                    val currentMedia = session.player.currentMediaItem
+                    val currentTrackId = currentMedia?.let { MediaItemMapper.trackId(it.mediaId) }
+                    val currentIsManual = currentMedia?.let { MediaItemMapper.isManual(it) } == true
+                    val currentEnded = session.player.playbackState == Player.STATE_ENDED
+                    val currentSource = queue.context?.source
+                    if (source is QueueSource.Folder && start != null) {
+                        val clickedId = args.getLongArray(PlaybackCommands.EXTRA_TRACK_IDS)?.getOrNull(start)
+                        if (clickedId != null && !currentEnded && !currentIsManual && currentTrackId == clickedId && currentSource == source) {
+                            if (shuffle != null && shuffle != session.player.shuffleModeEnabled) {
+                                session.player.shuffleModeEnabled = shuffle
+                            }
+                            if (!session.player.isPlaying) {
+                                if (session.player.playbackState == Player.STATE_IDLE) session.player.prepare()
+                                session.player.play()
+                            }
+                            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                        }
+                    }
+                    val prevSnapshot = captureFolderPlaybackSnapshot(session.player)
                     val version = queue.beginPlay()
                     withTracks(args) { tracks ->
                         if (!queue.isCurrentRequest(version)) return@withTracks
-                        if (start == null && shuffle != true && source is QueueSource.Folder) {
+                        if (source is QueueSource.Folder) {
                             scope.launch {
-                                val resume = withContext(Dispatchers.IO) { folderPlayback.resolveResume(source, tracks) }
+                                val decision = withContext(Dispatchers.IO) {
+                                    if (prevSnapshot != null) persistFolderPlaybackSnapshot(prevSnapshot, notifySync = true)
+                                    folderPlayback.resolvePlayDecision(
+                                        source = source,
+                                        tracks = tracks,
+                                        startIndex = start,
+                                        shuffle = shuffle,
+                                        currentSource = currentSource,
+                                        currentTrackId = currentTrackId,
+                                        currentIsManual = currentIsManual,
+                                        currentEnded = currentEnded,
+                                    )
+                                }
                                 if (!queue.isCurrentRequest(version)) return@launch
-                                if (resume != null) {
-                                    queue.play(source, title, tracks, resume.first, shuffle, startPositionMs = resume.second)
-                                } else {
-                                    queue.play(source, title, tracks, null, shuffle)
+                                when (decision) {
+                                    FolderPlayDecision.KeepOrResumeCurrent -> {
+                                        if (!session.player.isPlaying) {
+                                            if (session.player.playbackState == Player.STATE_IDLE) session.player.prepare()
+                                            session.player.play()
+                                        }
+                                    }
+                                    is FolderPlayDecision.Play -> {
+                                        queue.play(source, title, tracks, decision.startIndex, shuffle, startPositionMs = decision.startPositionMs)
+                                    }
                                 }
                             }
                         } else {
+                            if (prevSnapshot != null) {
+                                scope.launch(Dispatchers.IO) { persistFolderPlaybackSnapshot(prevSnapshot, notifySync = true) }
+                            }
                             queue.play(source, title, tracks, start, shuffle)
                         }
                     }

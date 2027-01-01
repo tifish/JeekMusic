@@ -39,7 +39,10 @@ public sealed partial class MainViewModel : ObservableObject
     readonly Dictionary<string, IReadOnlyList<Track>> _temporaryFolders = new(StringComparer.OrdinalIgnoreCase);
     HashSet<string>? _pinnedArtistKeys;
     readonly List<SongRow> _markedRows = new();
+    readonly List<SongRow> _rememberedRows = new();
     long? _markedTrackId;
+    long? _rememberedTrackId;
+    readonly Action _onFolderPlaybackChanged;
     bool _navigating;
     bool _firstContentLogged;
     long? _pendingSourceRevision;
@@ -61,6 +64,15 @@ public sealed partial class MainViewModel : ObservableObject
         app.Player.StateChanged += OnPlaybackStateChanged;
         app.Player.Error += ShowToast;
         app.SingingLanguages.Changed += () => OnPropertyChanged(nameof(FilterText));
+        _onFolderPlaybackChanged = OnFolderPlaybackChanged;
+        app.Db.FolderPlaybackChanged += _onFolderPlaybackChanged;
+        app.GroupSync.Changed += _onFolderPlaybackChanged;
+    }
+
+    internal void Detach()
+    {
+        _app.Db.FolderPlaybackChanged -= _onFolderPlaybackChanged;
+        _app.GroupSync.Changed -= _onFolderPlaybackChanged;
     }
 
     LibrarySnapshot Snapshot => _library.Snapshot;
@@ -477,6 +489,7 @@ public sealed partial class MainViewModel : ObservableObject
         ContentSubtitle = "";
         _markedRows.Clear();
         _markedTrackId = null;
+        ClearRemembered();
         Rows = [];
         CurrentSource = null;
     }
@@ -583,6 +596,7 @@ public sealed partial class MainViewModel : ObservableObject
                 RowsReplacing?.Invoke();
                 _markedRows.Clear();
                 _markedTrackId = null;
+                ClearRemembered();
                 Rows = rows;
                 ComputingRows = false;
                 if (!_firstContentLogged && rows.Count > 0)
@@ -595,6 +609,7 @@ public sealed partial class MainViewModel : ObservableObject
                 ContentSubtitle = Text.Count(available) + (rows.Count > available ? L.F($"（另有 {rows.Count - available} 首不可用）") : "")
                                   + (isSearch && list.Count >= 200 ? L.T("，只显示前 200 首") : "");
                 MarkPlaying();
+                MarkRemembered();
                 // 播放队列跟着来源列表走（需求 P-15）
                 if (revision is { } r)
                 {
@@ -695,6 +710,60 @@ public sealed partial class MainViewModel : ObservableObject
     }
 
     public event Action? PlayingChanged;
+
+    public long? RememberedTrackId => _rememberedTrackId;
+    public event Action? RememberedChanged;
+
+    void ClearRemembered()
+    {
+        for (var i = 0; i < _rememberedRows.Count; i++)
+        {
+            _rememberedRows[i].IsRemembered = false;
+            _rememberedRows[i].RememberedPositionMs = 0;
+        }
+        _rememberedRows.Clear();
+        _rememberedTrackId = null;
+    }
+
+    void OnFolderPlaybackChanged()
+    {
+        if (Dispatcher.UIThread.CheckAccess())
+        {
+            if (Current is NavTarget.Folder && !ComputingRows) MarkRemembered();
+        }
+        else
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (Current is NavTarget.Folder && !ComputingRows) MarkRemembered();
+            });
+        }
+    }
+
+    /// <summary>标记当前文件夹视图里上次播放的曲目（独立于当前播放与选择）。</summary>
+    void MarkRemembered()
+    {
+        ClearRemembered();
+        if (Current is NavTarget.Folder folder &&
+            _app.Db.GetFolderPlayback(folder.FolderId, folder.Dir) is { } pb &&
+            !string.IsNullOrEmpty(pb.TrackKey))
+        {
+            var rows = Rows;
+            for (var i = 0; i < rows.Count; i++)
+            {
+                var r = rows[i];
+                if (r.Track is { } t && t.TrackKey == pb.TrackKey)
+                {
+                    var maxMs = t.DurationMs > 1000 ? t.DurationMs - 1000 : 0;
+                    r.IsRemembered = true;
+                    r.RememberedPositionMs = Math.Clamp(pb.PositionMs, 0, maxMs);
+                    _rememberedRows.Add(r);
+                    _rememberedTrackId ??= t.Id;
+                }
+            }
+        }
+        RememberedChanged?.Invoke();
+    }
 
     // ── 搜索（需求 S-1、S-2）──
 

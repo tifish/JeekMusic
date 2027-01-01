@@ -13,6 +13,9 @@
                 <SolidColorBrush x:Key="CurrentTrackBackgroundBrush" Color="#FFF3DD" />
                 <SolidColorBrush x:Key="CurrentTrackHoveredBackgroundBrush" Color="#FFEABD" />
                 <SolidColorBrush x:Key="CurrentTrackBorderBrush" Color="#AC6818" />
+                <SolidColorBrush x:Key="RememberedTrackBackgroundBrush" Color="#E6F3F0" />
+                <SolidColorBrush x:Key="RememberedTrackHoveredBackgroundBrush" Color="#D8ECE7" />
+                <SolidColorBrush x:Key="RememberedTrackBorderBrush" Color="#006F5D" />
                 <SolidColorBrush x:Key="SurfacePanelBrush" Color="#EDF4F1" />
                 <SolidColorBrush x:Key="NavSelectionBrush" Color="#CDE5DF" />
                 <SolidColorBrush x:Key="SurfaceCardBrush" Color="#FFFFFF" />
@@ -39,6 +42,9 @@
                 <SolidColorBrush x:Key="CurrentTrackBackgroundBrush" Color="#403323" />
                 <SolidColorBrush x:Key="CurrentTrackHoveredBackgroundBrush" Color="#54402A" />
                 <SolidColorBrush x:Key="CurrentTrackBorderBrush" Color="#F8BD6E" />
+                <SolidColorBrush x:Key="RememberedTrackBackgroundBrush" Color="#173230" />
+                <SolidColorBrush x:Key="RememberedTrackHoveredBackgroundBrush" Color="#1F423F" />
+                <SolidColorBrush x:Key="RememberedTrackBorderBrush" Color="#52C9AA" />
                 <SolidColorBrush x:Key="SurfacePanelBrush" Color="#101C1C" />
                 <SolidColorBrush x:Key="NavSelectionBrush" Color="#1C3834" />
                 <SolidColorBrush x:Key="SurfaceCardBrush" Color="#182726" />
@@ -486,7 +492,7 @@
         <Setter Property="StrokeThickness" Value="1" />
         <Setter Property="Opacity" Value="0.6" />
     </Style>
-    <Style Selector="DataGrid#Table DataGridRow:not(.current):not(:selected):pointerover /template/ Rectangle#BackgroundRectangle">
+    <Style Selector="DataGrid#Table DataGridRow:not(.current):not(.remembered):not(:selected):pointerover /template/ Rectangle#BackgroundRectangle">
         <Setter Property="Fill" Value="{DynamicResource RowHoverBrush}" />
         <Setter Property="Opacity" Value="1" />
     </Style>
@@ -494,6 +500,20 @@
          current-track outline remains visible across the entire selection. -->
     <Style Selector="DataGrid#Table DataGridRow:selected /template/ Rectangle#BackgroundRectangle">
         <Setter Property="Fill" Value="{DynamicResource SongSelectionBrush}" />
+    </Style>
+    <Style Selector="DataGrid#Table DataGridRow.remembered:not(.current) /template/ Rectangle#BackgroundRectangle">
+        <Setter Property="Stroke" Value="{DynamicResource RememberedTrackBorderBrush}" />
+        <Setter Property="StrokeThickness" Value="1" />
+    </Style>
+    <Style Selector="DataGrid#Table DataGridRow.remembered:not(.current):not(:selected) /template/ Rectangle#BackgroundRectangle">
+        <Setter Property="Fill" Value="{DynamicResource RememberedTrackBackgroundBrush}" />
+        <Setter Property="Opacity" Value="1" />
+    </Style>
+    <Style Selector="DataGrid#Table DataGridRow.remembered:not(.current):not(:selected):pointerover /template/ Rectangle#BackgroundRectangle">
+        <Setter Property="Fill" Value="{DynamicResource RememberedTrackHoveredBackgroundBrush}" />
+    </Style>
+    <Style Selector="DataGrid#Table DataGridRow.remembered:not(.current):selected /template/ Rectangle#BackgroundRectangle">
+        <Setter Property="StrokeThickness" Value="2" />
     </Style>
     <Style Selector="DataGrid#Table DataGridRow.current /template/ Rectangle#BackgroundRectangle">
         <Setter Property="Stroke" Value="{DynamicResource CurrentTrackBorderBrush}" />
@@ -510,6 +530,9 @@
         <Setter Property="StrokeThickness" Value="3" />
     </Style>
     <Style Selector="TextBlock.song-title.current">
+        <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="TextBlock.song-title.remembered">
         <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
     <Style Selector="DataGridRow.missing">

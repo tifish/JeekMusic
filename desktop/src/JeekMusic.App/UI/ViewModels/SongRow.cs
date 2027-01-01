@@ -25,8 +25,16 @@ public sealed partial class SongRow : ObservableObject
     public string? MissingRef { get; }
     public string? MissingKey { get; }
 
-    [ObservableProperty] private bool _isCurrent;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsRememberedOnly))]
+    private bool _isCurrent;
     [ObservableProperty] private bool _isPlaying;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsRememberedOnly))]
+    private bool _isRemembered;
+    [ObservableProperty] private long _rememberedPositionMs;
+
+    public bool IsRememberedOnly => IsRemembered && !IsCurrent;
 
     public bool Available => Track is not null;
 

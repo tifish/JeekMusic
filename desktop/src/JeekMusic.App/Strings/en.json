@@ -137,6 +137,8 @@
   "格式读取失败": "Format unavailable",
   "当前没有活动音频输出，设备默认格式不表示正在重采样。": "No active audio output. The device default format does not indicate resampling.",
   "当前歌曲（已暂停）": "Current track (paused)",
+  "上次播放的歌曲": "Last played track",
+  "上次播放位置：{0}": "Last played position: {0}",
   "当前字母": "Current letter",
   "艺术家字母索引": "Artist letter index",
   "跳转到此句并恢复跟随": "Jump to this line and resume following",

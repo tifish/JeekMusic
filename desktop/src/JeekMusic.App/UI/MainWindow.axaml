@@ -328,6 +328,8 @@
                                         <Grid ColumnDefinitions="Auto,*" Margin="8,3">
                                             <Border Width="3" Margin="-4,4,0,4" CornerRadius="2" HorizontalAlignment="Left"
                                                     Background="{DynamicResource CurrentTrackBorderBrush}" IsVisible="{Binding IsCurrent}" />
+                                            <Border Width="3" Margin="-4,4,0,4" CornerRadius="2" HorizontalAlignment="Left"
+                                                    Background="{DynamicResource RememberedTrackBorderBrush}" IsVisible="{Binding IsRememberedOnly}" />
                                             <Border Width="36" Height="36" CornerRadius="9" ClipToBounds="True"
                                                     Background="{DynamicResource SubtleBadgeBackgroundBrush}"
                                                     BorderThickness="1" BorderBrush="{DynamicResource SurfaceBorderSubtleBrush}">
@@ -338,7 +340,7 @@
                                                 </Panel>
                                             </Border>
                                             <TextBlock Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center"
-                                                       Classes="song-title" Classes.current="{Binding IsCurrent}"
+                                                       Classes="song-title" Classes.current="{Binding IsCurrent}" Classes.remembered="{Binding IsRemembered}"
                                                        Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
                                         </Grid>
                                     </DataTemplate>

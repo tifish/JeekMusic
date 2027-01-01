@@ -712,6 +712,9 @@ interface FolderPlaybackDao {
     @Query("SELECT * FROM folder_playback WHERE folder_id = :folderId AND dir = :dir")
     suspend fun get(folderId: Long, dir: String): FolderPlaybackEntity?
 
+    @Query("SELECT * FROM folder_playback WHERE folder_id = :folderId AND dir = :dir")
+    fun observe(folderId: Long, dir: String): Flow<FolderPlaybackEntity?>
+
     @Query("SELECT * FROM folder_playback")
     suspend fun all(): List<FolderPlaybackEntity>
 

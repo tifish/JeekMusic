@@ -467,4 +467,214 @@ public sealed class FolderPlaybackTests
             Assert.All(h.Player.Queue.Items, item => Assert.Equal("Child\\", h.App.Library.ById(item.TrackId)!.Dir));
         }, CancellationToken.None);
     }
+
+    [Fact]
+    public async Task FolderSwitchHighlightsAutoScrollsOnceAndClickResumesSafely()
+    {
+        using var session = HeadlessUnitTestSession.StartNew(typeof(ShortcutTestApplication));
+        await session.Dispatch(() =>
+        {
+            using var h = new PlayingVisibilityTests.Harness();
+            var folderId = h.Track(0).FolderId;
+            var root = Path.GetDirectoryName(h.App.Library.PathOf(h.Track(0)))!;
+            Directory.CreateDirectory(Path.Combine(root, "Child"));
+
+            using (var tx = h.App.Db.Begin())
+            {
+                foreach (var file in new[] { "child-a.wav", "child-b.wav" })
+                {
+                    File.WriteAllBytes(Path.Combine(root, "Child\\", file), []);
+                    h.App.Db.ReplaceFile(tx, folderId, "Child\\", file,
+                    [
+                        new Track
+                        {
+                            FolderId = folderId, Dir = "Child\\", FileName = file, TrackKey = "Child\\" + file,
+                            Title = file, ArtistDisplay = "", DurationMs = 120_000,
+                        }
+                    ]);
+                }
+                tx.Commit();
+            }
+
+            h.App.Library.RebuildSnapshot();
+            h.Wait(() => h.App.Library.Snapshot.Tracks.Count == 262 && !h.Vm.ComputingRows);
+            var childTracks = h.App.Library.Snapshot.Tracks.Where(t => t.Dir == "Child\\").OrderBy(t => t.FileName).ToArray();
+
+            // Remember offscreen Track(220) @ 42s for root folder, while playing Child folder.
+            h.App.Db.SetFolderPlayback(folderId, "", h.Track(220).TrackKey, 42_000, updatedAt: 10_000);
+            h.Vm.Navigate(new NavTarget.Folder(folderId, "Child\\"));
+            h.Wait(() => !h.Vm.ComputingRows && h.Rows.Count == 2);
+            Assert.Null(h.Vm.RememberedTrackId);
+            Assert.All(h.Rows, r => Assert.False(r.IsRemembered));
+
+            h.Window.PlayFrom(childTracks[0]);
+            h.Ready();
+            Assert.Equal(childTracks[0].Id, h.Player.CurrentTrack!.Id);
+
+            // 1. Switching into root folder highlights Track(220) and auto-scrolls it into view once.
+            h.Vm.Navigate(new NavTarget.Folder(folderId, ""));
+            h.Wait(() => !h.Vm.ComputingRows && h.Rows.Count == 260);
+            h.Wait(() => h.Tools.Call("get_diagnostics", new())["rememberedVisibility"]!["positionPending"]!.GetValue<bool>() == false);
+            h.Pump();
+
+            Assert.Equal(h.Track(220).Id, h.Vm.RememberedTrackId);
+            Assert.True(h.Rows[220].IsRemembered);
+            Assert.True(h.Rows[220].IsRememberedOnly);
+            Assert.Equal(42_000, h.Rows[220].RememberedPositionMs);
+            Assert.False(h.Rows[0].IsRemembered);
+
+            var diag = h.Tools.Call("get_diagnostics", new())["rememberedVisibility"]!;
+            Assert.True(diag["currentFullyVisible"]!.GetValue<bool>());
+            Assert.Equal(h.Track(220).Id, diag["requestedTrackId"]!.GetValue<long>());
+
+            var realized220 = h.Realized.FirstOrDefault(r => ReferenceEquals(r.DataContext, h.Rows[220]));
+            Assert.NotNull(realized220);
+            Assert.Contains("remembered", realized220!.Classes);
+            Assert.DoesNotContain("current", realized220.Classes);
+
+            // 2. Manual scroll to top must NOT be pulled back by background recompute or DB/sync updates.
+            h.ScrollTo(0);
+            var topBefore = h.FirstVisible();
+            var reqBefore = diag["requestVersion"]!.GetValue<long>();
+
+            h.App.Db.SetFolderPlayback(folderId, "", h.Track(225).TrackKey, 55_000, updatedAt: 20_000);
+            h.Pump();
+            Assert.Equal(h.Track(225).Id, h.Vm.RememberedTrackId);
+            Assert.False(h.Rows[220].IsRemembered);
+            Assert.True(h.Rows[225].IsRemembered);
+            Assert.Equal(55_000, h.Rows[225].RememberedPositionMs);
+            Assert.Equal(topBefore, h.FirstVisible());
+            Assert.Equal(reqBefore, h.Tools.Call("get_diagnostics", new())["rememberedVisibility"]!["requestVersion"]!.GetValue<long>());
+
+            h.Vm.Recompute();
+            h.Wait(() => !h.Vm.ComputingRows);
+            h.Pump();
+            Assert.Equal(topBefore, h.FirstVisible());
+            Assert.Equal(reqBefore, h.Tools.Call("get_diagnostics", new())["rememberedVisibility"]!["requestVersion"]!.GetValue<long>());
+
+            // 3. Clicking the remembered track (while currently playing Child) switches to root and resumes at 55s.
+            h.Window.PlayFrom(h.Track(225));
+            h.Ready();
+            Assert.Equal(h.Track(225).Id, h.Player.CurrentTrack!.Id);
+            Assert.Equal(55_000, (long)h.Player.Position.TotalMilliseconds);
+            Assert.True(h.Rows[225].IsCurrent);
+            Assert.False(h.Rows[225].IsRememberedOnly);
+
+            // 4. Clicking the SAME track while already playing or paused in the same folder does NOT reset progress.
+            h.Engine.Properties["time-pos"] = "78";
+            h.Pump();
+            h.Window.PlayFrom(h.Track(225));
+            h.Pump();
+            Assert.True(h.Player.IsPlaying);
+            Assert.Equal(78_000, (long)h.Player.Position.TotalMilliseconds);
+
+            h.Player.Pause();
+            h.Pump();
+            Assert.False(h.Player.IsPlaying);
+            Assert.Equal(78_000, (long)h.Player.Position.TotalMilliseconds);
+
+            h.Window.PlayFrom(h.Track(225));
+            h.Ready();
+            Assert.True(h.Player.IsPlaying);
+            Assert.Equal(78_000, (long)h.Player.Position.TotalMilliseconds);
+
+            // 5. Clicking a DIFFERENT track in the same folder starts from 0ms.
+            h.Vm.Navigate(new NavTarget.Folder(folderId, "Child\\"));
+            h.Wait(() => !h.Vm.ComputingRows && h.Rows.Count == 2);
+            h.Window.PlayFrom(childTracks[1]);
+            h.Ready();
+
+            h.Vm.Navigate(new NavTarget.Folder(folderId, ""));
+            h.Wait(() => !h.Vm.ComputingRows && h.Rows.Count == 260);
+            h.Window.PlayFrom(h.Track(10));
+            h.Ready();
+            Assert.Equal(h.Track(10).Id, h.Player.CurrentTrack!.Id);
+            Assert.Equal(0, (long)h.Player.Position.TotalMilliseconds);
+
+            // 6. Deleted or filtered-out remembered track does not throw or highlight anything.
+            h.App.Db.SetFolderPlayback(folderId, "", "non-existent.wav", 33_000, updatedAt: 90_000);
+            h.Pump();
+            Assert.Null(h.Vm.RememberedTrackId);
+            Assert.All(h.Rows, r => Assert.False(r.IsRemembered));
+
+            h.App.Db.SetFolderPlayback(folderId, "", h.Track(225).TrackKey, 60_000, updatedAt: 95_000);
+            h.Pump();
+            Assert.Equal(h.Track(225).Id, h.Vm.RememberedTrackId);
+
+            h.Vm.SetTagFilter(["SPORT"]);
+            h.Wait(() => !h.Vm.ComputingRows);
+            Assert.Null(h.Vm.RememberedTrackId);
+            Assert.All(h.Rows, r => Assert.False(r.IsRemembered));
+        }, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task MeshSyncUpdatesFolderHighlightAndClickResumeInOpenWindow()
+    {
+        using var session = HeadlessUnitTestSession.StartNew(typeof(LayoutRenderingApplication));
+        await session.Dispatch(async () =>
+        {
+            using var pcA = new TestNode("ui-a");
+            using var pcB = new TestNode("ui-b");
+            await pcA.StartLanAsync();
+            await pcB.StartLanAsync();
+            await PairNodesAsync(pcA, pcB);
+
+            var musicA = Path.Combine(pcA.RootDir, "Music");
+            var musicB = Path.Combine(pcB.RootDir, "Music");
+            foreach (var name in new[] { "01.wav", "02.wav", "03.wav" })
+            {
+                WriteSilentWav(Path.Combine(musicA, name), 120);
+                WriteSilentWav(Path.Combine(musicB, name), 120);
+            }
+
+            await pcA.App.Library.AddFolderAsync(musicA, replaceChildren: false);
+            await pcB.App.Library.AddFolderAsync(musicB, replaceChildren: false);
+
+            var folderA = pcA.App.Library.Snapshot.Folders.Single(f => f.Root.StartsWith(musicA, StringComparison.OrdinalIgnoreCase));
+            var folderB = pcB.App.Library.Snapshot.Folders.Single(f => f.Root.StartsWith(musicB, StringComparison.OrdinalIgnoreCase));
+            var a03 = pcA.App.Library.Snapshot.ByKey.Values.Single(t => t.FolderId == folderA.Id && t.FileName == "03.wav");
+            var b01 = pcB.App.Library.Snapshot.ByKey.Values.Single(t => t.FolderId == folderB.Id && t.FileName == "01.wav");
+            var b03 = pcB.App.Library.Snapshot.ByKey.Values.Single(t => t.FolderId == folderB.Id && t.FileName == "03.wav");
+
+            pcB.App.Db.SetFolderPlayback(folderB.Id, "", b01.TrackKey, 15_000, updatedAt: 10_000);
+
+            var winB = new UI.MainWindow(pcB.App);
+            try
+            {
+                winB.Show();
+                winB.ViewModel.Navigate(new NavTarget.Folder(folderB.Id, ""), history: false);
+                var deadline = DateTime.UtcNow.AddSeconds(5);
+                while ((winB.ViewModel.ComputingRows || winB.ViewModel.Rows.Count != 3) && DateTime.UtcNow < deadline)
+                {
+                    Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                    await Task.Delay(10);
+                }
+                Assert.Equal(b01.Id, winB.ViewModel.RememberedTrackId);
+
+                // Remote peer updates Music folder playback to 03.wav @ 64s with newer timestamp
+                pcA.App.Db.SetFolderPlayback(folderA.Id, "", a03.TrackKey, 64_000, updatedAt: 50_000);
+                await pcA.App.GroupSync.Synchronize();
+                await pcB.App.GroupSync.Synchronize();
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+
+                // Open folder view on PC-B reflects the latest synced highlight & click-resume target
+                Assert.Equal(b03.Id, winB.ViewModel.RememberedTrackId);
+                var row03 = winB.ViewModel.Rows.Single(r => r.Track?.Id == b03.Id);
+                Assert.True(row03.IsRemembered);
+                Assert.Equal(64_000, row03.RememberedPositionMs);
+
+                winB.PlayFrom(b03);
+                pcB.Engine!.Emit(Mpv.EventId.FileLoaded);
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                Assert.Equal(b03.Id, pcB.App.Player.CurrentTrack!.Id);
+                Assert.Equal(64_000, (long)pcB.App.Player.Position.TotalMilliseconds);
+            }
+            finally
+            {
+                winB.ExitRequested = true;
+                winB.Close();
+            }
+        }, CancellationToken.None);
+    }
 }

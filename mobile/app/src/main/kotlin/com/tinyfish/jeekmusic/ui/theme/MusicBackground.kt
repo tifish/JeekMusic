@@ -24,6 +24,10 @@ internal enum class MusicBackground { Library, MiniPlayer, NowPlaying }
 internal val ColorScheme.activeSurface: Color
     get() = primary.copy(alpha = 0.16f).compositeOver(surface)
 
+// Subtle warm tint distinguishing a folder's last-played track from active playback and selection.
+internal val ColorScheme.rememberedSurface: Color
+    get() = tertiary.copy(alpha = 0.14f).compositeOver(surface)
+
 internal fun ColorScheme.backgroundStops(background: MusicBackground): List<Color> {
     // Leave room for bright night accents without darkening controls or selected rows.
     val dark = surface.luminance() < 0.5f

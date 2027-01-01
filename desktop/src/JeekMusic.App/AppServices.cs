@@ -30,6 +30,7 @@ public sealed class AppServices : IDisposable, IAsyncDisposable
     internal UI.LyricsPanel? LyricsPanel { get; set; }
     internal UI.ArtistListBox? ArtistList { get; set; }
     internal UI.PlayingRowVisibility? SongVisibility { get; set; }
+    internal UI.PlayingRowVisibility? RememberedVisibility { get; set; }
     internal UI.PlayingRowVisibility? QueueVisibility { get; set; }
     internal UI.FolderExpansionState FolderExpansion { get; } = new();
     internal UI.ViewModels.MainViewModel? Navigation { get; set; }

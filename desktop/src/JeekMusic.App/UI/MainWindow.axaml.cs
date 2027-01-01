@@ -129,6 +129,25 @@ public partial class MainWindow : Window
         var index = playable.FindIndex(t => t.Id == track.Id);
         if (index < 0) return;
         var source = _vm.CurrentSource;
+        if (source is QueueSource.Folder folder)
+        {
+            var sameActiveTrack = _app.Player.CurrentTrack?.Id == track.Id &&
+                _app.Player.Queue.Context?.Source == folder &&
+                _app.Player.Queue.Current is { Manual: false };
+            if (sameActiveTrack)
+            {
+                if (shuffle is { } s && s != _app.Player.Queue.Shuffle) _app.Player.SetShuffle(s);
+                if (!_app.Player.IsPlaying) _app.Player.Resume();
+                return;
+            }
+            if (shuffle != true &&
+                _app.QueuePersistence.ResolveFolderResume(folder, playable) is { } resume &&
+                resume.Index == index)
+            {
+                _app.Player.Play(new QueueContext(source, _vm.ContentTitle), playable.Select(t => t.Id).ToList(), index, shuffle, resume.Position);
+                return;
+            }
+        }
         _app.Player.Play(source is null ? null : new QueueContext(source, _vm.ContentTitle), playable.Select(t => t.Id).ToList(), index, shuffle);
     }
 
@@ -236,7 +255,7 @@ public partial class MainWindow : Window
 
     void OnRowChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is not (nameof(SongRow.IsPlaying) or nameof(SongRow.IsCurrent)) || sender is not SongRow row) return;
+        if (e.PropertyName is not (nameof(SongRow.IsPlaying) or nameof(SongRow.IsCurrent) or nameof(SongRow.IsRemembered) or nameof(SongRow.RememberedPositionMs)) || sender is not SongRow row) return;
         if (_realizedRows.TryGetValue(row, out var container) && ReferenceEquals(container.DataContext, row))
             UpdateRowPlaybackState(container, row);
     }
@@ -245,8 +264,11 @@ public partial class MainWindow : Window
     {
         container.Classes.Set("current", row.IsCurrent);
         container.Classes.Set("playing", row.IsPlaying);
+        container.Classes.Set("remembered", row.IsRemembered);
         Avalonia.Automation.AutomationProperties.SetHelpText(container,
-            row.IsCurrent ? Text.PlaybackStatus(row.IsPlaying) : "");
+            row.IsCurrent ? Text.PlaybackStatus(row.IsPlaying)
+            : row.IsRemembered ? Text.RememberedPlaybackStatus(row.RememberedPositionMs)
+            : "");
     }
 
     void ScrollToTop()
@@ -258,6 +280,7 @@ public partial class MainWindow : Window
     public void LocatePlaying()
     {
         if (_app.Player.CurrentTrack?.Id is not { } id) return;
+        CancelRememberedReveal("locate-playing");
         var row = _vm.Rows.FirstOrDefault(r => r.Track?.Id == id);
         if (row is null)
         {
@@ -265,6 +288,7 @@ public partial class MainWindow : Window
             if (_app.Player.CurrentTrack is { } t && _vm.FolderTarget(t) is { } target && target != _vm.Current)
             {
                 _vm.Navigate(target);
+                CancelRememberedReveal("locate-playing");
                 _vm.RowsChanged += Once;
                 void Once()
                 {

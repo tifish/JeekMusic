@@ -79,6 +79,7 @@ import coil3.size.Precision
 import com.tinyfish.jeekmusic.R
 import com.tinyfish.jeekmusic.data.cover.ArtworkRequest
 import com.tinyfish.jeekmusic.ui.theme.activeSurface
+import com.tinyfish.jeekmusic.ui.theme.rememberedSurface
 import com.tinyfish.jeekmusic.data.db.TrackEntity
 import com.tinyfish.jeekmusic.playback.MediaItemMapper
 
@@ -142,23 +143,48 @@ fun TrackRow(
     showArtwork: Boolean = true,
     leading: (@Composable () -> Unit)? = null,
     selection: TrackSelection? = LocalTrackSelection.current,
+    isRemembered: Boolean = false,
+    rememberedPositionMs: Long? = null,
 ) {
-    val highlight = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+    val remembered = isRemembered && !isCurrent
+    val highlight = when {
+        isCurrent -> MaterialTheme.colorScheme.primary
+        remembered -> MaterialTheme.colorScheme.tertiary
+        else -> MaterialTheme.colorScheme.onSurface
+    }
     val openMenu = LocalTrackMenu.current
     // 多选时（需求 F-10）点击和长按都是选中 / 取消；平时长按或点击右侧按钮打开"更多"菜单
     val selecting = selection?.active == true
     val selected = selection?.isSelected(track.id) == true
+    val displaySubtitle = if (remembered) {
+        val badge = if (rememberedPositionMs != null && rememberedPositionMs > 0L) {
+            stringResource(R.string.remembered_playback_at, formatDuration(rememberedPositionMs))
+        } else {
+            stringResource(R.string.remembered_playback_mark)
+        }
+        if (subtitle.isNotEmpty()) "$badge · $subtitle" else badge
+    } else {
+        subtitle
+    }
     Row(
         modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 1.dp)
             .clip(TrackRowShape)
-            // 正在播放的歌整行加柔和圆角底色，一眼就能找到（需求 U-11）；选中的用另一种底色
+            // 正在播放的歌整行加柔和圆角底色，一眼就能找到（需求 U-11）；上次播放的歌用独立暖色高亮；选中的用另一种底色
             .background(
                 when {
                     selected -> MaterialTheme.colorScheme.secondaryContainer
                     isCurrent -> currentRowColor()
+                    remembered -> rememberedRowColor()
                     else -> Color.Transparent
+                },
+            )
+            .then(
+                if (!selected && remembered) {
+                    Modifier.border(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.38f), TrackRowShape)
+                } else {
+                    Modifier
                 },
             )
             .combinedClickable(
@@ -176,7 +202,10 @@ fun TrackRow(
             showArtwork -> Box {
                 val artworkUri = remember(track.id) { MediaItemMapper.artworkUri(track.id) }
                 Artwork(artworkUri, 52.dp, cornerRadius = 13.dp)
-                if (isCurrent) NowPlayingMark(52.dp, 13.dp)
+                when {
+                    isCurrent -> NowPlayingMark(52.dp, 13.dp)
+                    remembered -> RememberedPlaybackMark(52.dp, 13.dp)
+                }
             }
         }
         Spacer(Modifier.width(12.dp))
@@ -186,15 +215,19 @@ fun TrackRow(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 color = highlight,
-                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                fontWeight = when {
+                    isCurrent -> FontWeight.Bold
+                    remembered -> FontWeight.SemiBold
+                    else -> FontWeight.Medium
+                },
                 style = MaterialTheme.typography.bodyLarge,
             )
             Text(
-                subtitle,
+                displaySubtitle,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (remembered) MaterialTheme.colorScheme.tertiary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         Spacer(Modifier.width(8.dp))
@@ -459,7 +492,7 @@ fun FollowCurrentTrack(listState: LazyListState, index: Int, enabled: Boolean = 
     }
 }
 
-private fun LazyListState.isFullyVisible(index: Int): Boolean {
+internal fun LazyListState.isFullyVisible(index: Int): Boolean {
     val info = layoutInfo
     val item = info.visibleItemsInfo.firstOrNull { it.index == index } ?: return false
     return item.offset >= 0 && item.offset + item.size <= info.viewportEndOffset - info.afterContentPadding
@@ -470,6 +503,10 @@ private const val FOLLOW_PAUSE_MS = 3_000L
 /** 正在播放的那一行的底色。 */
 @Composable
 fun currentRowColor(): Color = MaterialTheme.colorScheme.activeSurface
+
+/** 文件夹上次播放那一行的底色（未正在播放时显示）。 */
+@Composable
+fun rememberedRowColor(): Color = MaterialTheme.colorScheme.rememberedSurface
 
 /** 盖在正在播放的歌的封面上：半透明遮罩加一个"正在播放"图标。 */
 @Composable
@@ -483,6 +520,22 @@ fun NowPlayingMark(size: Dp, cornerRadius: Dp = 10.dp) {
             contentDescription = stringResource(R.string.now_playing_mark),
             tint = Color.White,
             modifier = Modifier.size(size * 0.48f),
+        )
+    }
+}
+
+/** 盖在文件夹上次播放曲目封面上：半透明遮罩加续播播放图标。 */
+@Composable
+fun RememberedPlaybackMark(size: Dp, cornerRadius: Dp = 10.dp) {
+    Box(
+        Modifier.size(size).clip(RoundedCornerShape(cornerRadius)).background(Color.Black.copy(alpha = 0.36f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painterResource(R.drawable.ic_play),
+            contentDescription = stringResource(R.string.remembered_playback_mark),
+            tint = Color.White,
+            modifier = Modifier.size(size * 0.46f),
         )
     }
 }

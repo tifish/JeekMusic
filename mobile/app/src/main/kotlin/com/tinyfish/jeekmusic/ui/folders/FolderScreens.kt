@@ -73,6 +73,16 @@ import dagger.assisted.Assisted
 import dagger.assisted.AssistedFactory
 import dagger.assisted.AssistedInject
 import dagger.hilt.android.lifecycle.HiltViewModel
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.tinyfish.jeekmusic.playback.FolderPlaybackStore
+import com.tinyfish.jeekmusic.playback.RememberedFolderTrack
+import com.tinyfish.jeekmusic.playback.resolveRememberedFolderTrack
+import com.tinyfish.jeekmusic.ui.components.LocalPlaybackStatus
+import com.tinyfish.jeekmusic.ui.components.isFullyVisible
+import com.tinyfish.jeekmusic.ui.components.scrollToCenter
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -217,12 +227,18 @@ private fun FolderRow(
     }
 }
 
+sealed interface RememberedPlaybackState {
+    data object Loading : RememberedPlaybackState
+    data class Loaded(val track: RememberedFolderTrack?) : RememberedPlaybackState
+}
+
 @HiltViewModel(assistedFactory = FolderViewModel.Factory::class)
 class FolderViewModel @AssistedInject constructor(
     @Assisted private val route: TabRoute.Folder,
     private val library: LibraryRepository,
     private val player: PlayerConnection,
     private val snapshot: StartupSnapshot,
+    private val folderPlayback: FolderPlaybackStore,
     tagFilters: TagFilterRepository,
 ) : ViewModel() {
 
@@ -243,6 +259,14 @@ class FolderViewModel @AssistedInject constructor(
 
     val currentTrackId: StateFlow<Long?> = player.state.map { it.nowPlaying?.trackId }.distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    val rememberedState: StateFlow<RememberedPlaybackState> = combine(
+        content,
+        folderPlayback.observe(route.folderId, route.relativePath),
+    ) { data, saved ->
+        if (data == null) RememberedPlaybackState.Loading
+        else RememberedPlaybackState.Loaded(resolveRememberedFolderTrack(saved, data.tracks))
+    }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RememberedPlaybackState.Loading)
 
     /** 点击歌曲：当前文件夹的歌曲（不含子文件夹）作为队列（需求 F-5），保持当前随机模式。 */
     fun play(index: Int, shuffle: Boolean? = null) {
@@ -283,6 +307,8 @@ fun FolderScreen(
 ) {
     val content by viewModel.content.collectAsStateWithLifecycle()
     val currentTrackId by viewModel.currentTrackId.collectAsStateWithLifecycle()
+    val rememberedState by viewModel.rememberedState.collectAsStateWithLifecycle()
+    val rememberedTrack = (rememberedState as? RememberedPlaybackState.Loaded)?.track
     val selection = rememberTrackSelection()
     val loaded = content != null
     LaunchedEffect(loaded) { if (loaded) onLoaded() }
@@ -337,6 +363,29 @@ fun FolderScreen(
         val hasPlayAction = data.tracks.isNotEmpty() || data.folders.isNotEmpty()
         val headerOffset = if (hasPlayAction) 1 else 0
         val currentRow = data.tracks.indexOfFirst { it.id == currentTrackId }.let { if (it >= 0) it + data.folders.size + headerOffset else -1 }
+        val rememberedRow = rememberedTrack?.let { r -> data.tracks.indexOfFirst { it.id == r.trackId } }
+            ?.let { if (it >= 0) it + data.folders.size + headerOffset else -1 } ?: -1
+        val playbackStatus = LocalPlaybackStatus.current
+        var autoScrolled by rememberSaveable(route.folderId, route.relativePath) { mutableStateOf(false) }
+        val dragged by listState.interactionSource.collectIsDraggedAsState()
+        LaunchedEffect(dragged) { if (dragged) autoScrolled = true }
+        LaunchedEffect(rememberedState, rememberedRow, currentRow, playbackStatus.playing, autoScrolled) {
+            if (autoScrolled) return@LaunchedEffect
+            if (currentRow >= 0 && playbackStatus.playing) {
+                autoScrolled = true
+                return@LaunchedEffect
+            }
+            if (rememberedState !is RememberedPlaybackState.Loaded) return@LaunchedEffect
+            if (rememberedRow < 0) {
+                autoScrolled = true
+                return@LaunchedEffect
+            }
+            snapshotFlow { listState.layoutInfo }.first { it.viewportEndOffset > 0 && it.totalItemsCount > rememberedRow }
+            if (!dragged && !listState.isFullyVisible(rememberedRow)) {
+                listState.scrollToCenter(rememberedRow, animate = false)
+            }
+            autoScrolled = true
+        }
         Box(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize().verticalScrollbar(listState, draggable = true).testTag("folder_content"), state = listState) {
             if (hasPlayAction) {
@@ -357,7 +406,15 @@ fun FolderScreen(
                 )
             }
             itemsIndexed(data.tracks, key = { _, t -> t.id }, contentType = { _, _ -> "track" }) { index, track ->
-                TrackRow(track = track, isCurrent = track.id == currentTrackId, onClick = { viewModel.play(index) }, selection = selection)
+                val isRemembered = track.id == rememberedTrack?.trackId
+                TrackRow(
+                    track = track,
+                    isCurrent = track.id == currentTrackId,
+                    onClick = { viewModel.play(index) },
+                    selection = selection,
+                    isRemembered = isRemembered,
+                    rememberedPositionMs = if (isRemembered) rememberedTrack.positionMs else null,
+                )
             }
         }
         LocateCurrentButton(listState, currentRow, Modifier.align(Alignment.BottomEnd))

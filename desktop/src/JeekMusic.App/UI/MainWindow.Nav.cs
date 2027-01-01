@@ -76,9 +76,11 @@ public partial class MainWindow
                 break;
             case NavKind.Folder:
                 var source = new QueueSource.Folder(node.FolderId, node.Dir);
-                Add(L.T("播放全部"), () => PlaySource(source, node.Title, shuffle: null));
-                Add(L.T("随机播放"), () => PlaySource(source, node.Title, shuffle: true));
-                Add(L.T("全部添加到队列"), () => _app.Player.AddToQueue(ListBuilder.Tracks(_app.Library.Snapshot, source, _app.Settings.Current, _app.Playlists).Select(t => t.Id).ToList()));
+                var filter = ListBuilder.FilterOf(_app.Library.Snapshot, _app.Settings.Current.TagFilter.ToArray());
+                var hasTracks = node.Folder is { } dir && (filter is null ? dir.Tracks.Count > 0 : dir.Tracks.Any(filter));
+                Add(L.T("播放全部"), () => PlaySource(source, node.Title, shuffle: null), hasTracks);
+                Add(L.T("随机播放"), () => PlaySource(source, node.Title, shuffle: true), hasTracks);
+                Add(L.T("全部添加到队列"), () => _app.Player.AddToQueue(ListBuilder.Tracks(_app.Library.Snapshot, source, _app.Settings.Current, _app.Playlists).Select(t => t.Id).ToList()), hasTracks);
                 if (node.Folder is { } folder) Add(L.T("选择文件夹封面"), async () => await ChooseFolderCover(folder));
                 Add(L.T("在资源管理器中打开"), () => OpenFolder(node));
                 if (node.IsFolderRoot)

@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using JeekMusic.Core.Text;
 
@@ -6,7 +5,7 @@ namespace JeekMusic.Library;
 
 /// <summary>
 /// 歌曲的比较规则（同移动端设计 §5.8）：排序键（中文转拼音）用自然排序比较，相同时再比原文；
-/// 按文件名时，文件夹里先按所在目录，CUE 虚拟歌曲排在普通歌曲后面。"未知艺术家"排在最后。
+/// 按文件名时，文件夹里 CUE 虚拟歌曲排在普通歌曲后面。"未知艺术家"排在最后。
 /// </summary>
 public static class SongOrder
 {
@@ -20,28 +19,11 @@ public static class SongOrder
 
     public static int CompareFile(Track a, Track b, ListKind kind)
     {
-        if (kind == ListKind.FolderRecursive)
-        {
-            var d = CompareDir(a, b);
-            if (d != 0) return d;
-        }
-        return CompareFileInDir(a, b, kind is ListKind.Folder or ListKind.FolderRecursive);
-    }
-
-    internal static int CompareFileInDir(Track a, Track b, bool cueAfterOrdinary)
-    {
-        if (cueAfterOrdinary && a.IsCue != b.IsCue) return a.IsCue ? 1 : -1;
+        if (kind == ListKind.Folder && a.IsCue != b.IsCue) return a.IsCue ? 1 : -1;
         var c = CompareKey(a.SortFile, a.FileName, b.SortFile, b.FileName);
         if (c != 0) return c;
         c = (a.CueTrackNo ?? 0).CompareTo(b.CueTrackNo ?? 0);
         return c != 0 ? c : a.Id.CompareTo(b.Id);
-    }
-
-    internal static int CompareDirPair((long FolderId, string Dir) a, (long FolderId, string Dir) b)
-    {
-        if (a.FolderId != b.FolderId) return a.FolderId.CompareTo(b.FolderId);
-        if (ReferenceEquals(a.Dir, b.Dir) || string.Equals(a.Dir, b.Dir, StringComparison.OrdinalIgnoreCase)) return 0;
-        return CompareKey(DirKey(a.Dir), a.Dir, DirKey(b.Dir), b.Dir);
     }
 
     public static int CompareArtist(Track a, Track b)
@@ -50,26 +32,6 @@ public static class SongOrder
         var ub = b.ArtistDisplay.Length == 0;
         if (ua != ub) return ua ? 1 : -1;
         return CompareKey(a.SortArtist, a.ArtistDisplay, b.SortArtist, b.ArtistDisplay);
-    }
-
-    static int CompareDir(Track a, Track b)
-    {
-        if (a.FolderId != b.FolderId) return a.FolderId.CompareTo(b.FolderId);
-        if (ReferenceEquals(a.Dir, b.Dir) || string.Equals(a.Dir, b.Dir, StringComparison.OrdinalIgnoreCase)) return 0;
-        return CompareKey(DirKey(a.Dir), a.Dir, DirKey(b.Dir), b.Dir);
-    }
-
-    const int DirKeyCacheLimit = 65_536;
-    static readonly ConcurrentDictionary<string, string> DirKeys = new(StringComparer.Ordinal);
-
-    static string DirKey(string dir)
-    {
-        if (dir.Length == 0) return "";
-        if (DirKeys.TryGetValue(dir, out var cached)) return cached;
-        var key = SortKeys.SortKeyCached(dir.Replace('\\', '/'));
-        if (DirKeys.Count >= DirKeyCacheLimit) DirKeys.Clear();
-        DirKeys[dir] = key;
-        return key;
     }
 }
 

@@ -282,10 +282,10 @@ public class PlayQueueTests
     [InlineData("folder\u001F3\u001F周杰伦\\叶惠美\\\u001Ffalse")]
     [InlineData("folder\u001F3\u001F周杰伦\\叶惠美\\\u001Ftrue")]
     [InlineData("folder\u001F3\u001F周杰伦\\叶惠美\\")]
-    public void QueueSource_decode_legacy_folder_always_includes_subfolders(string encoded)
+    public void QueueSource_decode_legacy_folder_normalizes_to_direct_folder(string encoded)
     {
         var expected = new QueueSource.Folder(3, @"周杰伦\叶惠美\");
         Assert.Equal(expected, QueueSource.Decode(encoded));
-        Assert.Equal("folder\u001F3\u001F周杰伦\\叶惠美\\\u001Ftrue", expected.Encode());
+        Assert.Equal("folder\u001F3\u001F周杰伦\\叶惠美\\\u001Ffalse", expected.Encode());
     }
 }

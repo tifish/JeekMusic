@@ -6,7 +6,7 @@ namespace JeekMusic.Core.Queue;
 /// </summary>
 public abstract record QueueSource
 {
-    /// <summary>文件夹；<paramref name="Dir"/> 是相对于音乐文件夹的目录（"\" 结尾，根目录为空串），默认始终包括子文件夹。</summary>
+    /// <summary>文件夹；<paramref name="Dir"/> 是相对于音乐文件夹的目录（"\" 结尾，根目录为空串），只包含该目录当前层直接存放的音频文件。</summary>
     public sealed record Folder(long FolderId, string Dir) : QueueSource;
 
     public sealed record Artist(string NameKey) : QueueSource;
@@ -24,7 +24,7 @@ public abstract record QueueSource
 
     public string Encode() => string.Join(Separator, this switch
     {
-        Folder f => ["folder", f.FolderId.ToString(), f.Dir, "true"],
+        Folder f => ["folder", f.FolderId.ToString(), f.Dir, "false"],
         Artist a => ["artist", a.NameKey],
         Album a => ["album", a.AlbumKey],
         Playlist p => ["playlist", p.PlaylistId.ToString()],

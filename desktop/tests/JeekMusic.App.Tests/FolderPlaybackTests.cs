@@ -7,6 +7,7 @@ using JeekMusic.Library;
 using JeekMusic.Playback;
 using JeekMusic.Settings;
 using JeekMusic.Sync;
+using JeekMusic.UI.ViewModels;
 
 namespace JeekMusic.App.Tests;
 
@@ -326,6 +327,144 @@ public sealed class FolderPlaybackTests
             Assert.Equal(b02.TrackKey, syncedB!.TrackKey);
             Assert.Equal(99_000, syncedB.PositionMs);
             Assert.Equal(50_000, syncedB.UpdatedAt);
+        }, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task DirectOnlyFoldersNavCountsPlaybackProgressAndMcpContext()
+    {
+        using var session = HeadlessUnitTestSession.StartNew(typeof(ShortcutTestApplication));
+        await session.Dispatch(() =>
+        {
+            using var h = new PlayingVisibilityTests.Harness();
+            var folderId = h.Track(0).FolderId;
+            var root = Path.GetDirectoryName(h.App.Library.PathOf(h.Track(0)))!;
+            Directory.CreateDirectory(Path.Combine(root, "Child"));
+            Directory.CreateDirectory(Path.Combine(root, "Group", "Leaf"));
+
+            using (var tx = h.App.Db.Begin())
+            {
+                foreach (var (dir, file) in new[]
+                {
+                    ("Child\\", "child-a.wav"),
+                    ("Child\\", "child-b.wav"),
+                    ("Group\\Leaf\\", "leaf-a.wav"),
+                })
+                {
+                    File.WriteAllBytes(Path.Combine(root, dir, file), []);
+                    h.App.Db.ReplaceFile(tx, folderId, dir, file,
+                    [
+                        new Track
+                        {
+                            FolderId = folderId, Dir = dir, FileName = file, TrackKey = dir + file,
+                            Title = file, ArtistDisplay = "", DurationMs = 120_000,
+                        }
+                    ]);
+                }
+                tx.Commit();
+            }
+
+            h.App.Db.SetTags([("Group\\Leaf\\leaf-a.wav", "MOOD", "SPORT", "MANUAL")]);
+            h.App.Library.RebuildSnapshot();
+            h.Wait(() => h.App.Library.Snapshot.Tracks.Count == 263 && !h.Vm.ComputingRows);
+
+            var snap = h.App.Library.Snapshot;
+            var childTracks = snap.Tracks.Where(t => t.Dir == "Child\\").OrderBy(t => t.FileName).ToArray();
+            var leafTrack = snap.Tracks.Single(t => t.Dir == "Group\\Leaf\\");
+
+            // 1. ListBuilder returns only direct tracks for every folder level.
+            Assert.Equal(260, ListBuilder.Tracks(snap, new QueueSource.Folder(folderId, ""), h.App.Settings.Current, h.App.Playlists).Count);
+            Assert.Equal(childTracks.Select(t => t.Id), ListBuilder.Tracks(snap, new QueueSource.Folder(folderId, "Child\\"), h.App.Settings.Current, h.App.Playlists).Select(t => t.Id));
+            Assert.Empty(ListBuilder.Tracks(snap, new QueueSource.Folder(folderId, "Group\\"), h.App.Settings.Current, h.App.Playlists));
+            Assert.Equal([leafTrack.Id], ListBuilder.Tracks(snap, new QueueSource.Folder(folderId, "Group\\Leaf\\"), h.App.Settings.Current, h.App.Playlists).Select(t => t.Id));
+
+            // 2. Nav tree keeps branches with descendant music while showing direct counts only.
+            static IEnumerable<NavNode> AllNavNodes(IEnumerable<NavNode> nodes) => nodes.SelectMany(n => AllNavNodes(n.Children).Prepend(n));
+            NavNode? FindFolder(string dir) => AllNavNodes(h.Vm.Nav).FirstOrDefault(n => n.Kind == NavKind.Folder && n.FolderId == folderId && n.Dir == dir);
+
+            Assert.Equal("260", FindFolder("")!.CountText);
+            Assert.Equal("2", FindFolder("Child\\")!.CountText);
+            Assert.Equal("0", FindFolder("Group\\")!.CountText);
+            Assert.Equal("1", FindFolder("Group\\Leaf\\")!.CountText);
+
+            // Filtered nav tree keeps intermediate directory visible when only a descendant matches.
+            h.Vm.SetTagFilter(["SPORT"]);
+            h.Wait(() => !h.Vm.ComputingRows);
+            Assert.Equal("0", FindFolder("")!.CountText);
+            Assert.Null(FindFolder("Child\\"));
+            Assert.Equal("0", FindFolder("Group\\")!.CountText);
+            Assert.Equal("1", FindFolder("Group\\Leaf\\")!.CountText);
+            h.Vm.SetTagFilter([]);
+            h.Wait(() => !h.Vm.ComputingRows);
+
+            // 3. PlayAll and Shuffle only queue direct tracks, and folder_playback stays strictly per-dir.
+            h.Vm.Navigate(new NavTarget.Folder(folderId, ""));
+            h.Wait(() => !h.Vm.ComputingRows && h.Rows.Count == 260);
+            Assert.All(h.Rows, r => Assert.Equal("", r.Track!.Dir));
+
+            h.Window.PlayAll(shuffle: null);
+            h.Ready();
+            Assert.Equal(260, h.Player.Queue.Items.Count);
+            Assert.All(h.Player.Queue.Items, item => Assert.Equal("", h.App.Library.ById(item.TrackId)!.Dir));
+
+            h.Engine.Properties["time-pos"] = "30";
+            h.Player.Pause();
+            h.Pump();
+            var rootPb = h.App.Db.GetFolderPlayback(folderId, "");
+            Assert.NotNull(rootPb);
+            Assert.Equal(h.Track(0).TrackKey, rootPb!.TrackKey);
+            Assert.Equal(30_000, rootPb.PositionMs);
+
+            // Descendant track must never overwrite parent/root folder_playback.
+            h.Player.Play(new QueueContext(new QueueSource.Folder(folderId, ""), "Root"), [childTracks[0].Id], 0, false);
+            h.Ready();
+            h.Engine.Properties["time-pos"] = "77";
+            h.App.QueuePersistence.SaveFolderPlayback();
+            var rootPbAfter = h.App.Db.GetFolderPlayback(folderId, "");
+            Assert.Equal(h.Track(0).TrackKey, rootPbAfter!.TrackKey);
+            Assert.Equal(30_000, rootPbAfter.PositionMs);
+
+            // Child folder has its own direct-only list, playback queue, progress, and MCP recursive=false.
+            h.Vm.Navigate(new NavTarget.Folder(folderId, "Child\\"));
+            h.Wait(() => !h.Vm.ComputingRows && h.Rows.Count == 2);
+            h.Window.PlayAll(shuffle: null);
+            h.Ready();
+            Assert.Equal(childTracks.Select(t => t.Id), h.Player.Queue.Items.Select(i => i.TrackId));
+            var mcpCtx = h.Tools.Call("get_queue", new())["sourceState"]!["context"]!;
+            Assert.Equal("folder", mcpCtx["kind"]!.GetValue<string>());
+            Assert.Equal("Child\\", mcpCtx["dir"]!.GetValue<string>());
+            Assert.False(mcpCtx["recursive"]!.GetValue<bool>());
+
+            h.Player.Next();
+            h.Ready();
+            h.Engine.Properties["time-pos"] = "18";
+            h.Player.Pause();
+            h.Pump();
+            var childPb = h.App.Db.GetFolderPlayback(folderId, "Child\\");
+            Assert.NotNull(childPb);
+            Assert.Equal(childTracks[1].TrackKey, childPb!.TrackKey);
+            Assert.Equal(18_000, childPb.PositionMs);
+
+            // Sequential PlayAll resumes root and Child independently.
+            h.Vm.Navigate(new NavTarget.Folder(folderId, ""));
+            h.Wait(() => !h.Vm.ComputingRows && h.Rows.Count == 260);
+            h.Window.PlayAll(shuffle: false);
+            h.Ready();
+            Assert.Equal(h.Track(0).Id, h.Player.CurrentTrack!.Id);
+            Assert.Equal(30_000, (long)h.Player.Position.TotalMilliseconds);
+
+            h.Vm.Navigate(new NavTarget.Folder(folderId, "Child\\"));
+            h.Wait(() => !h.Vm.ComputingRows && h.Rows.Count == 2);
+            h.Window.PlayAll(shuffle: false);
+            h.Ready();
+            Assert.Equal(childTracks[1].Id, h.Player.CurrentTrack!.Id);
+            Assert.Equal(18_000, (long)h.Player.Position.TotalMilliseconds);
+
+            // Shuffle in Child folder only includes Child tracks.
+            h.Window.PlayAll(shuffle: true);
+            h.Ready();
+            Assert.Equal(2, h.Player.Queue.Items.Count);
+            Assert.All(h.Player.Queue.Items, item => Assert.Equal("Child\\", h.App.Library.ById(item.TrackId)!.Dir));
         }, CancellationToken.None);
     }
 }

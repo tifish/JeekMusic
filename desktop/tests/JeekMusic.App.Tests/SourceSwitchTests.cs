@@ -195,7 +195,7 @@ public sealed class SourceSwitchTests
     });
 
     [Fact]
-    public Task FolderRecursiveArtistAndAlbumNavigationAllFollowTheirOwnDisplayedSongs() => Run(h =>
+    public Task FolderArtistAndAlbumNavigationAllFollowTheirOwnDisplayedSongs() => Run(h =>
     {
         var root = Path.GetDirectoryName(h.App.Library.PathOf(h.Track(0)))!;
         Directory.CreateDirectory(Path.Combine(root, "Child"));
@@ -212,15 +212,21 @@ public sealed class SourceSwitchTests
         }
         h.App.Library.RebuildSnapshot(); h.Wait(() => h.App.Library.Snapshot.Tracks.Count == 262 && !h.Vm.ComputingRows);
         var children = h.App.Library.Snapshot.Tracks.Where(t => t.Dir == "Child\\").OrderBy(t => t.FileName).ToArray();
-        h.Vm.Navigate(new NavTarget.Folder(h.Track(0).FolderId, "Child\\")); h.Player.Next(); h.Ready();
+        h.Vm.Navigate(new NavTarget.Folder(h.Track(0).FolderId, "Child\\")); h.Player.Next(); h.Ready(); h.Wait(() => !h.Vm.ComputingRows);
+        Assert.Equal(children.Select(t => t.Id), h.Rows.Select(r => r.Track!.Id));
         Assert.Equal(children[0].Id, h.Player.CurrentTrack!.Id);
         h.Vm.Navigate(new NavTarget.Folder(h.Track(0).FolderId, "")); h.Player.Next(); h.Ready(); h.Wait(() => !h.Vm.ComputingRows);
-        Assert.Equal(children[1].Id, h.Player.CurrentTrack!.Id);
-        Assert.IsType<QueueSource.Folder>(h.Player.Queue.Context!.Source);
+        Assert.Equal(260, h.Rows.Count);
+        Assert.All(h.Rows, r => Assert.Equal("", r.Track!.Dir));
+        Assert.Equal(h.Track(0).Id, h.Player.CurrentTrack!.Id);
+        Assert.Equal(new QueueSource.Folder(h.Track(0).FolderId, ""), h.Player.Queue.Context!.Source);
+        Assert.False(h.Tools.Call("get_queue", new())["sourceState"]!["context"]!["recursive"]!.GetValue<bool>());
         var artist = h.App.Library.Snapshot.Artists.Single(a => a.Name == "Alternate");
-        h.Vm.Navigate(new NavTarget.Artists(artist.NameKey)); h.Player.Previous(); h.Ready(); h.Wait(() => !h.Vm.ComputingRows);
+        h.Vm.Navigate(new NavTarget.Artists(artist.NameKey)); h.Player.Next(); h.Ready(); h.Wait(() => !h.Vm.ComputingRows);
+        Assert.Equal(children.Select(t => t.Id), h.Rows.Select(r => r.Track!.Id));
         Assert.Equal(children[0].Id, h.Player.CurrentTrack!.Id);
         h.Vm.Navigate(new NavTarget.Album("test-album")); h.Player.Next(); h.Ready(); h.Wait(() => !h.Vm.ComputingRows);
+        Assert.Equal(children.Select(t => t.Id), h.Rows.Select(r => r.Track!.Id));
         Assert.Equal(children[1].Id, h.Player.CurrentTrack!.Id);
         Assert.Equal(new QueueSource.Album("test-album"), h.Player.Queue.Context!.Source);
     });

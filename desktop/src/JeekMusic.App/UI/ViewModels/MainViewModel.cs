@@ -211,10 +211,10 @@ public sealed partial class MainViewModel : ObservableObject
 
     static IEnumerable<NavNode> Flatten(NavNode n) => n.Children.SelectMany(Flatten).Prepend(n);
 
-    /// <summary>文件夹树：只显示含有音乐的子文件夹（需求 F-3）；筛选时没有这类歌的不显示，歌曲数只算这类歌（需求 F-9、M-6）。</summary>
+    /// <summary>文件夹树：保留含有音乐的目录分支（需求 F-3）；歌曲数只算当前层直接包含的歌（筛选时只算符合的）。</summary>
     NavNode? FolderNode(DirNode dir, Func<Track, bool>? filter) => FolderNodeCore(dir, filter).Node;
 
-    (NavNode? Node, int Count) FolderNodeCore(DirNode dir, Func<Track, bool>? filter)
+    (NavNode? Node, int TotalCount) FolderNodeCore(DirNode dir, Func<Track, bool>? filter)
     {
         if (filter is null)
         {
@@ -223,7 +223,7 @@ public sealed partial class MainViewModel : ObservableObject
             var node = new NavNode
             {
                 Kind = NavKind.Folder, Title = dir.Name, Icon = dir.Dir.Length == 0 ? Icons.Music : Icons.Folder,
-                Folder = dir, FolderId = dir.Folder.Id, Dir = dir.Dir, CountText = total.ToString("N0"),
+                Folder = dir, FolderId = dir.Folder.Id, Dir = dir.Dir, CountText = dir.Tracks.Count.ToString("N0"),
                 FolderExpansionKey = FolderExpansionState.DirectoryKey(dir.Folder, dir.Dir),
             };
             foreach (var c in dir.Children)
@@ -231,27 +231,28 @@ public sealed partial class MainViewModel : ObservableObject
             return (node, total);
         }
 
-        // 自底向上统计：每首歌只判断一次筛选条件，避免 O(N * depth) 重复遍历子树。
-        var count = 0;
+        // 自底向上统计：子树总数决定目录分支是否保留，当前层数量用于显示。
+        var directCount = 0;
         for (var i = 0; i < dir.Tracks.Count; i++)
-            if (filter(dir.Tracks[i])) count++;
+            if (filter(dir.Tracks[i])) directCount++;
+        var totalCount = directCount;
         List<NavNode>? children = null;
         for (var i = 0; i < dir.Children.Count; i++)
         {
-            var (childNode, childCount) = FolderNodeCore(dir.Children[i], filter);
-            count += childCount;
+            var (childNode, childTotal) = FolderNodeCore(dir.Children[i], filter);
+            totalCount += childTotal;
             if (childNode is not null) (children ??= new List<NavNode>()).Add(childNode);
         }
-        if (count == 0 && dir.Dir.Length > 0) return (null, 0);
+        if (totalCount == 0 && dir.Dir.Length > 0) return (null, 0);
         var filteredNode = new NavNode
         {
             Kind = NavKind.Folder, Title = dir.Name, Icon = dir.Dir.Length == 0 ? Icons.Music : Icons.Folder,
-            Folder = dir, FolderId = dir.Folder.Id, Dir = dir.Dir, CountText = count.ToString("N0"),
+            Folder = dir, FolderId = dir.Folder.Id, Dir = dir.Dir, CountText = directCount.ToString("N0"),
             FolderExpansionKey = FolderExpansionState.DirectoryKey(dir.Folder, dir.Dir),
         };
         if (children is not null)
             foreach (var child in children) filteredNode.Children.Add(child);
-        return (filteredNode, count);
+        return (filteredNode, totalCount);
     }
 
     /// <summary>选中导航栏里对应的项（导航历史、"查看艺术家"等跳转时）。</summary>

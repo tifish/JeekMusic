@@ -164,18 +164,18 @@ public sealed class DesktopPerformanceTests(ITestOutputHelper output)
         });
 
         sw.Restart();
-        var recursiveSorted = ListBuilder.Sort(snapshot.Tracks.ToList(), ListKind.FolderRecursive, JeekMusic.Settings.SongSort.FileName, false);
-        var recursiveSortMs = sw.Elapsed.TotalMilliseconds;
-        Assert.Equal(tracks.Count, recursiveSorted.Count);
-        for (var i = 1; i < recursiveSorted.Count; i++)
-            Assert.True(SongOrder.CompareFile(recursiveSorted[i - 1], recursiveSorted[i], ListKind.FolderRecursive) <= 0);
+        var folderSorted = ListBuilder.Sort(snapshot.Tracks.ToList(), ListKind.Folder, JeekMusic.Settings.SongSort.FileName, false);
+        var folderSortMs = sw.Elapsed.TotalMilliseconds;
+        Assert.Equal(tracks.Count, folderSorted.Count);
+        for (var i = 1; i < folderSorted.Count; i++)
+            Assert.True(SongOrder.CompareFile(folderSorted[i - 1], folderSorted[i], ListKind.Folder) <= 0);
 
-        var recursiveDesc = ListBuilder.Sort(snapshot.Tracks.ToList(), ListKind.FolderRecursive, JeekMusic.Settings.SongSort.FileName, true);
-        for (var i = 1; i < recursiveDesc.Count; i++)
-            Assert.True(SongOrder.CompareFile(recursiveDesc[i - 1], recursiveDesc[i], ListKind.FolderRecursive) >= 0);
+        var folderDesc = ListBuilder.Sort(snapshot.Tracks.ToList(), ListKind.Folder, JeekMusic.Settings.SongSort.FileName, true);
+        for (var i = 1; i < folderDesc.Count; i++)
+            Assert.True(SongOrder.CompareFile(folderDesc[i - 1], folderDesc[i], ListKind.Folder) >= 0);
 
         sw.Restart();
-        var albumSorted = ListBuilder.Sort(snapshot.Tracks.ToList(), ListKind.FolderRecursive, JeekMusic.Settings.SongSort.Album, false);
+        var albumSorted = ListBuilder.Sort(snapshot.Tracks.ToList(), ListKind.Folder, JeekMusic.Settings.SongSort.Album, false);
         var albumSortMs = sw.Elapsed.TotalMilliseconds;
         Assert.Equal(tracks.Count, albumSorted.Count);
 
@@ -194,7 +194,7 @@ public sealed class DesktopPerformanceTests(ITestOutputHelper output)
         output.WriteLine($"SearchIndex build: {searchIndexMs:F1} ms");
         output.WriteLine($"Search query ('zjl'): {searchQueryMs:F1} ms (tracks={searchHits.Count}, artists={artistHits.Count})");
         output.WriteLine($"Tag+Language filter: {filterMs:F1} ms (matched={filtered.Count})");
-        output.WriteLine($"FolderRecursive FileName sort: {recursiveSortMs:F1} ms");
+        output.WriteLine($"Folder FileName sort: {folderSortMs:F1} ms");
         output.WriteLine($"Album sort: {albumSortMs:F1} ms");
         output.WriteLine($"5000 DirNode lookups: {nodeLookupMs:F1} ms");
     }

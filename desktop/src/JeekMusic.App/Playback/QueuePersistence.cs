@@ -109,7 +109,7 @@ public sealed class QueuePersistence : IDisposable
         if (track.FolderId != folder.FolderId) return;
         var normFolderDir = LibraryDb.NormalizeFolderDir(folder.Dir);
         var normTrackDir = LibraryDb.NormalizeFolderDir(track.Dir);
-        if (normFolderDir.Length > 0 && !normTrackDir.StartsWith(normFolderDir, StringComparison.OrdinalIgnoreCase)) return;
+        if (!string.Equals(normTrackDir, normFolderDir, StringComparison.OrdinalIgnoreCase)) return;
 
         var posMs = Math.Max(0L, (long)_player.Position.TotalMilliseconds);
         var existing = _db.GetFolderPlayback(folder.FolderId, normFolderDir);

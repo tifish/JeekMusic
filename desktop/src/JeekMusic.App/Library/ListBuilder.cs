@@ -4,7 +4,7 @@ using JeekMusic.Settings;
 namespace JeekMusic.Library;
 
 /// <summary>列表来自哪里（决定排序的特殊规则）。</summary>
-public enum ListKind { Folder, FolderRecursive, Artist, Album, Playlist, Search }
+public enum ListKind { Folder, Artist, Album, Playlist, Search }
 
 /// <summary>
 /// 歌曲列表的计算管线（设计 §6.2）：来源 → 智能标签筛选 → 排序。界面上的列表和播放队列的"来自列表的部分"用同一条管线，
@@ -111,8 +111,8 @@ public static class ListBuilder
                 break;
             case QueueSource.Folder f:
                 var node = snapshot.Node(f.FolderId, f.Dir);
-                items = () => node is null ? [] : node.AllTracks();
-                kind = ListKind.FolderRecursive;
+                items = () => node is null ? [] : node.Tracks;
+                kind = ListKind.Folder;
                 break;
             case QueueSource.Artist a:
                 items = () => snapshot.ArtistByKey.TryGetValue(a.NameKey, out var artist) ? artist.Tracks : [];
@@ -153,10 +153,6 @@ public static class ListBuilder
                 : SongOrder.CompareFile(a, b, kind));
             return list;
         }
-        // 文件夹按文件名排序时，先按目录分桶并排目录顺序，再桶内按文件名排序：
-        // 避免 O(N log N) 比较中重复查目录排序键和做长路径自然排序。
-        if (kind == ListKind.FolderRecursive && sort == SongSort.FileName)
-            return SortFolderRecursiveByFile(list, descending);
         if (sort == SongSort.Album)
             return SortByAlbum(list, kind, descending);
         Comparison<Track> cmp = sort switch
@@ -170,43 +166,6 @@ public static class ListBuilder
         };
         // Modified handles direction itself: unknown dates stay last and CUE ties stay in track order.
         list.Sort(descending && sort != SongSort.Modified ? (a, b) => cmp(b, a) : cmp);
-        return list;
-    }
-
-    sealed class DirBucketComparer : IEqualityComparer<(long FolderId, string Dir)>
-    {
-        public static readonly DirBucketComparer Instance = new();
-        public bool Equals((long FolderId, string Dir) x, (long FolderId, string Dir) y) =>
-            x.FolderId == y.FolderId && (ReferenceEquals(x.Dir, y.Dir) || string.Equals(x.Dir, y.Dir, StringComparison.OrdinalIgnoreCase));
-        public int GetHashCode((long FolderId, string Dir) obj) =>
-            HashCode.Combine(obj.FolderId, StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Dir));
-    }
-
-    static List<Track> SortFolderRecursiveByFile(List<Track> list, bool descending)
-    {
-        var buckets = new Dictionary<(long FolderId, string Dir), List<Track>>(DirBucketComparer.Instance);
-        for (var i = 0; i < list.Count; i++)
-        {
-            var t = list[i];
-            var key = (t.FolderId, t.Dir);
-            if (!buckets.TryGetValue(key, out var group)) buckets[key] = group = new List<Track>();
-            group.Add(t);
-        }
-        var orderedDirs = new List<((long FolderId, string Dir) Key, List<Track> Tracks)>(buckets.Count);
-        foreach (var kv in buckets) orderedDirs.Add((kv.Key, kv.Value));
-        orderedDirs.Sort(descending
-            ? static (a, b) => SongOrder.CompareDirPair(b.Key, a.Key)
-            : static (a, b) => SongOrder.CompareDirPair(a.Key, b.Key));
-        Comparison<Track> inDir = descending
-            ? static (a, b) => SongOrder.CompareFileInDir(b, a, cueAfterOrdinary: true)
-            : static (a, b) => SongOrder.CompareFileInDir(a, b, cueAfterOrdinary: true);
-        list.Clear();
-        for (var i = 0; i < orderedDirs.Count; i++)
-        {
-            var group = orderedDirs[i].Tracks;
-            if (group.Count > 1) group.Sort(inDir);
-            list.AddRange(group);
-        }
         return list;
     }
 

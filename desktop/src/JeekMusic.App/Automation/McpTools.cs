@@ -1223,7 +1223,7 @@ public sealed class McpTools
         if (context is null) return null;
         var result = context.Source switch
         {
-            QueueSource.Folder f => new JsonObject { ["kind"] = "folder", ["folderId"] = f.FolderId, ["dir"] = f.Dir, ["recursive"] = true },
+            QueueSource.Folder f => new JsonObject { ["kind"] = "folder", ["folderId"] = f.FolderId, ["dir"] = f.Dir, ["recursive"] = false },
             QueueSource.Artist a => new JsonObject { ["kind"] = "artist", ["artistKey"] = a.NameKey },
             QueueSource.Album a => new JsonObject { ["kind"] = "album", ["albumKey"] = a.AlbumKey },
             QueueSource.Playlist p => new JsonObject { ["kind"] = "playlist", ["playlistId"] = p.PlaylistId },
